@@ -42,12 +42,13 @@ pub struct LivingEntity {
 }
 impl LivingEntity {
     pub fn new(entity: Entity) -> Self {
+        let health = entity.entity_type.max_health.unwrap_or(20.0);
         Self {
             entity,
             last_pos: AtomicCell::new(Vector3::new(0.0, 0.0, 0.0)),
             time_until_regen: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
-            health: AtomicCell::new(20.0),
+            health: AtomicCell::new(health),
             fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             active_effects: Mutex::new(HashMap::new()),

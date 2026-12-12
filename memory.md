@@ -15,10 +15,16 @@
 - Soul sand creates upward bubble columns through water sources. Removing support restores the water.
 - Chunk read failures leave unreadable data on disk. Missing and unfinished chunks can still generate. This does not repair damaged files.
 - Joining clients receive the current world border diameter and remaining transition time. Spawn selection respects an explicit height when the player fits. The default placeholder uses the surface.
-- Zombies use gravity and block collision shapes while idle and during pursuit. They can climb one-block steps. Other mobs still need separate movement work.
+- Zombies use gravity and block collision shapes while idle and during pursuit. They can climb one-block steps. Ground mobs also use this movement solver. Flying and aquatic species still need separate movement work.
 
 ## Verification
 
 - Six targeted server tests passed for timing, border transitions, bubbles and zombie collisions. A separate world test passed for chunk generation after read errors.
 - A test client observed a zombie land at Y=186, walk off the platform and land at Y=183. The previous build kept it at Y=189.
 - Other isolated checks covered player listing, furnace inventory restarts, unreadable region preservation, spawn height and joining during a border transition.
+
+## Entity behavior
+
+- Zombies, husks, zombie villagers and drowned use a shared melee goal. It filters targets by game mode and health, checks line of sight, scales damage by difficulty and waits 20 ticks between attempts.
+- Ground mobs retain knockback across ticks. Dropped items and experience orbs use gravity and collision checks without step climbing. Species-specific abilities and aquatic navigation are still incomplete.
+- Ten targeted unit tests passed. Isolated Java clients verified repeat damage, upward and horizontal knockback, wall and creative protection, and landings for a cow, pig and skeleton.

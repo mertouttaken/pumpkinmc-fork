@@ -16,6 +16,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player};
 
 pub struct ItemEntity {
     entity: Entity,
+    physics: tokio::sync::Mutex<super::ai::path::Navigator>,
     item: Item,
     item_age: AtomicU32,
     // These cannot be atomic values because we mutate their state based on what they are; we run
@@ -36,6 +37,7 @@ impl ItemEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
+            physics: Default::default(),
             item: Item::from_id(item_id).expect("We passed a bad item id into ItemEntity"),
             item_age: AtomicU32::new(0),
             item_count: Mutex::new(count),
@@ -52,8 +54,12 @@ impl ItemEntity {
 
 #[async_trait]
 impl EntityBase for ItemEntity {
-    async fn tick(&self, server: &Server) {
-        self.entity.tick(server).await;
+    async fn tick(&self, _server: &Server) {
+        self.physics
+            .lock()
+            .await
+            .move_body(&self.entity, 0.04, false)
+            .await;
         {
             let mut delay = self.pickup_delay.lock().await;
             *delay = delay.saturating_sub(1);

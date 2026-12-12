@@ -10,6 +10,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player};
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
+    physics: tokio::sync::Mutex<super::ai::path::Navigator>,
     amount: u32,
     orb_age: AtomicU32,
 }
@@ -19,6 +20,7 @@ impl ExperienceOrbEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
+            physics: Default::default(),
             amount,
             orb_age: AtomicU32::new(0),
         }
@@ -64,8 +66,12 @@ impl ExperienceOrbEntity {
 
 #[async_trait]
 impl EntityBase for ExperienceOrbEntity {
-    async fn tick(&self, server: &Server) {
-        self.entity.tick(server).await;
+    async fn tick(&self, _server: &Server) {
+        self.physics
+            .lock()
+            .await
+            .move_body(&self.entity, 0.03, false)
+            .await;
 
         let age = self
             .orb_age

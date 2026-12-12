@@ -16,6 +16,53 @@ use super::{
 
 pub mod zombie;
 
+/// Only ground mobs use the walking solver. Flying and aquatic species need their own physics.
+pub(crate) fn walks(kind: EntityType) -> bool {
+    kind.max_health.is_some()
+        && !matches!(
+            kind.resource_name,
+            "allay"
+                | "axolotl"
+                | "bat"
+                | "bee"
+                | "blaze"
+                | "breeze"
+                | "cod"
+                | "dolphin"
+                | "elder_guardian"
+                | "ender_dragon"
+                | "ghast"
+                | "glow_squid"
+                | "guardian"
+                | "parrot"
+                | "phantom"
+                | "pufferfish"
+                | "salmon"
+                | "shulker"
+                | "squid"
+                | "tadpole"
+                | "tropical_fish"
+                | "vex"
+                | "wither"
+                | "player"
+        )
+}
+
+#[test]
+fn ground_physics_excludes_fliers_fish_and_players() {
+    for kind in [
+        EntityType::ZOMBIE,
+        EntityType::COW,
+        EntityType::SKELETON,
+        EntityType::PIG,
+    ] {
+        assert!(walks(kind));
+    }
+    for kind in [EntityType::BAT, EntityType::COD, EntityType::PLAYER] {
+        assert!(!walks(kind));
+    }
+}
+
 pub struct MobEntity {
     pub living_entity: LivingEntity,
     pub goals: Mutex<Vec<(Arc<dyn Goal>, bool)>>,
@@ -26,6 +73,9 @@ pub struct MobEntity {
 impl EntityBase for MobEntity {
     async fn tick(&self, server: &Server) {
         self.living_entity.tick(server).await;
+        if self.living_entity.health.load() <= 0.0 {
+            return;
+        }
         let mut goals = self.goals.lock().await;
         for (goal, running) in goals.iter_mut() {
             if *running {
@@ -63,7 +113,10 @@ pub async fn from_type(
         navigator: Mutex::new(Navigator::default()),
     };
     match entity_type {
-        EntityType::ZOMBIE => Zombie::make(&mob).await,
+        EntityType::ZOMBIE
+        | EntityType::HUSK
+        | EntityType::ZOMBIE_VILLAGER
+        | EntityType::DROWNED => Zombie::make(&mob).await,
         // TODO
         _ => (),
     }

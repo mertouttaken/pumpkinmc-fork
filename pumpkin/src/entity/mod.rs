@@ -447,8 +447,8 @@ impl Entity {
     }
 
     fn tick_move(&self) {
-        // Zombie movement combines knockback and gravity in the collision solver.
-        if self.entity_type == EntityType::ZOMBIE {
+        // Ground mob movement combines knockback and gravity in the collision solver.
+        if mob::walks(self.entity_type) {
             return;
         }
         let velo = self.velocity.load();

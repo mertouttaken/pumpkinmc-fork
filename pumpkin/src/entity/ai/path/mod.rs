@@ -9,12 +9,13 @@ use pumpkin_world::{
 };
 use std::sync::atomic::Ordering;
 
-use crate::entity::living::LivingEntity;
+use crate::entity::{Entity, living::LivingEntity};
 
 #[derive(Default)]
 pub struct Navigator {
     current_goal: Option<NavigatorGoal>,
     vertical_speed: f64,
+    drift: [f64; 2],
 }
 
 pub struct NavigatorGoal {
@@ -34,23 +35,33 @@ impl Navigator {
 
     pub async fn tick(&mut self, living: &LivingEntity) {
         let entity = &living.entity;
-        if entity.entity_type != pumpkin_data::entity::EntityType::ZOMBIE {
+        if !crate::entity::mob::walks(entity.entity_type) {
             return;
         }
+        living.last_pos.store(entity.pos.load());
+        self.move_body(entity, 0.08, true).await;
+    }
+
+    pub(crate) async fn move_body(&mut self, entity: &Entity, gravity: f64, can_step: bool) {
         let start = entity.pos.load();
         let mut motion = entity.velocity.swap(Vector3::new(0., 0., 0.));
+        if motion.x != 0. || motion.z != 0. {
+            self.drift = [motion.x, motion.z];
+        }
+        motion.x = self.drift[0];
+        motion.z = self.drift[1];
         motion.y = if motion.y > 0. {
             motion.y.min(1.)
         } else {
-            ((self.vertical_speed + motion.y - 0.08) * 0.98).max(-3.92)
+            ((self.vertical_speed + motion.y - gravity) * 0.98).max(-3.92)
         };
         // TargetGoal renews the goal every tick. Apply gravity even without a target.
         if let Some(goal) = self.current_goal.take() {
             let x = goal.destination.x - start.x;
             let z = goal.destination.z - start.z;
             let distance = x.hypot(z);
-            if distance > 0.5 {
-                let speed = goal.speed.min(distance - 0.5) / distance;
+            if distance > 1.0 && motion.x.hypot(motion.z) < 0.15 {
+                let speed = goal.speed.min(distance - 1.0) / distance;
                 motion.x += x * speed;
                 motion.z += z * speed;
             }
@@ -92,13 +103,25 @@ impl Navigator {
                 }
             }
         }
-        let (pos, grounded, vy) = resolve(start, motion, &size, &shapes);
+        let (pos, grounded, vy) = resolve(start, motion, &size, &shapes, can_step);
         self.vertical_speed = vy;
+        let drag = if grounded { 0.55 } else { 0.83 };
+        for (speed, moved) in self
+            .drift
+            .iter_mut()
+            .zip([pos.x - start.x, pos.z - start.z])
+        {
+            *speed = if moved.abs() < 1e-7 || speed.abs() < 0.003 {
+                0.0
+            } else {
+                *speed * drag
+            };
+        }
         let was_grounded = entity.on_ground.swap(grounded, Ordering::Relaxed);
         if pos == start && was_grounded == grounded {
             return;
         }
-        living.set_pos(pos);
+        entity.set_pos(pos);
         // Quantize endpoints separately to avoid accumulating rounding errors.
         let delta = |a: f64, b: f64| ((b * 4096.).round() - (a * 4096.).round()) as i16;
         world
@@ -120,6 +143,7 @@ fn resolve(
     motion: Vector3<f64>,
     size: &EntityDimensions,
     shapes: &[BoundingBox],
+    can_step: bool,
 ) -> (Vector3<f64>, bool, f64) {
     let body = |p: Vector3<f64>| BoundingBox::new_from_pos(p.x, p.y, p.z, size);
     let clear = |p| !shapes.iter().any(|s| s.intersects(&body(p)));
@@ -147,7 +171,7 @@ fn resolve(
             continue;
         }
         let mut next = Vector3::new(pos.x + dx, pos.y, pos.z + dz);
-        if !clear(next) && grounded {
+        if !clear(next) && grounded && can_step {
             let obstacle = body(next);
             let step = shapes
                 .iter()
@@ -188,6 +212,7 @@ mod tests {
                 height: 1.95,
             },
             shapes,
+            true,
         )
     }
     #[test]
@@ -207,5 +232,24 @@ mod tests {
         let wall = BoundingBox::new_array([1., 0., 0.], [2., 3., 1.]);
         assert_eq!(advance(0.65, 1., 0.1, -0.08, &[ground, step]).0.y, 2.);
         assert_eq!(advance(0.65, 1., 0.1, -0.08, &[ground, wall]).0.x, 0.65);
+    }
+    #[test]
+    fn pickups_land_without_climbing_walls() {
+        let floor = BoundingBox::new_array([-1., 0., 0.], [1., 1., 1.]);
+        let obstacle = BoundingBox::new_array([1., 0., 0.], [2., 2., 1.]);
+        for width in [0.25_f32, 0.5] {
+            let size = EntityDimensions {
+                width,
+                height: width,
+            };
+            let (pos, grounded, vy) = resolve(
+                Vector3::new(0.7, 1.1, 0.5),
+                Vector3::new(0.3, -0.2, 0.),
+                &size,
+                &[floor, obstacle],
+                false,
+            );
+            assert_eq!((pos.x, pos.y, grounded, vy), (0.7, 1., true, 0.));
+        }
     }
 }

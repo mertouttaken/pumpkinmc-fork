@@ -55,14 +55,15 @@ impl AttackType {
 }
 
 pub async fn handle_knockback(attacker: &Entity, world: &World, victim: &Entity, strength: f64) {
-    let yaw = attacker.yaw.load();
-
     let saved_velo = victim.velocity.load();
-    victim.knockback(
-        strength * 0.5,
-        f64::from((yaw.to_radians()).sin()),
-        f64::from(-(yaw.to_radians()).cos()),
-    );
+    if super::mob::walks(victim.entity_type) {
+        let from = attacker.pos.load();
+        let to = victim.pos.load();
+        victim.knockback(strength * 0.5, from.x - to.x, from.z - to.z);
+    } else {
+        let yaw = attacker.yaw.load().to_radians();
+        victim.knockback(strength * 0.5, f64::from(yaw.sin()), -f64::from(yaw.cos()));
+    }
 
     let entity_id = VarInt(victim.entity_id);
     let victim_velocity = victim.velocity.load();
@@ -71,7 +72,10 @@ pub async fn handle_knockback(attacker: &Entity, world: &World, victim: &Entity,
     let velocity = attacker.velocity.load();
     attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
 
-    victim.velocity.store(saved_velo);
+    // Server-simulated mobs must consume the impulse on their next tick.
+    if !super::mob::walks(victim.entity_type) {
+        victim.velocity.store(saved_velo);
+    }
     world.broadcast_packet_all(&packet).await;
 }
 
