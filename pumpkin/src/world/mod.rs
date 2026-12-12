@@ -521,8 +521,9 @@ impl World {
                         name: &gameprofile.name,
                         properties: &gameprofile.properties,
                     },
-                    PlayerAction::UpdateListed(true),
+                    // Player info fields follow the action bits in protocol order.
                     PlayerAction::UpdateGameMode(VarInt(gamemode as i32)),
+                    PlayerAction::UpdateListed(true),
                 ],
             }],
         ))
