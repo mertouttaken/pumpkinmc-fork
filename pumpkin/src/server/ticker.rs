@@ -1,0 +1,138 @@
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+use tokio::time::sleep;
+
+use crate::SHOULD_STOP;
+
+use super::Server;
+
+const WINDOWS: [u64; 3] = [60, 300, 900];
+
+#[derive(Default)]
+pub(crate) struct TickMetrics {
+    started_at: Option<Instant>,
+    seconds: VecDeque<TickSecond>,
+}
+
+#[derive(Default)]
+struct TickSecond {
+    index: u64,
+    ticks: u64,
+    total_work: Duration,
+    longest_tick: Duration,
+}
+
+pub(crate) struct TickReport {
+    pub tps: [Option<f64>; 3],
+    pub mspt: Option<(f64, f64)>,
+    pub recent_ticks: u64,
+    pub measured_seconds: u64,
+}
+
+impl TickMetrics {
+    fn record(&mut self, started_at: Instant, finished_at: Instant, work: Duration) {
+        let index = (finished_at - started_at).as_secs();
+        self.started_at = Some(started_at);
+
+        let oldest = index.saturating_sub(WINDOWS[2]);
+        while self
+            .seconds
+            .front()
+            .is_some_and(|sample| sample.index < oldest)
+        {
+            self.seconds.pop_front();
+        }
+        if self
+            .seconds
+            .back()
+            .is_none_or(|sample| sample.index != index)
+        {
+            self.seconds.push_back(TickSecond {
+                index,
+                ..TickSecond::default()
+            });
+        }
+        let sample = self.seconds.back_mut().unwrap();
+        sample.ticks += 1;
+        sample.total_work += work;
+        sample.longest_tick = sample.longest_tick.max(work);
+    }
+
+    pub fn report(&self, now: Instant) -> TickReport {
+        let elapsed = self.started_at.map_or(0, |start| (now - start).as_secs());
+        let mut totals = [0; WINDOWS.len()];
+        let mut work = Duration::ZERO;
+        let mut peak = Duration::ZERO;
+
+        // Use completed seconds so the current partial bucket cannot skew the rate.
+        for sample in self.seconds.iter().filter(|sample| sample.index < elapsed) {
+            let age = elapsed - sample.index;
+            for (total, window) in totals.iter_mut().zip(WINDOWS) {
+                if age <= window {
+                    *total += sample.ticks;
+                }
+            }
+            if age <= WINDOWS[0] {
+                work += sample.total_work;
+                peak = peak.max(sample.longest_tick);
+            }
+        }
+
+        TickReport {
+            tps: std::array::from_fn(|i| {
+                (elapsed > 0).then(|| totals[i] as f64 / elapsed.min(WINDOWS[i]) as f64)
+            }),
+            mspt: (totals[0] > 0).then(|| {
+                (
+                    work.as_secs_f64() * 1000.0 / totals[0] as f64,
+                    peak.as_secs_f64() * 1000.0,
+                )
+            }),
+            recent_ticks: totals[0],
+            measured_seconds: elapsed.min(WINDOWS[2]),
+        }
+    }
+}
+
+pub struct Ticker {
+    tick_interval: Duration,
+    last_tick: Instant,
+}
+
+impl Ticker {
+    #[must_use]
+    pub fn new(tps: f32) -> Self {
+        Self {
+            tick_interval: Duration::from_millis((1000.0 / tps) as u64),
+            last_tick: Instant::now(),
+        }
+    }
+
+    /// IMPORTANT: Run this in a new thread/tokio task.
+    pub async fn run(&mut self, server: &Server) {
+        let started_at = Instant::now();
+        while !SHOULD_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            let now = Instant::now();
+            let elapsed = now - self.last_tick;
+
+            if elapsed >= self.tick_interval {
+                server.tick().await;
+                let finished_at = Instant::now();
+                server.tick_metrics.lock().unwrap().record(
+                    started_at,
+                    finished_at,
+                    finished_at - now,
+                );
+                self.last_tick = now;
+            } else {
+                // Wait for the remaining time until the next tick.
+                let sleep_time = self.tick_interval - elapsed;
+                sleep(sleep_time).await;
+            }
+        }
+        log::debug!("Ticker stopped");
+    }
+}
