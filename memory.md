@@ -1,0 +1,24 @@
+# Project Memory
+
+## Development workflow
+
+- Work on `master` in the Pumpkin fork. The active base is Minecraft Java Edition 1.21.4, protocol 769.
+- Write commit subjects and descriptions in English. Explain what changed and why.
+- Use Git commands to commit completed work and push to `origin/master` when requested. Verify that the remote branch points to the local commit.
+- Keep runtime worlds, server configuration, build output and local test data outside version control.
+
+## Server changes
+
+- The player list sends game mode before the listed flag. The Turkish `/tps` command reports completed ticks over the available portion of each time window.
+- Fixed tick deadlines prevent late wakes from accumulating. A long stall resets the schedule to avoid a burst of catch-up ticks.
+- Normal furnaces and smokers save their three inventory slots to `pumpkin-furnaces-v1.json` in the world folder on graceful shutdown. Include it in backups. Chest persistence, smelting progress and crash recovery remain open.
+- Soul sand creates upward bubble columns through water sources. Removing support restores the water.
+- Chunk read failures leave unreadable data on disk. Missing and unfinished chunks can still generate. This does not repair damaged files.
+- Joining clients receive the current world border diameter and remaining transition time. Spawn selection respects an explicit height when the player fits. The default placeholder uses the surface.
+- Zombies use gravity and block collision shapes while idle and during pursuit. They can climb one-block steps. Other mobs still need separate movement work.
+
+## Verification
+
+- Six targeted server tests passed for timing, border transitions, bubbles and zombie collisions. A separate world test passed for chunk generation after read errors.
+- A test client observed a zombie land at Y=186, walk off the platform and land at Y=183. The previous build kept it at Y=189.
+- Other isolated checks covered player listing, furnace inventory restarts, unreadable region preservation, spawn height and joining during a border transition.
