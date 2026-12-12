@@ -47,7 +47,8 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(JukeboxBlock);
     manager.register(SugarCaneBlock);
     manager.register(CraftingTableBlock);
-    manager.register(FurnaceBlock);
+    manager.register(FurnaceBlock("furnace"));
+    manager.register(FurnaceBlock("smoker"));
     manager.register(ChestBlock);
     manager.register(TNTBlock);
     manager.register(LeverBlock);

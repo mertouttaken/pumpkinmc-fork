@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::block::pumpkin_block::BlockMetadata;
 use crate::entity::player::Player;
 use crate::{block::registry::BlockActionResult, world::World};
 use async_trait::async_trait;
@@ -7,13 +8,19 @@ use pumpkin_data::block::{Block, BlockState};
 use pumpkin_data::item::Item;
 use pumpkin_data::screen::WindowType;
 use pumpkin_inventory::Furnace;
-use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::{block::pumpkin_block::PumpkinBlock, server::Server};
 
-#[pumpkin_block("minecraft:furnace")]
-pub struct FurnaceBlock;
+pub struct FurnaceBlock(pub &'static str);
+impl BlockMetadata for FurnaceBlock {
+    fn namespace(&self) -> &'static str {
+        "minecraft"
+    }
+    fn id(&self) -> &'static str {
+        self.0
+    }
+}
 
 #[async_trait]
 impl PumpkinBlock for FurnaceBlock {
@@ -69,7 +76,11 @@ impl FurnaceBlock {
             player,
             location,
             server,
-            WindowType::Furnace,
+            if self.0 == "smoker" {
+                WindowType::Smoker
+            } else {
+                WindowType::Furnace
+            },
         )
         .await;
     }

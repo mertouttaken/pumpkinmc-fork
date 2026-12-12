@@ -17,6 +17,24 @@ pub struct OpenContainer {
 }
 
 impl OpenContainer {
+    pub fn restored(container: impl Container + 'static, location: BlockPos, block: Block) -> Self {
+        Self {
+            players: Vec::new(),
+            container: Arc::new(Mutex::new(Box::new(container))),
+            location: Some(location),
+            block: Some(block),
+        }
+    }
+
+    pub async fn snapshot_slots(&self) -> Vec<Option<ItemStack>> {
+        let container = self.container.lock().await;
+        container
+            .all_slots_ref()
+            .iter()
+            .map(|slot| slot.cloned())
+            .collect()
+    }
+
     pub fn try_open(&self, player_id: i32) -> Option<&Arc<Mutex<Box<dyn Container>>>> {
         if !self.players.contains(&player_id) {
             log::debug!("couldn't open container");

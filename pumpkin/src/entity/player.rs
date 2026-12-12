@@ -821,19 +821,7 @@ impl Player {
         let position = if let Some(pos) = position {
             pos
         } else {
-            Vector3::new(
-                f64::from(info.spawn_x),
-                f64::from(
-                    new_world
-                        .get_top_block(Vector2::new(
-                            f64::from(info.spawn_x) as i32,
-                            f64::from(info.spawn_z) as i32,
-                        ))
-                        .await
-                        + 1,
-                ),
-                f64::from(info.spawn_z),
-            )
+            new_world.world_spawn_position().await
         };
         let yaw = yaw.unwrap_or(info.spawn_angle);
         let pitch = pitch.unwrap_or(10.0);

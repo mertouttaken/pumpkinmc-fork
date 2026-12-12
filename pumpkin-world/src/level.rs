@@ -27,6 +27,35 @@ use crate::{
 
 pub type SyncChunk = Arc<RwLock<ChunkData>>;
 
+// An unreadable chunk may contain player builds. Only regenerate known gaps.
+fn can_generate_after_error(error: &ChunkReadingError) -> bool {
+    matches!(
+        error,
+        ChunkReadingError::ChunkNotExist
+            | ChunkReadingError::ParsingError(ChunkParsingError::ChunkNotGenerated)
+    )
+}
+
+#[test]
+fn generation_requires_a_missing_or_unfinished_chunk() {
+    use ChunkReadingError::*;
+    assert!(can_generate_after_error(&ChunkNotExist));
+    assert!(can_generate_after_error(&ParsingError(
+        ChunkParsingError::ChunkNotGenerated
+    )));
+    for err in [
+        InvalidHeader,
+        RegionIsInvalid,
+        IoError(std::io::ErrorKind::PermissionDenied),
+        ParsingError(ChunkParsingError::ErrorDeserializingChunk(
+            "unreadable".into(),
+        )),
+        Compression(crate::chunk::CompressionError::UnknownCompression),
+    ] {
+        assert!(!can_generate_after_error(&err));
+    }
+}
+
 /// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
 ///
 /// Key features include:
@@ -462,22 +491,12 @@ impl Level {
                         .await
                         .expect("Failed to send position to generation handler"),
                     LoadedData::Error((pos, error)) => {
-                        match error {
-                            // this is expected, and is not an error
-                            ChunkReadingError::ChunkNotExist
-                            | ChunkReadingError::ParsingError(
-                                ChunkParsingError::ChunkNotGenerated,
-                            ) => {}
-                            // this is an error, and we should log it
-                            error => {
-                                log::error!(
-                                    "Failed to load chunk at {:?}: {} (regenerating)",
-                                    pos,
-                                    error
-                                );
-                            }
-                        };
-
+                        if !can_generate_after_error(&error) {
+                            log::error!(
+                                "Chunk {pos:?} could not be read: {error}. Leaving its disk data untouched."
+                            );
+                            continue;
+                        }
                         generate_bridge_send
                             .send(pos)
                             .await

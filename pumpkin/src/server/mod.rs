@@ -39,6 +39,7 @@ use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
 
 mod connection_cache;
+mod furnaces;
 mod key_store;
 pub mod ticker;
 
@@ -66,7 +67,7 @@ pub struct Server {
     pub cached_registry: Vec<Registry>,
     /// Tracks open containers used for item interactions.
     // TODO: should have per player open_containers
-    pub open_containers: RwLock<HashMap<u64, OpenContainer>>,
+    pub open_containers: Arc<RwLock<HashMap<u64, OpenContainer>>>,
     pub drag_handler: DragHandler,
     /// Assigns unique IDs to containers.
     container_id: AtomicU32,
@@ -104,19 +105,22 @@ impl Server {
 
         let block_registry = super::block::default_registry();
 
-        let world = World::load(
+        let mut world = World::load(
             Dimension::Overworld.into_level(world_path.clone()),
             DimensionType::Overworld,
             block_registry.clone(),
         );
 
         let world_name = world_path.to_str().unwrap();
+        let restored = furnaces::load(&world_path).expect("Cannot load furnace inventories safely");
+        let container_count = restored.len() as u32;
+        world.open_containers = Arc::new(RwLock::new(restored));
 
         Self {
             cached_registry: Registry::get_synced(),
-            open_containers: RwLock::new(HashMap::new()),
+            open_containers: world.open_containers.clone(),
             drag_handler: DragHandler::new(),
-            container_id: 0.into(),
+            container_id: container_count.into(),
             worlds: RwLock::new(vec![Arc::new(world)]),
             dimensions: vec![
                 DimensionType::Overworld,
@@ -246,6 +250,14 @@ impl Server {
         self.tasks.wait().await;
         log::debug!("Done awaiting tasks for server");
 
+        if let Err(err) = furnaces::save(
+            &BASIC_CONFIG.get_world_path(),
+            &*self.open_containers.read().await,
+        )
+        .await
+        {
+            log::error!("Failed to save furnace inventories: {err}");
+        }
         log::info!("Starting worlds");
         for world in self.worlds.read().await.iter() {
             world.shutdown().await;

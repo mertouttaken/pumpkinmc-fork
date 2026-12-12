@@ -6,6 +6,7 @@ use pumpkin_protocol::client::play::{
 use crate::net::Client;
 
 use super::World;
+use std::time::Instant;
 
 pub struct Worldborder {
     pub center_x: f64,
@@ -13,6 +14,7 @@ pub struct Worldborder {
     pub old_diameter: f64,
     pub new_diameter: f64,
     pub speed: i64,
+    started: Instant,
     pub portal_teleport_boundary: i32,
     pub warning_blocks: i32,
     pub warning_time: i32,
@@ -36,6 +38,7 @@ impl Worldborder {
             old_diameter: diameter,
             new_diameter: diameter,
             speed,
+            started: Instant::now(),
             portal_teleport_boundary: 29_999_984,
             warning_blocks,
             warning_time,
@@ -44,14 +47,31 @@ impl Worldborder {
         }
     }
 
+    fn snapshot(&self, now: Instant) -> (f64, i64) {
+        let elapsed = now.duration_since(self.started).as_millis() as i64;
+        if elapsed >= self.speed {
+            return (self.new_diameter, 0);
+        }
+        let fraction = elapsed as f64 / self.speed as f64;
+        (
+            self.old_diameter + (self.new_diameter - self.old_diameter) * fraction,
+            self.speed - elapsed,
+        )
+    }
+
+    pub fn current_diameter(&self) -> f64 {
+        self.snapshot(Instant::now()).0
+    }
+
     pub async fn init_client(&self, client: &Client) {
+        let (diameter, remaining) = self.snapshot(Instant::now());
         client
             .enqueue_packet(&CInitializeWorldBorder::new(
                 self.center_x,
                 self.center_z,
-                self.old_diameter,
+                diameter,
                 self.new_diameter,
-                self.speed.into(),
+                remaining.into(),
                 self.portal_teleport_boundary.into(),
                 self.warning_blocks.into(),
                 self.warning_time.into(),
@@ -69,10 +89,13 @@ impl Worldborder {
     }
 
     pub async fn set_diameter(&mut self, world: &World, diameter: f64, speed: Option<i64>) {
-        self.old_diameter = self.new_diameter;
+        let now = Instant::now();
+        self.old_diameter = self.snapshot(now).0;
+        self.started = now;
+        self.speed = speed.unwrap_or(0).max(0);
         self.new_diameter = diameter;
 
-        match speed {
+        match speed.filter(|ms| *ms > 0) {
             Some(speed) => {
                 world
                     .broadcast_packet_all(&CSetBorderLerpSize::new(
@@ -91,7 +114,7 @@ impl Worldborder {
     }
 
     pub async fn add_diameter(&mut self, world: &World, offset: f64, speed: Option<i64>) {
-        self.set_diameter(world, self.new_diameter + offset, speed)
+        self.set_diameter(world, self.current_diameter() + offset, speed)
             .await;
     }
 
@@ -110,4 +133,21 @@ impl Worldborder {
             .broadcast_packet_all(&CSetBorderWarningDistance::new(self.warning_blocks.into()))
             .await;
     }
+}
+
+#[test]
+fn border_rejoin_uses_current_size_and_remaining_milliseconds() {
+    use std::time::Duration;
+    let mut border = Worldborder::new(0.0, 0.0, 50.0, 60000, 5, 15);
+    border.new_diameter = 10.0;
+    assert_eq!(
+        border.snapshot(border.started + Duration::from_secs(15)),
+        (40.0, 45000)
+    );
+    assert_eq!(
+        border.snapshot(border.started + Duration::from_secs(61)),
+        (10.0, 0)
+    );
+    border.speed = 0;
+    assert_eq!(border.snapshot(border.started), (10.0, 0));
 }

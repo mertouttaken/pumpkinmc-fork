@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod bubbles;
 pub mod chunker;
 pub mod explosion;
 pub mod time;
@@ -96,6 +97,7 @@ bitflags! {
 
 #[derive(Debug, Error)]
 pub enum GetBlockError {
+    ChunkUnavailable,
     InvalidBlockId,
     BlockOutOfWorldBounds,
 }
@@ -130,6 +132,7 @@ impl PumpkinError for GetBlockError {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 pub struct World {
+    pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
     /// A map of active players within the world, keyed by their unique UUID.
@@ -168,6 +171,7 @@ impl World {
             .unwrap();
         Self {
             level: Arc::new(level),
+            open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
             scoreboard: Mutex::new(Scoreboard::new()),
@@ -413,6 +417,32 @@ impl World {
         }
     }
 
+    /// Honor an explicit spawn height when the player fits. New worlds use
+    /// a placeholder spawn high above terrain, so resolve that to the surface.
+    pub async fn world_spawn_position(&self) -> Vector3<f64> {
+        let info = &self.level.level_info;
+        let (x, y, z) = (info.spawn_x, info.spawn_y, info.spawn_z);
+        let pos = BlockPos::new(x, y, z);
+        let default = pumpkin_world::world_info::LevelData::default();
+        let implicit = (x, y, z) == (default.spawn_x, default.spawn_y, default.spawn_z);
+        let height = if !implicit
+            && (-64..319).contains(&y)
+            && self
+                .get_block_state(&pos)
+                .await
+                .is_ok_and(|state| state.air)
+            && self
+                .get_block_state(&pos.up())
+                .await
+                .is_ok_and(|state| state.air)
+        {
+            y
+        } else {
+            self.get_top_block(Vector2::new(x, z)).await + 1
+        };
+        Vector3::new(f64::from(x), f64::from(height), f64::from(z))
+    }
+
     /// Gets the y position of the first non air block from the top down
     pub async fn get_top_block(&self, position: Vector2<i32>) -> i32 {
         for y in (-64..=319).rev() {
@@ -489,11 +519,7 @@ impl World {
             (position, yaw, pitch)
         } else {
             let info = &self.level.level_info;
-            let position = Vector3::new(
-                f64::from(info.spawn_x),
-                f64::from(info.spawn_y) + 1.0,
-                f64::from(info.spawn_z),
-            );
+            let position = self.world_spawn_position().await;
             let yaw = info.spawn_angle;
             let pitch = 0.0;
 
@@ -775,18 +801,9 @@ impl World {
 
         // Teleport
         let info = &self.level.level_info;
-        let mut position = Vector3::new(
-            f64::from(info.spawn_x),
-            f64::from(info.spawn_y),
-            f64::from(info.spawn_z),
-        );
+        let position = self.world_spawn_position().await;
         let yaw = info.spawn_angle;
         let pitch = 0.0;
-
-        let top = self
-            .get_top_block(Vector2::new(position.x as i32, position.z as i32))
-            .await;
-        position.y = f64::from(top + 1);
 
         log::debug!("Sending player teleport to {}", player.gameprofile.name);
         player.clone().request_teleport(position, yaw, pitch).await;
@@ -1182,7 +1199,10 @@ impl World {
         block_state_id: u16,
         flags: BlockFlags,
     ) -> u16 {
-        let chunk = self.get_chunk(position).await;
+        let Ok(chunk) = self.get_chunk(position).await else {
+            // No backing chunk was loaded. Never create a replacement on a write.
+            return block_state_id;
+        };
         let (_, relative) = position.chunk_and_chunk_relative_position();
         let relative = ChunkRelativeBlockCoordinates::from(relative);
         let mut chunk = chunk.write().await;
@@ -1190,21 +1210,42 @@ impl World {
             .blocks
             .get_block(relative)
             .unwrap_or(Block::AIR.default_state_id);
+        let block_state_id = bubbles::resolve(&chunk.blocks, relative, block_state_id);
         if replaced_block_state_id == block_state_id {
             return block_state_id;
         }
         chunk.dirty = true;
 
         chunk.blocks.set_block(relative, block_state_id);
-        self.unsent_block_changes
-            .lock()
-            .await
-            .insert(*position, block_state_id);
+        let mut changes = self.unsent_block_changes.lock().await;
+        changes.insert(*position, block_state_id);
+        let mut above = *position;
+        bubbles::propagate(
+            &mut chunk.blocks,
+            relative,
+            replaced_block_state_id,
+            block_state_id,
+            |state| {
+                above = above.up();
+                changes.insert(above, state);
+            },
+        );
+        drop(changes);
         drop(chunk);
 
         let old_block = Block::from_state_id(replaced_block_state_id).unwrap();
         let new_block = Block::from_state_id(block_state_id).unwrap();
 
+        // Commands and explosions can bypass the player break callback.
+        if old_block != new_block && matches!(old_block.name, "furnace" | "smoker") {
+            for container in self.open_containers.read().await.values() {
+                if container.is_location(*position)
+                    && container.get_block().is_some_and(|b| b.id == old_block.id)
+                {
+                    container.clear_all_slots().await;
+                }
+            }
+        }
         let block_moved = flags.contains(BlockFlags::MOVED);
 
         // WorldChunk.java line 310
@@ -1326,13 +1367,14 @@ impl World {
         receiver
     }
 
-    pub async fn receive_chunk(&self, chunk_pos: Vector2<i32>) -> (Arc<RwLock<ChunkData>>, bool) {
-        let mut receiver = self.receive_chunks(vec![chunk_pos]);
-
-        receiver
+    pub async fn receive_chunk(
+        &self,
+        chunk_pos: Vector2<i32>,
+    ) -> Result<(SyncChunk, bool), GetBlockError> {
+        self.receive_chunks(vec![chunk_pos])
             .recv()
             .await
-            .expect("Channel closed for unknown reason")
+            .ok_or(GetBlockError::ChunkUnavailable)
     }
 
     pub async fn break_block(
@@ -1374,17 +1416,16 @@ impl World {
         }
     }
 
-    pub async fn get_chunk(&self, position: &BlockPos) -> Arc<RwLock<ChunkData>> {
-        let (chunk_coordinate, _) = position.chunk_and_chunk_relative_position();
-        let chunk = match self.level.try_get_chunk(chunk_coordinate) {
-            Some(chunk) => chunk.clone(),
-            None => self.receive_chunk(chunk_coordinate).await.0,
-        };
-        chunk
+    pub async fn get_chunk(&self, position: &BlockPos) -> Result<SyncChunk, GetBlockError> {
+        let (coord, _) = position.chunk_and_chunk_relative_position();
+        if let Some(chunk) = self.level.try_get_chunk(coord) {
+            return Ok(chunk.clone());
+        }
+        Ok(self.receive_chunk(coord).await?.0)
     }
 
     pub async fn get_block_state_id(&self, position: &BlockPos) -> Result<u16, GetBlockError> {
-        let chunk = self.get_chunk(position).await;
+        let chunk = self.get_chunk(position).await?;
         let (_, relative) = position.chunk_and_chunk_relative_position();
         let relative = ChunkRelativeBlockCoordinates::from(relative);
 

@@ -52,22 +52,25 @@ pub async fn standard_open_container<C: Container + Default + 'static>(
     window_type: WindowType,
 ) {
     let entity_id = player.entity_id();
-    // If container exists, add player to container, otherwise create new container
-    if let Some(container_id) = server.get_container_id(location, block.clone()).await {
-        let mut open_containers = server.open_containers.write().await;
-        log::debug!("Using previous standard container id: {container_id}");
-        if let Some(container) = open_containers.get_mut(&u64::from(container_id)) {
+    // Search and insert under the same lock so two viewers share one inventory.
+    {
+        let mut containers = server.open_containers.write().await;
+        let id = if let Some((id, container)) = containers.iter_mut().find(|(_, c)| {
+            c.is_location(location) && c.get_block().is_some_and(|b| b.id == block.id)
+        }) {
             container.add_player(entity_id);
-            player.open_container.store(Some(container_id.into()));
-        }
-    } else {
-        let mut open_containers = server.open_containers.write().await;
-        let new_id = server.new_container_id();
-        log::debug!("Creating new standard container id: {new_id}");
-        let open_container =
-            OpenContainer::new_empty_container::<C>(entity_id, Some(location), Some(block.clone()));
-        open_containers.insert(new_id.into(), open_container);
-        player.open_container.store(Some(new_id.into()));
+            *id
+        } else {
+            let id = u64::from(server.new_container_id());
+            let container = OpenContainer::new_empty_container::<C>(
+                entity_id,
+                Some(location),
+                Some(block.clone()),
+            );
+            containers.insert(id, container);
+            id
+        };
+        player.open_container.store(Some(id));
     }
     player.open_container(server, window_type).await;
 }
