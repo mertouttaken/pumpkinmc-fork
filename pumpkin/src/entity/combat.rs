@@ -59,7 +59,9 @@ pub async fn handle_knockback(attacker: &Entity, world: &World, victim: &Entity,
     if super::mob::walks(victim.entity_type) {
         let from = attacker.pos.load();
         let to = victim.pos.load();
-        victim.knockback(strength * 0.5, from.x - to.x, from.z - to.z);
+        // Sprint adds a second impulse after the base horizontal velocity is halved.
+        let push = if strength > 1.0 { 0.7 } else { 0.4 };
+        victim.knockback(push, from.x - to.x, from.z - to.z);
     } else {
         let yaw = attacker.yaw.load().to_radians();
         victim.knockback(strength * 0.5, f64::from(yaw.sin()), -f64::from(yaw.cos()));

@@ -44,6 +44,7 @@ impl Navigator {
 
     pub(crate) async fn move_body(&mut self, entity: &Entity, gravity: f64, can_step: bool) {
         let start = entity.pos.load();
+        let started_grounded = entity.on_ground.load(Ordering::Relaxed);
         let mut motion = entity.velocity.swap(Vector3::new(0., 0., 0.));
         if motion.x != 0. || motion.z != 0. {
             self.drift = [motion.x, motion.z];
@@ -60,8 +61,13 @@ impl Navigator {
             let x = goal.destination.x - start.x;
             let z = goal.destination.z - start.z;
             let distance = x.hypot(z);
-            if distance > 1.0 && motion.x.hypot(motion.z) < 0.15 {
-                let speed = goal.speed.min(distance - 1.0) / distance;
+            if distance > 1.0 && motion.y <= 0.0 {
+                let steering = if started_grounded {
+                    goal.speed
+                } else {
+                    goal.speed * 0.2
+                };
+                let speed = steering.min(distance - 1.0) / distance;
                 motion.x += x * speed;
                 motion.z += z * speed;
             }
@@ -105,7 +111,14 @@ impl Navigator {
         }
         let (pos, grounded, vy) = resolve(start, motion, &size, &shapes, can_step);
         self.vertical_speed = vy;
-        let drag = if grounded { 0.55 } else { 0.83 };
+        // Friction applies from the surface the entity started this tick on.
+        let drag = if can_step {
+            if started_grounded { 0.91 * 0.6 } else { 0.91 }
+        } else if grounded {
+            0.55
+        } else {
+            0.83
+        };
         for (speed, moved) in self
             .drift
             .iter_mut()
