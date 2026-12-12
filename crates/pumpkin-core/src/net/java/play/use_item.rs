@@ -34,9 +34,6 @@ impl JavaClient {
             return;
         }
 
-        let (item_id, _item) = (item_in_hand.item.id, item_in_hand.item);
-        player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
-
         let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(
             player.eye_position(),
             player.eye_position().add(
@@ -67,7 +64,11 @@ impl JavaClient {
                 hand,
             )
         };
+        let Some(event) = crate::skyblock::authorize_player_interaction(server, event) else {
+            return;
+        };
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());
+        player.increment_stat(StatisticCategory::Used, item_for_use.id as i32, 1);
         let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
             (use_item.yaw, use_item.pitch)
         } else {

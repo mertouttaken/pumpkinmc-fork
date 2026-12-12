@@ -79,6 +79,7 @@ impl ItemBehaviour for FlintAndSteelItem {
             location,
             location.offset(face.to_offset()),
             block,
+            Some(player),
         );
 
         if ignited && player.gamemode.load() != pumpkin_util::GameMode::Creative {

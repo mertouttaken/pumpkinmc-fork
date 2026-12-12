@@ -49,18 +49,16 @@ impl JavaClient {
                 hand,
             );
 
-            send_cancellable_blocking! {{
-                server;
-                event;
-                'cancelled: {
-                    let state_id = world.get_block_state_id(&position);
-                    player.try_send_client_packet(&CBlockUpdate::new(
-                        position,
-                        VarInt(i32::from(state_id.as_u16())),
-                    ));
-                    return Ok(());
-                }
-            }}
+            if crate::skyblock::authorize_player_interaction(server, event)
+                .is_none_or(|event| server.plugin_manager.fire_blocking(server, event).cancelled)
+            {
+                let state_id = world.get_block_state_id(&position);
+                player.try_send_client_packet(&CBlockUpdate::new(
+                    position,
+                    VarInt(i32::from(state_id.as_u16())),
+                ));
+                return Ok(());
+            }
 
             if let Some(factory) = server
                 .block_registry
@@ -95,18 +93,16 @@ impl JavaClient {
             hand,
         );
 
-        send_cancellable_blocking! {{
-            server;
-            event;
-            'cancelled: {
-                let state_id = world.get_block_state_id(&position);
-                player.try_send_client_packet(&CBlockUpdate::new(
-                    position,
-                    VarInt(i32::from(state_id.as_u16())),
-                ));
-                return Ok(());
-            }
-        }}
+        if crate::skyblock::authorize_player_interaction(server, event)
+            .is_none_or(|event| server.plugin_manager.fire_blocking(server, event).cancelled)
+        {
+            let state_id = world.get_block_state_id(&position);
+            player.try_send_client_packet(&CBlockUpdate::new(
+                position,
+                VarInt(i32::from(state_id.as_u16())),
+            ));
+            return Ok(());
+        }
 
         let equipment_slot = if matches!(hand, Hand::Right) {
             EquipmentSlot::MAIN_HAND

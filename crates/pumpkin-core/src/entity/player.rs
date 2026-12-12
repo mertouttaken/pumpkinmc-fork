@@ -7150,32 +7150,44 @@ impl Player {
     }
 
     pub fn on_handled_screen_closed(&self) {
+        self.close_matching_screen(None);
+    }
+
+    pub(crate) fn on_handled_screen_closed_with_id(&self, container_id: i32) {
+        self.close_matching_screen(Some(container_id));
+    }
+
+    fn close_matching_screen(&self, expected_id: Option<i32>) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let window_type = {
+        let (window_type, container_id) = {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let wt = handler.window_type();
+            let screen = (handler.window_type(), handler.sync_id());
+            if expected_id.is_some_and(|id| id != i32::from(screen.1)) {
+                return;
+            }
             handler.on_closed(self);
-            wt
+            screen
         };
 
         let world = self.living_entity.entity.world.load();
         let server = world.server.upgrade();
-        if let Some(server) = server
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-        {
+        let player = server
+            .as_ref()
+            .and_then(|_| world.get_player_by_uuid(self.gameprofile.id));
+        if let (Some(server), Some(player)) = (&server, &player) {
             let event =
                 crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
-                    &player_arc,
+                    player,
                     window_type,
                 );
-            server.plugin_manager.fire_blocking(&server, event);
+            server.plugin_manager.fire_blocking(server, event);
         }
 
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
@@ -7185,16 +7197,27 @@ impl Player {
             player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .copy_shared_slots(current_screen_handler.clone());
         }
 
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
+        {
+            let mut current = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if Arc::ptr_eq(&current, &current_screen_handler) {
+                *current = self.player_screen_handler.clone();
+                self.open_container_pos.store(None);
+                self.bedrock_mount_screen.store(None);
+            }
+        }
+        if container_id != 0
+            && let Some(server) = server.as_ref()
+            && let Some(hooks) = server.skyblock_hooks.as_deref()
+            && let Some(player) = player.as_ref()
+        {
+            hooks.on_inventory_close(player, container_id, window_type);
+        }
     }
 
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(
@@ -7522,6 +7545,11 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
 
+        let validated_screen = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (
             sync_id,
             can_use,
@@ -7531,12 +7559,7 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
+            let screen_handler = validated_screen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -7667,30 +7690,47 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cancel();
+            if Arc::ptr_eq(&screen_handler_arc, &validated_screen) {
+                screen_handler_arc
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cancel();
+            }
         };
 
-        send_cancellable_blocking! {{
-            server;
-            InventoryClickEvent::new(
-                self,
-                window_type,
-                click_type,
-                slot,
-                raw_slot,
-                clicked_item.clone(),
-                cursor_item,
-                i32::from(hotbar_button),
-            );
-            'after: {}
-            'cancelled: {
-                cancel_screen();
-                return;
-            }
-        }}
+        let denied = server.skyblock_hooks.as_deref().is_some_and(|hooks| {
+            hooks
+                .on_inventory_click(
+                    self,
+                    skyblock_hooks::InventoryClick {
+                        container_id: sync_id,
+                        window_type,
+                        click_type,
+                        action: &packet.mode,
+                        button: packet.button,
+                        slot,
+                        clicked_item: clicked_item.as_ref(),
+                        cursor: cursor_item.as_ref(),
+                    },
+                )
+                .is_cancelled()
+        });
+        let mut event = InventoryClickEvent::new(
+            self,
+            window_type,
+            click_type,
+            slot,
+            raw_slot,
+            clicked_item.clone(),
+            cursor_item,
+            i32::from(hotbar_button),
+        );
+        event.cancelled = denied;
+        let event = server.plugin_manager.fire_blocking(server, event);
+        if denied || event.cancelled {
+            cancel_screen();
+            return;
+        }
 
         let mut interact_event =
             crate::plugin::api::events::inventory::inventory_interact::InventoryInteractEvent::new(
@@ -7818,9 +7858,15 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        if !Arc::ptr_eq(&screen_handler_arc, &validated_screen) {
+            return;
+        }
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if screen_handler.sync_id() != sync_id {
+            return;
+        }
 
         let not_in_sync = packet.revision.0
             != (screen_handler

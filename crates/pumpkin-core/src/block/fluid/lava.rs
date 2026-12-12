@@ -114,12 +114,21 @@ impl FlowingLava {
                 .get_fluid(&neighbor_pos)
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
             {
-                let block = if is_still {
-                    Block::OBSIDIAN
+                let state = if is_still {
+                    Block::OBSIDIAN.default_state.id
                 } else {
-                    Block::COBBLESTONE
+                    world
+                        .server
+                        .upgrade()
+                        .and_then(|server| {
+                            server
+                                .skyblock_hooks
+                                .as_deref()?
+                                .on_fluid_cobble_form(world, *block_pos)
+                        })
+                        .unwrap_or(Block::COBBLESTONE.default_state.id)
                 };
-                world.set_block_state(block_pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+                world.set_block_state(block_pos, state, BlockFlags::NOTIFY_ALL);
                 world.sync_world_event(WorldEvent::LavaFizz, *block_pos, 0);
                 return false;
             }

@@ -34,7 +34,7 @@ impl JavaClient {
                     let (block, state) = world.get_block_and_state(&position);
 
                     if let Some(server_arc) = world.server.upgrade() {
-                        let mut interact_event = PlayerInteractEvent::new(
+                        let interact_event = PlayerInteractEvent::new(
                             player,
                             InteractAction::LeftClickBlock,
                             block,
@@ -42,10 +42,16 @@ impl JavaClient {
                             BlockDirection::try_from(i32::from(player_action.face)).ok(),
                             Hand::Right,
                         );
-                        interact_event = server_arc
-                            .plugin_manager
-                            .fire_blocking(&server_arc, interact_event);
-                        if interact_event.cancelled {
+                        if crate::skyblock::authorize_player_interaction(
+                            &server_arc,
+                            interact_event,
+                        )
+                        .is_none_or(|event| {
+                            server_arc
+                                .plugin_manager
+                                .fire_blocking(&server_arc, event)
+                                .cancelled
+                        }) {
                             self.sync_block_state_to_client(&world, position);
                             self.update_sequence(player_action.sequence.0);
                             return;

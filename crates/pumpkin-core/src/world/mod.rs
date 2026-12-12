@@ -4239,6 +4239,9 @@ impl World {
 
     /// Fires the join event after a player has entered this world.
     pub async fn announce_player_join(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        if let Some(hooks) = server.skyblock_hooks.as_deref() {
+            hooks.on_player_join(player);
+        }
         let msg_comp = TextComponent::translate_cross(
             translation::java::MULTIPLAYER_PLAYER_JOINED,
             translation::bedrock::MULTIPLAYER_PLAYER_JOINED,
@@ -6059,6 +6062,9 @@ impl World {
                 let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
 
                 if let Some(server) = self.server.upgrade() {
+                    if let Some(hooks) = server.skyblock_hooks.as_deref() {
+                        hooks.on_player_quit(player);
+                    }
                     event = server.plugin_manager.fire(&server, event).await;
 
                     if !event.cancelled {
@@ -6655,6 +6661,10 @@ impl World {
         self.break_block_inner(position, None, flags, Some(expected))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the order of block updates, paired removal, loot, and notifications visible"
+    )]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -6673,6 +6683,7 @@ impl World {
             return None;
         }
 
+        let mut expected = expected;
         let (broken_block, broken_block_state) = self.get_block_and_state(position);
         if broken_block_state.is_air() || expected.is_some_and(|id| id != broken_block_state.id) {
             return None;
@@ -6697,7 +6708,10 @@ impl World {
             !flags.contains(BlockFlags::SKIP_DROPS),
         );
         if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
+            let (responded, guarded) =
+                crate::skyblock::dispatch_block_break(&server, event, broken_block_state.id);
+            event = responded;
+            expected = expected.or(guarded);
         }
         if event.cancelled {
             return None;
@@ -6716,6 +6730,7 @@ impl World {
                 broken_block,
                 broken_block_state,
                 cause,
+                expected.is_none(),
             );
 
         let committed = if let Some(expected) = expected {
@@ -6727,16 +6742,24 @@ impl World {
         };
 
         let tool = cause.map(|player| player.inventory().held_item());
-        if !flags.contains(BlockFlags::SKIP_DROPS) {
-            let params = crate::world::loot::LootContextParameters {
-                world: Some(self),
-                tool: tool.clone().filter(|item| !item.is_empty()),
-                block_state: Some(broken_block_state),
-                position: Some(position.to_f64()),
-                killed_by_player: Some(cause.is_some()),
-                ..Default::default()
-            };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
+        let paired =
+            cause.is_some() && expected.is_some() && crate::skyblock::is_paired_block(broken_block);
+        let drop_loot = || {
+            if !flags.contains(BlockFlags::SKIP_DROPS) {
+                let params = crate::world::loot::LootContextParameters {
+                    world: Some(self),
+                    tool: tool.clone().filter(|item| !item.is_empty()),
+                    block_state: Some(broken_block_state),
+                    position: Some(position.to_f64()),
+                    killed_by_player: Some(cause.is_some()),
+                    ..Default::default()
+                };
+                crate::block::drop_loot(self, broken_block, position, true, &params);
+            }
+        };
+        // A drop listener must not change the counterpart between preflight and paired removal.
+        if !paired {
+            drop_loot();
         }
 
         let block_entity = cause
@@ -6761,6 +6784,9 @@ impl World {
                 replacement,
             )
         };
+        if paired {
+            drop_loot();
+        }
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {

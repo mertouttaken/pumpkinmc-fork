@@ -184,10 +184,10 @@ pub struct Server {
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
+    pub(crate) skyblock_hooks: Option<Arc<crate::skyblock::PumpkinSkyblockHooks>>,
 }
 
 impl Server {
-    #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
         advanced_config: AdvancedConfiguration,
@@ -195,12 +195,32 @@ impl Server {
         vanilla_data: VanillaData,
         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
     ) -> Result<Arc<Self>, WorldInfoError> {
+        Self::new_with_skyblock_hooks(
+            basic_config,
+            advanced_config,
+            telemetry_config,
+            vanilla_data,
+            plugin_loaders,
+            None,
+        )
+        .await
+    }
+
+    #[expect(clippy::too_many_lines)]
+    pub(crate) async fn new_with_skyblock_hooks(
+        basic_config: BasicConfiguration,
+        advanced_config: AdvancedConfiguration,
+        telemetry_config: TelemetryConfig,
+        vanilla_data: VanillaData,
+        plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+        skyblock_hooks: Option<Arc<crate::skyblock::PumpkinSkyblockHooks>>,
+    ) -> Result<Arc<Self>, WorldInfoError> {
         let permission_manager = Arc::new(PermissionManager::new());
-        // First register the default commands. After that, plugins can put in their own.
-        let command_dispatcher = ArcSwap::from_pointee(default_dispatcher(
-            &permission_manager,
-            &advanced_config.commands,
-        ));
+        let mut dispatcher = default_dispatcher(&permission_manager, &advanced_config.commands);
+        if let Some(hooks) = skyblock_hooks.as_deref() {
+            hooks.on_command_register(&mut dispatcher, &permission_manager.registry);
+        }
+        let command_dispatcher = ArcSwap::from_pointee(dispatcher);
 
         crate::command::set_broadcast_console_to_ops(
             advanced_config.commands.broadcast_console_to_ops,
@@ -363,6 +383,7 @@ impl Server {
             worlds: ArcSwap::from_pointee(vec![]),
             dimensions,
             command_dispatcher,
+            skyblock_hooks,
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
@@ -528,6 +549,9 @@ impl Server {
 
         info!("All worlds loaded successfully.");
 
+        if let Some(hooks) = server.skyblock_hooks.as_deref() {
+            hooks.on_server_start(&server).await;
+        }
         let source = crate::command::CommandSender::Console.into_source(&server);
         let _ = server
             .datapack_manager

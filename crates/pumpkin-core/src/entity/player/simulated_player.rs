@@ -225,6 +225,18 @@ impl SimulatedPlayer {
             .ok_or_else(|| "Server stopped".to_string())?;
         let block = world.get_block(position);
         let face = BlockDirection::North;
+        if crate::skyblock::cancel_block_interaction(
+            &server,
+            &self.player,
+            skyblock_hooks::BlockInteraction {
+                position: *position,
+                face: Some(face),
+                hand,
+                kind: skyblock_hooks::BlockInteractionKind::RightClick,
+            },
+        ) {
+            return Ok(());
+        }
         let cursor_pos = Vector3::new(0.5, 0.5, 0.5);
         let hit = BlockHitResult {
             face: &face,

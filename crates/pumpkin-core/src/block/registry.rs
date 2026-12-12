@@ -850,6 +850,9 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        let denied = server.skyblock_hooks.as_deref().is_some_and(|hooks| {
+            crate::skyblock::cancel_block_place(hooks, player, &world, final_block_pos, new_state)
+        });
         let mut event = crate::plugin::block::block_place::BlockPlaceEvent::new(
             player.clone(),
             placed_block,
@@ -857,8 +860,9 @@ impl BlockRegistry {
             final_block_pos,
             true,
         );
+        event.cancelled = denied;
         event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
+        if denied || event.cancelled {
             return Ok(None);
         }
 

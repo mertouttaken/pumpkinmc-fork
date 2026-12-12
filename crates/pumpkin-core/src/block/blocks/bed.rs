@@ -159,9 +159,9 @@ impl BlockBehaviour for BedBlock {
         if other_block == args.block {
             let other_props = BedProperties::from_state_id(other_state.id);
             if other_props.part != bed_props.part {
-                args.world.break_block(
+                args.world.break_block_if_state(
                     &other_half_pos,
-                    None,
+                    other_state.id,
                     (args.flags & BlockFlags::SKIP_DROPS) | BlockFlags::NOTIFY_ALL,
                 );
             }

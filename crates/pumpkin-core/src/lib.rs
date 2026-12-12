@@ -62,6 +62,7 @@ pub mod logging;
 pub mod net;
 pub mod plugin;
 pub mod server;
+pub mod skyblock;
 pub mod telemetry;
 pub mod update_checker;
 pub mod world;
@@ -312,6 +313,10 @@ pub struct PumpkinServer {
     pub server: Arc<Server>,
     pub tcp_listener: Option<TcpListener>,
     pub nethernet_listener: Option<NetherNetListener>,
+    ticker_stopped: tokio::sync::watch::Receiver<bool>,
+    connection_tasks: Arc<TaskTracker>,
+    listener_activity: TaskTracker,
+    shutdown_status: OnceLock<tokio::sync::watch::Receiver<bool>>,
     /// Whether this instance owns the process: on shutdown, a standalone server also stops the
     /// process, while an embedded server only ends its own world.
     standalone: bool,
@@ -329,12 +334,35 @@ impl PumpkinServer {
         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
         standalone: bool,
     ) -> Result<Self, ServerSetupError> {
-        let server = Server::new(
+        Self::new_with_skyblock_hooks(
             basic_config,
             advanced_config,
             telemetry_config,
             vanilla_data,
             plugin_loaders,
+            standalone,
+            None,
+        )
+        .await
+    }
+
+    /// Starts the same server as [`Self::new`] with a per-instance set of Skyblock callbacks.
+    pub async fn new_with_skyblock_hooks(
+        basic_config: BasicConfiguration,
+        advanced_config: AdvancedConfiguration,
+        telemetry_config: TelemetryConfig,
+        vanilla_data: VanillaData,
+        plugin_loaders: Vec<Arc<dyn PluginLoader>>,
+        standalone: bool,
+        hooks: Option<Arc<skyblock::PumpkinSkyblockHooks>>,
+    ) -> Result<Self, ServerSetupError> {
+        let server = Server::new_with_skyblock_hooks(
+            basic_config,
+            advanced_config,
+            telemetry_config,
+            vanilla_data,
+            plugin_loaders,
+            hooks,
         )
         .await?;
 
@@ -342,6 +370,9 @@ impl PumpkinServer {
         if result.is_err() {
             // End what `Server::new` and `setup` already spawned, so the host keeps a clean process
             server.stop();
+            if let Some(hooks) = server.skyblock_hooks.as_deref() {
+                hooks.on_server_shutdown(&server).await;
+            }
         }
         result
     }
@@ -394,16 +425,15 @@ impl PumpkinServer {
             }
         }
 
-        // Ticker
-        {
-            let ticker_server = server.clone();
-            std::thread::Builder::new()
-                .name("Server-Ticker".into())
-                .spawn(move || {
-                    Ticker::run(&ticker_server);
-                })
-                .map_err(ServerSetupError::TickerSpawn)?;
-        };
+        let (ticker_done, ticker_stopped) = tokio::sync::watch::channel(false);
+        let ticker_server = server.clone();
+        std::thread::Builder::new()
+            .name("Server-Ticker".into())
+            .spawn(move || {
+                Ticker::run(&ticker_server);
+                let _ = ticker_done.send(true);
+            })
+            .map_err(ServerSetupError::TickerSpawn)?;
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 
@@ -411,6 +441,10 @@ impl PumpkinServer {
             server,
             tcp_listener,
             nethernet_listener,
+            ticker_stopped,
+            connection_tasks: Arc::new(TaskTracker::new()),
+            listener_activity: TaskTracker::new(),
+            shutdown_status: OnceLock::new(),
             standalone,
         })
     }
@@ -512,8 +546,12 @@ impl PumpkinServer {
     }
 
     pub async fn unload_plugins(&self) {
-        self.server.plugin_manager.stop_watcher().await;
-        if let Err(err) = self.server.plugin_manager.unload_all_plugins().await {
+        Self::unload_server_plugins(&self.server).await;
+    }
+
+    async fn unload_server_plugins(server: &Server) {
+        server.plugin_manager.stop_watcher().await;
+        if let Err(err) = server.plugin_manager.unload_all_plugins().await {
             error!("Error unloading plugins: {err}");
         } else {
             info!("All plugins unloaded successfully");
@@ -538,7 +576,7 @@ impl PumpkinServer {
             }
         }
 
-        let tasks = Arc::new(TaskTracker::new());
+        let tasks = &self.connection_tasks;
         let mut master_client_id: u64 = 0;
         let bedrock_clients = Arc::new(Mutex::new(HashMap::new()));
 
@@ -553,7 +591,7 @@ impl PumpkinServer {
 
         while !SHOULD_STOP.load(Ordering::Relaxed) {
             if !self
-                .unified_listener_task(&mut master_client_id, &tasks, &bedrock_clients)
+                .unified_listener_task(&mut master_client_id, tasks, &bedrock_clients)
                 .await
             {
                 break;
@@ -586,7 +624,7 @@ impl PumpkinServer {
             stop_server();
         }
 
-        self.shutdown(&tasks).await;
+        self.shutdown(tasks).await;
 
         // An embedding host may never set the logger, so don't wait for it
         if let Some(Some((wrapper, _, _))) = LOGGER_IMPL.get()
@@ -599,40 +637,83 @@ impl PumpkinServer {
     /// Saves every player, kicks them, waits for their connection `tasks` to end, then unloads
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
-        self.server.close_admission();
+        let mut status = self
+            .shutdown_status
+            .get_or_init(|| {
+                let (completion, status) = tokio::sync::watch::channel(false);
+                self.server.close_admission();
+                self.server.stop();
+                let server = Arc::clone(&self.server);
+                let ticker_stopped = self.ticker_stopped.clone();
+                let listener_activity = self.listener_activity.clone();
+                let connections = self.connection_tasks.as_ref().clone();
+                let extra_connections = tasks.clone();
+                tokio::spawn(async move {
+                    Self::shutdown_once(
+                        server,
+                        ticker_stopped,
+                        listener_activity,
+                        connections,
+                        extra_connections,
+                    )
+                    .await;
+                    let _ = completion.send(true);
+                });
+                status
+            })
+            .clone();
+        if status.wait_for(|done| *done).await.is_err() {
+            error!("Server teardown ended before signalling completion");
+        }
+        tasks.close();
+        tasks.wait().await;
+    }
 
-        if let Err(e) = self
-            .server
-            .player_data_storage
-            .save_all_players(&self.server)
-        {
+    async fn shutdown_once(
+        server: Arc<Server>,
+        mut ticker_stopped: tokio::sync::watch::Receiver<bool>,
+        listener_activity: TaskTracker,
+        connection_tasks: TaskTracker,
+        extra_connections: TaskTracker,
+    ) {
+        listener_activity.close();
+        listener_activity.wait().await;
+        if ticker_stopped.wait_for(|stopped| *stopped).await.is_err() {
+            warn!("The ticker exited before signalling shutdown");
+        }
+
+        if let Err(e) = server.player_data_storage.save_all_players(&server) {
             error!("Error saving all players during shutdown: {e}");
         }
 
-        if let Err(e) = self
-            .server
+        if let Err(e) = server
             .advancement_manager
-            .save_all_players(&self.server.get_all_players())
+            .save_all_players(&server.get_all_players())
             .await
         {
             error!("Error saving all players advancements during shutdown: {e}");
         }
 
         let kick_message = TextComponent::text("Server stopped");
-        for player in self.server.get_all_players() {
+        for player in server.get_all_players() {
             player.kick(DisconnectReason::Shutdown, &kick_message);
         }
 
         info!("Ending player tasks");
 
-        tasks.close();
-        tasks.wait().await;
+        connection_tasks.close();
+        extra_connections.close();
+        connection_tasks.wait().await;
+        extra_connections.wait().await;
 
-        self.unload_plugins().await;
+        if let Some(hooks) = server.skyblock_hooks.as_deref() {
+            hooks.on_server_shutdown(&server).await;
+        }
+        Self::unload_server_plugins(&server).await;
 
         info!("Starting save.");
 
-        self.server.shutdown().await;
+        server.shutdown().await;
 
         info!("Completed save!");
     }
@@ -644,6 +725,12 @@ impl PumpkinServer {
         tasks: &Arc<TaskTracker>,
         bedrock_clients: &Arc<Mutex<HashMap<SocketAddr, Arc<BedrockClient>>>>,
     ) -> bool {
+        // Register before checking the stop token. Teardown can then drain any accept
+        // branch that passed the check before closing the connection task trackers.
+        let _accept = self.listener_activity.token();
+        if self.server.stop_token.is_cancelled() {
+            return false;
+        }
         select! {
             // Branch for TCP connections (Java Edition)
             tcp_result = resolve_some(self.tcp_listener.as_ref(), tokio::net::TcpListener::accept) => {
@@ -664,7 +751,7 @@ impl PumpkinServer {
                         debug!("Accepted connection from Java Edition: {formatted_address} (id {client_id})");
                         let server_clone = self.server.clone();
 
-                        tasks.spawn(async move {
+                        self.track_connection_task(tasks, async move {
                             let packet_limiter = PacketRateLimiter::from_config(
                                 &server_clone.advanced_config.networking.java.packet_limiter,
                             );
@@ -716,7 +803,7 @@ impl PumpkinServer {
 
                     let packet_client = client.clone();
                     let packet_server = self.server.clone();
-                    tasks.spawn(async move {
+                    self.track_connection_task(tasks, async move {
                         while let Some(packet) = session.recv().await {
                             packet_client
                                 .process_nethernet_packet(&packet_server, packet)
@@ -740,9 +827,21 @@ impl PumpkinServer {
         true
     }
 
+    fn track_connection_task(
+        &self,
+        tasks: &TaskTracker,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let external = tasks.token();
+        self.connection_tasks.spawn(async move {
+            let _external = external;
+            task.await;
+        });
+    }
+
     fn spawn_bedrock_client_task(&self, client: Arc<BedrockClient>, tasks: &Arc<TaskTracker>) {
         let server = self.server.clone();
-        tasks.spawn(async move {
+        self.track_connection_task(tasks, async move {
             let login_result = client.handle_login_sequence(&server).await;
             match login_result {
                 PacketHandlerResult::Stop => {

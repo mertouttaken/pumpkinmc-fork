@@ -90,11 +90,17 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             (&Block::FROGSPAWN, Sound::BlockFrogspawnPlace)
         };
 
-        world.set_block_state(
-            &above_pos,
-            placed_block.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
+        let placement = placed_block.default_state.id;
+        if !crate::skyblock::allow_player_block_edit(
+            &world,
+            Some(player),
+            above_pos,
+            Some(placement),
+            None,
+        ) {
+            return;
+        }
+        world.set_block_state(&above_pos, placement, BlockFlags::NOTIFY_ALL);
         world.play_sound(sound, SoundCategory::Blocks, &above_pos.to_f64());
         world.emit_game_event(GameEvent::BlockPlace.name(), above_pos.to_f64());
 

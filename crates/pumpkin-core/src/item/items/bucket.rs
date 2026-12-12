@@ -393,7 +393,17 @@ fn try_place_powder_snow(
     if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
         return None;
     }
-    if !target_state.is_air() && !target_state.is_liquid() {
+    let removes_block = !target_state.is_air() && !target_state.is_liquid();
+    if !crate::skyblock::allow_player_block_edit(
+        world,
+        player,
+        target_pos,
+        Some(Block::POWDER_SNOW.default_state.id),
+        removes_block.then_some(target_state.id),
+    ) {
+        return None;
+    }
+    if removes_block {
         world.break_block(&target_pos, None, BlockFlags::NOTIFY_ALL);
     }
     world.set_block_state(
@@ -408,6 +418,17 @@ fn try_place_powder_snow(
     );
     world.emit_game_event(GameEvent::FluidPlace.name(), target_pos.to_f64());
     Some(target_pos)
+}
+
+fn liquid_target(
+    world: &World,
+    pos: BlockPos,
+    is_water: bool,
+) -> Option<(&'static Block, &'static BlockState, bool)> {
+    let (block, state) = world.get_block_and_state(&pos);
+    let waterlog = is_water && block.is_waterloggable() && !block.is_waterlogged(state.id);
+    let replaceable = state.is_air() || state.is_liquid() || can_be_replaced_by_fluid(block, state);
+    (waterlog || replaceable).then_some((block, state, waterlog))
 }
 
 fn try_place_liquid(
@@ -439,30 +460,33 @@ fn try_place_liquid(
         pos.offset(direction.to_offset())
     };
 
-    let (target_block, target_state) = world.get_block_and_state(&place_pos);
-    let can_waterlog_target = is_water
-        && target_block.is_waterloggable()
-        && !target_block.is_waterlogged(target_state.id);
-    let can_replace_target = target_state.is_air()
-        || target_state.is_liquid()
-        || can_be_replaced_by_fluid(target_block, target_state);
-
-    if !can_waterlog_target && !can_replace_target {
-        return None;
-    }
-
+    liquid_target(world, place_pos, is_water)?;
     if !allow_player_bucket_empty(world, player, pos, item) {
         return None;
     }
+    let (target_block, target_state, can_waterlog_target) =
+        liquid_target(world, place_pos, is_water)?;
 
-    let (target_block, target_state) = world.get_block_and_state(&place_pos);
-    let can_waterlog_target = is_water
-        && target_block.is_waterloggable()
-        && !target_block.is_waterlogged(target_state.id);
-    let can_replace_target = target_state.is_air()
-        || target_state.is_liquid()
-        || can_be_replaced_by_fluid(target_block, target_state);
-    if !can_waterlog_target && !can_replace_target {
+    let fluid_state = if item.id == Item::LAVA_BUCKET.id {
+        Block::LAVA.default_state.id
+    } else {
+        Block::WATER.default_state.id
+    };
+    let removes_block = !can_waterlog_target && !target_state.is_air() && !target_state.is_liquid();
+    let placement = if can_waterlog_target {
+        target_block
+            .set_waterlogged(target_state.id, true)
+            .unwrap_or(target_state.id)
+    } else {
+        fluid_state
+    };
+    if !crate::skyblock::allow_player_block_edit(
+        world,
+        player,
+        place_pos,
+        Some(placement),
+        removes_block.then_some(target_state.id),
+    ) {
         return None;
     }
 
@@ -512,18 +536,10 @@ fn try_place_liquid(
         return Some(place_pos);
     }
 
-    if !target_state.is_air() && !target_state.is_liquid() {
+    if removes_block {
         world.break_block(&place_pos, None, BlockFlags::NOTIFY_ALL);
     }
-    world.set_block_state(
-        &place_pos,
-        if item.id == Item::LAVA_BUCKET.id {
-            Block::LAVA.default_state.id
-        } else {
-            Block::WATER.default_state.id
-        },
-        BlockFlags::NOTIFY_ALL,
-    );
+    world.set_block_state(&place_pos, fluid_state, BlockFlags::NOTIFY_ALL);
     Some(place_pos)
 }
 
@@ -635,6 +651,15 @@ impl ItemBehaviour for EmptyBucketItem {
         }
 
         let block_pos = hit.block_pos;
+        if !crate::skyblock::allow_player_block_edit(
+            &world,
+            Some(player),
+            block_pos,
+            None,
+            Some(world.get_block_state_id(&block_pos)),
+        ) {
+            return;
+        }
 
         let Some(filled_item) = try_pickup_fluid_at(&world, block_pos) else {
             return;
