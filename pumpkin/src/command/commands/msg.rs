@@ -33,6 +33,21 @@ impl CommandExecutor for Executor {
             return Err(InvalidConsumption(Some(ARG_MESSAGE.into())));
         };
         let targets = PlayersArgumentConsumer.find_arg_default_name(args)?;
+        if sender.is_console() {
+            for target in targets {
+                let name = &target.gameprofile.name;
+                target
+                    .send_message(
+                        &TextComponent::text(msg.clone()),
+                        MSG_COMMAND_INCOMING,
+                        &TextComponent::text(sender.to_string()),
+                        Some(&TextComponent::text(name.clone())),
+                    )
+                    .await;
+                log::info!("Server -> {name}: {msg}");
+            }
+            return Ok(());
+        }
         let player = sender.as_player().ok_or(CommandError::InvalidRequirement)?;
 
         for target in targets {

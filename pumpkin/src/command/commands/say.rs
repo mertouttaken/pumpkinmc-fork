@@ -30,6 +30,9 @@ impl CommandExecutor for Executor {
             return Err(InvalidConsumption(Some(ARG_MESSAGE.into())));
         };
 
+        if sender.is_console() {
+            log::info!("[{sender}] {msg}");
+        }
         server
             .broadcast_message(
                 &TextComponent::text(msg.clone()),

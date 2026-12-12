@@ -275,7 +275,7 @@ pub fn init_command_tree() -> CommandTree {
         .then(
             literal("add").then(
                 argument(ARG_TARGETS, PlayersArgumentConsumer).then(
-                    argument(ARG_AMOUNT, xp_amount())
+                    argument(ARG_AMOUNT, xp_amount().min(i32::MIN))
                         .then(literal("levels").execute(Executor {
                             mode: Mode::Add,
                             exp_type: Some(ExpType::Levels),

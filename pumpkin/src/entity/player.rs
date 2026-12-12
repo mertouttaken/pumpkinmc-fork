@@ -1347,7 +1347,11 @@ impl Player {
     /// Add experience levels to the player.
     pub async fn add_experience_levels(&self, added_levels: i32) {
         let current_level = self.experience_level.load(Ordering::Relaxed);
-        let new_level = current_level + added_levels;
+        let new_level = current_level.saturating_add(added_levels);
+        if new_level < 0 {
+            self.set_experience(0, 0.0, 0).await;
+            return;
+        }
         self.set_experience_level(new_level, true).await;
     }
 
@@ -1376,8 +1380,8 @@ impl Player {
     pub async fn add_experience_points(&self, added_points: i32) {
         let current_level = self.experience_level.load(Ordering::Relaxed);
         let current_points = self.experience_points.load(Ordering::Relaxed);
-        let total_exp = experience::points_to_level(current_level) + current_points;
-        let new_total_exp = total_exp + added_points;
+        let total_exp = experience::points_to_level(current_level).saturating_add(current_points);
+        let new_total_exp = total_exp.saturating_add(added_points).max(0);
         let (new_level, new_points) = experience::total_to_level_and_points(new_total_exp);
         let progress = experience::progress_in_level(new_points, new_level);
         self.set_experience(new_level, progress, new_points).await;
@@ -1404,7 +1408,7 @@ impl NBTStorage for Player {
 
         // Store total XP instead of individual components
         let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            + self.experience_points.load(Ordering::Relaxed);
+            .saturating_add(self.experience_points.load(Ordering::Relaxed));
         nbt.put_int("XpTotal", total_exp);
         nbt.put_byte("playerGameType", self.gamemode.load() as i8);
 

@@ -179,6 +179,10 @@ impl Level {
     }
 
     pub async fn shutdown(&self) {
+        self.shutdown_with_info(self.level_info.clone()).await;
+    }
+
+    pub async fn shutdown_with_info(&self, info: LevelData) {
         log::info!("Saving level...");
 
         self.shutdown_notifier.notify_waiters();
@@ -205,7 +209,7 @@ impl Level {
         // then lets save the world info
         let result = self
             .world_info_writer
-            .write_world_info(self.level_info.clone(), &self.level_folder);
+            .write_world_info(info, &self.level_folder);
 
         // Lets not stop the overall save for this
         if let Err(err) = result {

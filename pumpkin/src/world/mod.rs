@@ -169,13 +169,14 @@ impl World {
         let generation_settings = GENERATION_SETTINGS
             .get(&GeneratorSetting::Overworld)
             .unwrap();
+        let border = Worldborder::from_level(&level.level_info);
         Self {
             level: Arc::new(level),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
             scoreboard: Mutex::new(Scoreboard::new()),
-            worldborder: Mutex::new(Worldborder::new(0.0, 0.0, 29_999_984.0, 0, 0, 0)),
+            worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
             dimension_type,
             weather: Mutex::new(Weather::new()),
@@ -186,7 +187,9 @@ impl World {
     }
 
     pub async fn shutdown(&self) {
-        self.level.shutdown().await;
+        let mut info = self.level.level_info.clone();
+        self.worldborder.lock().await.save(&mut info);
+        self.level.shutdown_with_info(info).await;
     }
 
     pub async fn send_entity_status(&self, entity: &Entity, status: EntityStatus) {

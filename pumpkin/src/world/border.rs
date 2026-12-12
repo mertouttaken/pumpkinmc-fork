@@ -47,6 +47,36 @@ impl Worldborder {
         }
     }
 
+    pub(super) fn from_level(info: &pumpkin_world::world_info::LevelData) -> Self {
+        let mut border = Self::new(
+            info.border_center_x,
+            info.border_center_z,
+            info.border_size,
+            info.border_size_lerp_time.max(0),
+            info.border_warning_blocks as i32,
+            info.border_warning_time as i32,
+        );
+        if border.speed > 0 {
+            border.new_diameter = info.border_size_lerp_target;
+        }
+        border.buffer = info.border_safe_zone as f32;
+        border.damage_per_block = info.border_damage_per_block as f32;
+        border
+    }
+
+    pub(super) fn save(&self, info: &mut pumpkin_world::world_info::LevelData) {
+        let (size, remaining) = self.snapshot(Instant::now());
+        info.border_center_x = self.center_x;
+        info.border_center_z = self.center_z;
+        info.border_size = size;
+        info.border_size_lerp_target = self.new_diameter;
+        info.border_size_lerp_time = remaining;
+        info.border_warning_blocks = f64::from(self.warning_blocks);
+        info.border_warning_time = f64::from(self.warning_time);
+        info.border_safe_zone = f64::from(self.buffer);
+        info.border_damage_per_block = f64::from(self.damage_per_block);
+    }
+
     fn snapshot(&self, now: Instant) -> (f64, i64) {
         let elapsed = now.duration_since(self.started).as_millis() as i64;
         if elapsed >= self.speed {

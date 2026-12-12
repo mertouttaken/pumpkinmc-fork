@@ -28,3 +28,10 @@
 - Zombies, husks, zombie villagers and drowned use a shared melee goal. It filters targets by game mode and health, checks line of sight, scales damage by difficulty and waits 20 ticks between attempts.
 - Ground mobs retain knockback across ticks. Dropped items and experience orbs use gravity and collision checks without step climbing. Species-specific abilities and aquatic navigation are still incomplete.
 - Ten targeted unit tests passed. Isolated Java clients verified repeat damage, upward and horizontal knockback, wall and creative protection, and landings for a cow, pig and skeleton.
+
+## Follow-up checks
+
+- Normal hits on a stationary cow moved it 1.88 blocks by landing in the flat-platform test, down from 2.56. Ground friction is applied on the takeoff tick. This is a local comparison, not a full vanilla parity test.
+- Console say and private messages now log console-originated text. Negative XP additions preserve the sign and cannot reduce XP below zero. The XP conversion test covers all complete level boundaries in the signed point range.
+- The world border saves to level.dat on graceful shutdown. A restart test confirmed that the remaining transition resumes. Scoreboard, custom bossbar and command storage persistence are still outstanding.
+- Reviewed upstream issue pages 1 through 3. Continue with page 4 and check for pagination changes.
