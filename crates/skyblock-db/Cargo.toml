@@ -1,0 +1,28 @@
+[package]
+name = "skyblock-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Asynchronous PostgreSQL and SQLite storage for Pumpkin Skyblock"
+
+[dependencies]
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "macros",
+    "migrate",
+    "postgres",
+    "runtime-tokio",
+    "sqlite-bundled",
+    "tls-rustls-ring-native-roots",
+    "uuid",
+] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
