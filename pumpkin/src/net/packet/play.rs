@@ -45,9 +45,9 @@ use pumpkin_protocol::{
     server::play::{
         Action, ActionType, SChatCommand, SChatMessage, SClientCommand, SClientInformationPlay,
         SCloseContainer, SCommandSuggestion, SConfirmTeleport, SInteract, SKeepAlive,
-        SPickItemFromBlock, SPlayPingRequest, SPlayerAbilities, SPlayerAction, SPlayerCommand,
-        SPlayerPosition, SPlayerPositionRotation, SPlayerRotation, SSetCreativeSlot, SSetHeldItem,
-        SSetPlayerGround, SSwingArm, SUseItem, SUseItemOn, Status,
+        SPickItemFromBlock, SPickItemFromEntity, SPlayPingRequest, SPlayerAbilities, SPlayerAction,
+        SPlayerCommand, SPlayerPosition, SPlayerPositionRotation, SPlayerRotation,
+        SSetCreativeSlot, SSetHeldItem, SSetPlayerGround, SSwingArm, SUseItem, SUseItemOn, Status,
     },
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -510,9 +510,38 @@ impl Player {
             return;
         }
 
+        self.pick_inventory_item(block.item_id).await;
+    }
+
+    pub async fn handle_pick_item_from_entity(&self, pick: SPickItemFromEntity) {
+        if self.gamemode.load() != GameMode::Creative {
+            return;
+        }
+        let Some(target) = self.world().await.get_entity_by_id(pick.id.0).await else {
+            return;
+        };
+        let entity = target.get_entity();
+        let player = &self.living_entity.entity;
+        let mut eye = player.pos.load();
+        eye.y += f64::from(player.standing_eye_height);
+        if entity.bounding_box.load().squared_magnitude(eye) > 5.0 * 5.0 {
+            return;
+        }
+        let name = entity.entity_type.resource_name;
+        let item = if name.ends_with("_boat") || name.ends_with("_raft") {
+            Item::from_registry_key(name)
+        } else {
+            Item::from_registry_key(&format!("{name}_spawn_egg"))
+        };
+        if let Some(item) = item {
+            self.pick_inventory_item(item.id).await;
+        }
+    }
+
+    async fn pick_inventory_item(&self, item_id: u16) {
         let mut inventory = self.inventory().lock().await;
 
-        let source_slot = inventory.get_slot_with_item(block.item_id);
+        let source_slot = inventory.get_slot_with_item(item_id);
         let mut dest_slot = inventory.get_empty_hotbar_slot();
 
         let dest_slot_data = match inventory.get_slot(dest_slot + SLOT_HOTBAR_START) {
@@ -551,12 +580,14 @@ impl Player {
             }
             None if self.gamemode.load() == GameMode::Creative => {
                 // Case where item is not present, if in creative mode create the item
-                let item_stack = ItemStack::new(1, Item::from_id(block.item_id).unwrap());
+                let item_stack = ItemStack::new(1, Item::from_id(item_id).unwrap());
                 self.update_single_slot(&mut inventory, dest_slot + SLOT_HOTBAR_START, item_stack)
                     .await;
 
                 // Check if there is any empty slot in the player inventory
-                if let Some(slot_index) = inventory.get_empty_slot_no_order() {
+                if dest_slot_data.item_count > 0
+                    && let Some(slot_index) = inventory.get_empty_slot_no_order()
+                {
                     inventory.increment_state_id();
                     self.update_single_slot(&mut inventory, slot_index, dest_slot_data)
                         .await;
@@ -575,10 +606,6 @@ impl Player {
             .enqueue_packet(&CSetHeldItem::new(dest_slot as i8))
             .await;
     }
-
-    // pub fn handle_pick_item_from_entity(&self, _pick_item: SPickItemFromEntity) {
-    //     // TODO: Implement and merge any redundant code with pick_item_from_block
-    // }
 
     pub async fn handle_player_command(&self, command: SPlayerCommand) {
         if command.entity_id != self.entity_id().into() {

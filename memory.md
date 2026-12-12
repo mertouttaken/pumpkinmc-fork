@@ -34,4 +34,5 @@
 - Normal hits on a stationary cow moved it 1.88 blocks by landing in the flat-platform test, down from 2.56. Ground friction is applied on the takeoff tick. This is a local comparison, not a full vanilla parity test.
 - Console say and private messages now log console-originated text. Negative XP additions preserve the sign and cannot reduce XP below zero. The XP conversion test covers all complete level boundaries in the signed point range.
 - The world border saves to level.dat on graceful shutdown. A restart test confirmed that the remaining transition resumes. Scoreboard, custom bossbar and command storage persistence are still outstanding.
-- Reviewed upstream issue pages 1 through 3. Continue with page 4 and check for pagination changes.
+- Reviewed upstream issue pages 1 through 5. Page 5 ended at #4076. Continue with page 6 and check for pagination changes.
+- #4137 runs handlers from Lowest to Highest within each phase, preserving ties. #4283 supports all 20 boat and raft variants and matching mob eggs in Creative. Copying block entity data remains open.

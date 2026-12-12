@@ -6,7 +6,7 @@ use tokio::sync::RwLock;
 
 use crate::{
     entity::player::Player,
-    plugin::{EventHandler, HandlerMap, TypedEventHandler},
+    plugin::{EventHandler, HandlerMap},
     server::Server,
 };
 
@@ -133,18 +133,6 @@ impl Context {
     ) where
         H: EventHandler<E> + 'static,
     {
-        let mut handlers = self.handlers.write().await;
-
-        let handlers_vec = handlers
-            .entry(E::get_name_static())
-            .or_insert_with(Vec::new);
-
-        let typed_handler = TypedEventHandler {
-            handler,
-            priority,
-            blocking,
-            _phantom: std::marker::PhantomData,
-        };
-        handlers_vec.push(Box::new(typed_handler));
+        crate::plugin::register_handler(&self.handlers, handler, priority, blocking).await;
     }
 }

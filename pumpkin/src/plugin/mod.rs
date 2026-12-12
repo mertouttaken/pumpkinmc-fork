@@ -341,20 +341,7 @@ impl PluginManager {
     ) where
         H: EventHandler<E> + 'static,
     {
-        let mut handlers = self.handlers.write().await;
-
-        let handlers_vec = handlers
-            .entry(E::get_name_static())
-            .or_insert_with(Vec::new);
-
-        let typed_handler = TypedEventHandler {
-            handler,
-            priority,
-            blocking,
-            _phantom: std::marker::PhantomData,
-        };
-
-        handlers_vec.push(Box::new(typed_handler));
+        crate::plugin::register_handler(&self.handlers, handler, priority, blocking).await;
     }
 
     /// Asynchronously fires an event, invoking all registered handlers for that event type.
@@ -419,4 +406,56 @@ pub enum PluginLoadError {
     GetPluginMain,
     #[error("Failed to load plugin metadata")]
     GetPluginMeta,
+}
+
+async fn register_handler<E: Event + 'static, H: EventHandler<E> + 'static>(
+    handlers: &RwLock<HandlerMap>,
+    handler: Arc<H>,
+    priority: EventPriority,
+    blocking: bool,
+) {
+    let mut handlers = handlers.write().await;
+    let list = handlers.entry(E::get_name_static()).or_default();
+    // The enum declares Highest first. Run Lowest first and keep ties in registration order.
+    let index = list.partition_point(|entry| entry.get_priority() >= priority);
+    list.insert(
+        index,
+        Box::new(TypedEventHandler {
+            handler,
+            priority,
+            blocking,
+            _phantom: std::marker::PhantomData,
+        }),
+    );
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+    use crate::plugin::server::server_command::ServerCommandEvent;
+
+    struct Append(char);
+    #[async_trait]
+    impl EventHandler<ServerCommandEvent> for Append {
+        async fn handle_blocking(&self, event: &mut ServerCommandEvent) {
+            event.command.push(self.0);
+        }
+        async fn handle(&self, event: &ServerCommandEvent) {
+            assert_eq!(event.command, "labh");
+        }
+    }
+
+    #[tokio::test]
+    async fn priority_is_stable_and_observers_see_final_event() {
+        use EventPriority::*;
+        let manager = PluginManager::new();
+        manager.register(Arc::new(Append('o')), Lowest, false).await;
+        for (marker, priority) in [('h', Highest), ('a', Normal), ('l', Lowest), ('b', Normal)] {
+            manager
+                .register(Arc::new(Append(marker)), priority, true)
+                .await;
+        }
+        let event = manager.fire(ServerCommandEvent::new(String::new())).await;
+        assert_eq!(event.command, "labh");
+    }
 }

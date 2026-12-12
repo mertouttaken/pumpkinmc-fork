@@ -63,9 +63,9 @@ use pumpkin_protocol::{
     server::play::{
         SChatCommand, SChatMessage, SChunkBatch, SClientCommand, SClientInformationPlay,
         SClientTickEnd, SCommandSuggestion, SConfirmTeleport, SInteract, SPickItemFromBlock,
-        SPlayerAbilities, SPlayerAction, SPlayerCommand, SPlayerInput, SPlayerPosition,
-        SPlayerPositionRotation, SPlayerRotation, SSetCreativeSlot, SSetHeldItem, SSetPlayerGround,
-        SSwingArm, SUpdateSign, SUseItem, SUseItemOn,
+        SPickItemFromEntity, SPlayerAbilities, SPlayerAction, SPlayerCommand, SPlayerInput,
+        SPlayerPosition, SPlayerPositionRotation, SPlayerRotation, SSetCreativeSlot, SSetHeldItem,
+        SSetPlayerGround, SSwingArm, SUpdateSign, SUseItem, SUseItemOn,
     },
 };
 use pumpkin_protocol::{
@@ -1624,6 +1624,10 @@ impl Player {
             }
             SSetPlayerGround::PACKET_ID => {
                 self.handle_player_ground(&SSetPlayerGround::read(payload)?);
+            }
+            SPickItemFromEntity::PACKET_ID => {
+                self.handle_pick_item_from_entity(SPickItemFromEntity::read(payload)?)
+                    .await;
             }
             SPickItemFromBlock::PACKET_ID => {
                 self.handle_pick_item_from_block(SPickItemFromBlock::read(payload)?)

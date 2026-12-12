@@ -13,6 +13,6 @@ pub struct SPickItemFromBlock {
 #[derive(Deserialize)]
 #[packet(PLAY_PICK_ITEM_FROM_ENTITY)]
 pub struct SPickItemFromEntity {
-    pub id: i32,
+    pub id: crate::VarInt,
     pub include_data: bool,
 }
