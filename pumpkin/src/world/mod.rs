@@ -506,6 +506,9 @@ impl World {
                 false,
             ))
             .await;
+        player.abilities.lock().await.set_for_gamemode(gamemode);
+        player.send_abilities_update().await;
+
         // Permissions, i.e. the commands a player may use.
         player.send_permission_lvl_update().await;
         {

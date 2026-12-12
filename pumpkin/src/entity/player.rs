@@ -1749,8 +1749,16 @@ impl NBTStorage for Abilities {
             self.allow_flying = component.get_bool("mayfly").unwrap_or(false);
             self.creative = component.get_bool("instabuild").unwrap_or(false);
             self.allow_modify_world = component.get_bool("mayBuild").unwrap_or(false);
-            self.fly_speed = component.get_float("flySpeed").unwrap_or(0.0);
-            self.walk_speed = component.get_float("walk_speed").unwrap_or(0.0);
+            let defaults = Self::default();
+            self.fly_speed = component
+                .get_float("flySpeed")
+                .unwrap_or(defaults.fly_speed);
+            // Earlier builds read the wrong key and persisted zero on logout.
+            self.walk_speed = component
+                .get_float("walkSpeed")
+                .or_else(|| component.get_float("walk_speed"))
+                .filter(|speed| speed.is_finite() && *speed > 0.0)
+                .unwrap_or(defaults.walk_speed);
         }
     }
 }
@@ -1839,6 +1847,35 @@ impl TryFrom<i32> for ChatMode {
             1 => Ok(Self::CommandsOnly),
             2 => Ok(Self::Hidden),
             _ => Err(InvalidChatMode),
+        }
+    }
+}
+
+#[cfg(test)]
+mod ability_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn walking_speed_survives_relogin_and_repairs_old_saves() {
+        let mut nbt = NbtCompound::new();
+        let original = Abilities {
+            walk_speed: 0.14,
+            ..Abilities::default()
+        };
+        original.write_nbt(&mut nbt).await;
+        let mut loaded = Abilities::default();
+        loaded.read_nbt(&mut nbt).await;
+        assert_eq!(loaded.walk_speed, original.walk_speed);
+        for speed in [None, Some(0.0), Some(f32::NAN)] {
+            let mut nbt = NbtCompound::new();
+            let mut abilities = NbtCompound::new();
+            if let Some(value) = speed {
+                abilities.put_float("walkSpeed", value);
+            }
+            nbt.put_component("abilities", abilities);
+            loaded.read_nbt(&mut nbt).await;
+            assert_eq!(loaded.walk_speed, 0.1);
+            assert_eq!(loaded.fly_speed, 0.05);
         }
     }
 }

@@ -36,3 +36,4 @@
 - The world border saves to level.dat on graceful shutdown. A restart test confirmed that the remaining transition resumes. Scoreboard, custom bossbar and command storage persistence are still outstanding.
 - Reviewed upstream issue pages 1 through 5. Page 5 ended at #4076. Continue with page 6 and check for pagination changes.
 - #4137 runs handlers from Lowest to Highest within each phase, preserving ties. #4283 supports all 20 boat and raft variants and matching mob eggs in Creative. Copying block entity data remains open.
+- Player abilities now load walkSpeed and repair the zero written by older builds. Protocol tests verified default, zero and custom speeds through reconnects.
