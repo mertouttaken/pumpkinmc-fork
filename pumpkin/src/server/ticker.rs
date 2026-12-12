@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::time::sleep;
+use tokio::time::sleep_until;
 
 use crate::SHOULD_STOP;
 
@@ -99,40 +99,76 @@ impl TickMetrics {
 
 pub struct Ticker {
     tick_interval: Duration,
-    last_tick: Instant,
 }
 
 impl Ticker {
     #[must_use]
     pub fn new(tps: f32) -> Self {
+        assert!(
+            tps.is_finite() && tps > 0.0,
+            "TPS must be positive and finite"
+        );
         Self {
-            tick_interval: Duration::from_millis((1000.0 / tps) as u64),
-            last_tick: Instant::now(),
+            tick_interval: Duration::from_secs_f64(1.0 / f64::from(tps))
+                .max(Duration::from_millis(1)),
+        }
+    }
+
+    fn next_deadline(&self, deadline: Instant, started: Instant) -> Instant {
+        // Keep the original cadence across late wakes. Drop the backlog after a stall.
+        if started.duration_since(deadline) >= self.tick_interval {
+            started + self.tick_interval
+        } else {
+            deadline + self.tick_interval
         }
     }
 
     /// IMPORTANT: Run this in a new thread/tokio task.
     pub async fn run(&mut self, server: &Server) {
         let started_at = Instant::now();
+        let mut deadline = started_at;
         while !SHOULD_STOP.load(std::sync::atomic::Ordering::Relaxed) {
-            let now = Instant::now();
-            let elapsed = now - self.last_tick;
-
-            if elapsed >= self.tick_interval {
-                server.tick().await;
-                let finished_at = Instant::now();
-                server.tick_metrics.lock().unwrap().record(
-                    started_at,
-                    finished_at,
-                    finished_at - now,
-                );
-                self.last_tick = now;
-            } else {
-                // Wait for the remaining time until the next tick.
-                let sleep_time = self.tick_interval - elapsed;
-                sleep(sleep_time).await;
+            if deadline > Instant::now() {
+                sleep_until(deadline.into()).await;
+                continue;
             }
+            let now = Instant::now();
+            deadline = self.next_deadline(deadline, now);
+            server.tick().await;
+            let finished_at = Instant::now();
+            server
+                .tick_metrics
+                .lock()
+                .unwrap()
+                .record(started_at, finished_at, finished_at - now);
         }
         log::debug!("Ticker stopped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_wakes_do_not_accumulate() {
+        let ticker = Ticker::new(20.0);
+        let start = Instant::now();
+        let mut deadline = start;
+        for _ in 0..1200 {
+            deadline = ticker.next_deadline(deadline, deadline + Duration::from_millis(11));
+        }
+        assert_eq!(deadline - start, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn stall_does_not_trigger_a_burst() {
+        let ticker = Ticker::new(20.0);
+        let start = Instant::now();
+        let resumed = start + Duration::from_secs(2);
+        assert_eq!(
+            ticker.next_deadline(start, resumed) - resumed,
+            Duration::from_millis(50)
+        );
     }
 }
