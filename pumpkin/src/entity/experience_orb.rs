@@ -66,7 +66,33 @@ impl ExperienceOrbEntity {
 
 #[async_trait]
 impl EntityBase for ExperienceOrbEntity {
+    fn orb_packet(&self) -> Option<pumpkin_protocol::client::play::CSpawnExperienceOrb> {
+        Some(pumpkin_protocol::client::play::CSpawnExperienceOrb {
+            entity_id: self.entity.entity_id.into(),
+            position: self.entity.pos.load(),
+            value: self.amount as i16,
+        })
+    }
+
     async fn tick(&self, _server: &Server) {
+        let pos = self.entity.pos.load();
+        let world = self.entity.world.read().await.clone();
+        if let Some(player) = world.get_closest_player(pos, 8.0).await
+            && player.gamemode.load() != pumpkin_util::GameMode::Spectator
+            && player.living_entity.health.load() > 0.0
+        {
+            let mut delta = player.position().sub(&pos);
+            delta.y += f64::from(player.living_entity.entity.standing_eye_height) * 0.5;
+            let distance = delta.length();
+            if (0.01..8.0).contains(&distance) {
+                let pull = (1.0 - distance / 8.0).powi(2) * 0.1 / distance;
+                self.entity.velocity.store(Vector3::new(
+                    delta.x * pull,
+                    delta.y * pull,
+                    delta.z * pull,
+                ));
+            }
+        }
         self.physics
             .lock()
             .await

@@ -46,6 +46,7 @@ pub mod mob;
 pub mod player;
 pub mod projectile;
 pub mod tnt;
+pub mod use_item;
 
 mod combat;
 
@@ -53,6 +54,10 @@ pub type EntityId = i32;
 
 #[async_trait]
 pub trait EntityBase: Send + Sync {
+    fn orb_packet(&self) -> Option<pumpkin_protocol::client::play::CSpawnExperienceOrb> {
+        None
+    }
+
     /// Gets Called every tick
     async fn tick(&self, server: &Server) {
         if let Some(living) = self.get_living_entity() {
@@ -82,6 +87,7 @@ static CURRENT_ID: AtomicI32 = AtomicI32::new(0);
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 pub struct Entity {
     /// A unique identifier for the entity
+    pub spawn_data: AtomicI32,
     pub entity_id: EntityId,
     /// A persistent, unique identifier for the entity
     pub entity_uuid: uuid::Uuid,
@@ -143,6 +149,7 @@ impl Entity {
         };
 
         Self {
+            spawn_data: AtomicI32::new(0),
             entity_id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entity_uuid,
             entity_type,
@@ -308,7 +315,7 @@ impl Entity {
             self.pitch.load(),
             self.yaw.load(),
             self.head_yaw.load(), // todo: head_yaw and yaw are swapped, find out why
-            0.into(),
+            self.spawn_data.load(Ordering::Relaxed).into(),
             entity_vel,
         )
     }
@@ -369,7 +376,6 @@ impl Entity {
     }
 
     pub async fn set_fall_flying(&self, fall_flying: bool) {
-        assert!(self.fall_flying.load(std::sync::atomic::Ordering::Relaxed) != fall_flying);
         self.fall_flying
             .store(fall_flying, std::sync::atomic::Ordering::Relaxed);
         self.set_flag(Flag::FallFlying, fall_flying).await;
@@ -377,7 +383,9 @@ impl Entity {
 
     async fn set_flag(&self, flag: Flag, value: bool) {
         let index = flag as u8;
-        let mut b = 0i8;
+        let mut b = i8::from(self.sneaking.load(Ordering::Relaxed)) << 1
+            | i8::from(self.sprinting.load(Ordering::Relaxed)) << 3
+            | i8::from(self.fall_flying.load(Ordering::Relaxed)) << 7;
         if value {
             b |= 1 << index;
         } else {

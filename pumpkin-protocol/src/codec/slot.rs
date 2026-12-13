@@ -11,10 +11,118 @@ use serde::{
 pub struct Slot {
     pub item_count: VarInt,
     item_id: Option<VarInt>,
-    num_components_to_add: Option<VarInt>,
-    num_components_to_remove: Option<VarInt>,
-    components_to_add: Option<Vec<(VarInt, ())>>, // The second type depends on the varint
-    components_to_remove: Option<Vec<VarInt>>,
+    patch: pumpkin_world::item::ComponentPatch,
+}
+
+// Component payloads have no length prefix. Consume exactly one typed value so
+// subsequent slots in a container click stay aligned.
+fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32) -> Result<Vec<u8>, A::Error> {
+    let mut bytes = Vec::new();
+    macro_rules! byte {
+        () => {{
+            let b = seq
+                .next_element::<u8>()?
+                .ok_or_else(|| de::Error::custom("missing component byte"))?;
+            bytes.push(b);
+            b
+        }};
+    }
+    macro_rules! var {
+        ($max:expr) => {{
+            let mut n = 0u32;
+            for shift in (0..=28).step_by(7) {
+                let b = byte!();
+                if shift == 28 && b > 7 {
+                    return Err(de::Error::custom("invalid component integer"));
+                }
+                n |= u32::from(b & 127) << shift;
+                if b < 128 {
+                    break;
+                }
+            }
+            if n > $max {
+                return Err(de::Error::custom("component value out of range"));
+            }
+            n
+        }};
+    }
+    match id {
+        3 | 17 | 51 => {
+            var!(i32::MAX as u32);
+        }
+        4 | 19 => {
+            byte!();
+        }
+        15 | 16 | 18 | 30 => {}
+        10 | 33 => {
+            for _ in 0..var!(256) {
+                var!(65535);
+                var!(255);
+            }
+            byte!();
+        }
+        41 => {
+            if byte!() != 0 {
+                var!(65535);
+            }
+            if byte!() != 0 {
+                for _ in 0..4 {
+                    byte!();
+                }
+            }
+            for _ in 0..var!(64) {
+                var!(65535);
+                for depth in 0..16 {
+                    var!(255);
+                    var!(i32::MAX as u32);
+                    byte!();
+                    byte!();
+                    byte!();
+                    if byte!() == 0 {
+                        break;
+                    }
+                    if depth == 15 {
+                        return Err(de::Error::custom("nested potion effects"));
+                    }
+                }
+            }
+            if byte!() != 0 {
+                for _ in 0..var!(4096) {
+                    byte!();
+                }
+            }
+        }
+        42 => {
+            for _ in 0..var!(64) {
+                var!(65535);
+                var!(i32::MAX as u32);
+            }
+        }
+        55 | 56 => {
+            let count = if id == 56 {
+                var!(255);
+                var!(256)
+            } else {
+                1
+            };
+            for _ in 0..count {
+                var!(4);
+                for _ in 0..2 {
+                    for _ in 0..var!(256) * 4 {
+                        byte!();
+                    }
+                }
+                byte!();
+                byte!();
+            }
+        }
+        _ => {
+            return Err(de::Error::custom(format!(
+                "unsupported item component {id}"
+            )));
+        }
+    }
+    Ok(bytes)
 }
 
 impl<'de> Deserialize<'de> for Slot {
@@ -38,14 +146,7 @@ impl<'de> Deserialize<'de> for Slot {
                     .next_element::<VarInt>()?
                     .ok_or(de::Error::custom("Failed to decode VarInt"))?;
                 if item_count.0 == 0 {
-                    return Ok(Slot {
-                        item_count: 0.into(),
-                        item_id: None,
-                        num_components_to_add: None,
-                        num_components_to_remove: None,
-                        components_to_add: None,
-                        components_to_remove: None,
-                    });
+                    return Ok(Slot::empty());
                 }
                 let item_id = seq
                     .next_element::<VarInt>()?
@@ -56,19 +157,30 @@ impl<'de> Deserialize<'de> for Slot {
                 let num_components_to_remove = seq
                     .next_element::<VarInt>()?
                     .ok_or(de::Error::custom("Failed to decode VarInt"))?;
-                if num_components_to_add.0 != 0 || num_components_to_remove.0 != 0 {
-                    return Err(de::Error::custom(
-                        "Slot components are currently unsupported",
-                    ));
+                if !(0..=67).contains(&num_components_to_add.0)
+                    || !(0..=67).contains(&num_components_to_remove.0)
+                {
+                    return Err(de::Error::custom("invalid component count"));
                 }
-
+                let mut patch = pumpkin_world::item::ComponentPatch::default();
+                for _ in 0..num_components_to_add.0 {
+                    let id = seq
+                        .next_element::<VarInt>()?
+                        .ok_or_else(|| de::Error::custom("component id"))?
+                        .0;
+                    patch.added.push((id, component(&mut seq, id)?));
+                }
+                for _ in 0..num_components_to_remove.0 {
+                    patch.removed.push(
+                        seq.next_element::<VarInt>()?
+                            .ok_or_else(|| de::Error::custom("removed component id"))?
+                            .0,
+                    );
+                }
                 Ok(Slot {
                     item_count,
                     item_id: Some(item_id),
-                    num_components_to_add: Some(num_components_to_add),
-                    num_components_to_remove: Some(num_components_to_remove),
-                    components_to_add: None,
-                    components_to_remove: None,
+                    patch,
                 })
             }
         }
@@ -82,50 +194,21 @@ impl Serialize for Slot {
     where
         S: Serializer,
     {
-        if self.item_count == 0.into() {
-            let mut s = serializer.serialize_seq(Some(1))?;
-            s.serialize_element(&self.item_count)?;
-            s.end()
-        } else {
-            match (&self.num_components_to_add, &self.num_components_to_remove) {
-                (Some(to_add), Some(to_remove)) => {
-                    let mut s = serializer.serialize_seq(Some(6))?;
-                    s.serialize_element(&self.item_count)?;
-                    s.serialize_element(self.item_id.as_ref().unwrap())?;
-                    s.serialize_element(to_add)?;
-                    s.serialize_element(to_remove)?;
-                    s.serialize_element(self.components_to_add.as_ref().unwrap())?;
-                    s.serialize_element(self.components_to_remove.as_ref().unwrap())?;
-                    s.end()
-                }
-                (None, Some(to_remove)) => {
-                    let mut s = serializer.serialize_seq(Some(5))?;
-                    s.serialize_element(&self.item_count)?;
-                    s.serialize_element(self.item_id.as_ref().unwrap())?;
-                    s.serialize_element(&VarInt(0))?;
-                    s.serialize_element(to_remove)?;
-                    s.serialize_element(self.components_to_remove.as_ref().unwrap())?;
-                    s.end()
-                }
-                (Some(to_add), None) => {
-                    let mut s = serializer.serialize_seq(Some(5))?;
-                    s.serialize_element(&self.item_count)?;
-                    s.serialize_element(self.item_id.as_ref().unwrap())?;
-                    s.serialize_element(to_add)?;
-                    s.serialize_element(&VarInt(0))?;
-                    s.serialize_element(self.components_to_add.as_ref().unwrap())?;
-                    s.end()
-                }
-                (None, None) => {
-                    let mut s = serializer.serialize_seq(Some(4))?;
-                    s.serialize_element(&self.item_count)?;
-                    s.serialize_element(&self.item_id.as_ref().unwrap())?;
-                    s.serialize_element(&VarInt(0))?;
-                    s.serialize_element(&VarInt(0))?;
-                    s.end()
-                }
+        let mut s = serializer.serialize_seq(None)?;
+        s.serialize_element(&self.item_count)?;
+        if let Some(id) = self.item_id.filter(|_| self.item_count.0 > 0) {
+            s.serialize_element(&id)?;
+            s.serialize_element(&VarInt(self.patch.added.len() as i32))?;
+            s.serialize_element(&VarInt(self.patch.removed.len() as i32))?;
+            for (id, bytes) in &self.patch.added {
+                s.serialize_element(&VarInt(*id))?;
+                s.serialize_element(bytes)?;
+            }
+            for id in &self.patch.removed {
+                s.serialize_element(&VarInt(*id))?;
             }
         }
+        s.end()
     }
 }
 
@@ -134,11 +217,10 @@ impl Slot {
         Slot {
             item_count: count.into(),
             item_id: Some((item_id as i32).into()),
-            // TODO: add these
-            num_components_to_add: None,
-            num_components_to_remove: None,
-            components_to_add: None,
-            components_to_remove: None,
+            patch: pumpkin_world::item::ComponentPatch {
+                added: Vec::new(),
+                removed: Vec::new(),
+            },
         }
     }
 
@@ -153,6 +235,7 @@ impl Slot {
             Err("Oversized stack")
         } else {
             let stack = ItemStack {
+                patch: self.patch,
                 item,
                 item_count: self
                     .item_count
@@ -168,17 +251,19 @@ impl Slot {
         Slot {
             item_count: VarInt(0),
             item_id: None,
-            num_components_to_add: None,
-            num_components_to_remove: None,
-            components_to_add: None,
-            components_to_remove: None,
+            patch: pumpkin_world::item::ComponentPatch {
+                added: Vec::new(),
+                removed: Vec::new(),
+            },
         }
     }
 }
 
 impl From<&ItemStack> for Slot {
     fn from(item: &ItemStack) -> Self {
-        Slot::new(item.item.id, item.item_count as u32)
+        let mut slot = Slot::new(item.item.id, item.item_count as u32);
+        slot.patch = item.patch.clone();
+        slot
     }
 }
 

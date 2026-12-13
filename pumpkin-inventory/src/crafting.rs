@@ -56,10 +56,12 @@ pub fn check_if_matches_crafting(input: [[Option<&ItemStack>; 3]; 3]) -> Option<
         })
         .map(|recipe| match recipe.result() {
             RecipeResult::Single { id, .. } => Some(ItemStack {
+                patch: Default::default(),
                 item: Item::from_registry_key(id).unwrap(),
                 item_count: 1,
             }),
             RecipeResult::Many { id, count, .. } => Some(ItemStack {
+                patch: Default::default(),
                 item: Item::from_registry_key(id).unwrap(),
                 item_count: *count,
             }),

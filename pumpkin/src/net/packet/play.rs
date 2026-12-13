@@ -645,7 +645,7 @@ impl Player {
                     log::debug!("todo");
                 }
                 pumpkin_protocol::server::play::Action::StartFlyingElytra => {
-                    let fall_flying = entity.check_fall_flying();
+                    let fall_flying = entity.check_fall_flying() && self.can_glide().await;
                     if entity
                         .fall_flying
                         .load(std::sync::atomic::Ordering::Relaxed)
@@ -1122,7 +1122,8 @@ impl Player {
                 Status::DropItemStack => {
                     self.drop_held_item(true).await;
                 }
-                Status::ShootArrowOrFinishEating | Status::SwapItem => {
+                Status::ShootArrowOrFinishEating => self.stop_eating().await,
+                Status::SwapItem => {
                     log::debug!("todo");
                 }
             },
@@ -1212,6 +1213,58 @@ impl Player {
             .entity
             .sneaking
             .load(std::sync::atomic::Ordering::Relaxed);
+        if held_item
+            .as_ref()
+            .is_some_and(|s| s.item.id == Item::FLINT_AND_STEEL.id)
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            if matches!(block.name, "campfire" | "soul_campfire")
+                && let Ok(state) = world.get_block_state_id(&location).await
+                && let Some(next) = campfire(&block, state, true)
+            {
+                world
+                    .set_block_state(&location, next, BlockFlags::NOTIFY_ALL)
+                    .await;
+                return Ok(());
+            }
+            let target = location.offset(face.to_offset());
+            if world.get_block_state(&target).await.is_ok_and(|s| s.air) {
+                world
+                    .set_block_state(
+                        &target,
+                        Block::FIRE.default_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await;
+                entity
+                    .play_sound(pumpkin_data::sound::Sound::ItemFlintandsteelUse)
+                    .await;
+            }
+            return Ok(());
+        }
+        if !sneaking && block.name.ends_with("_sign") && self.gamemode.load() != GameMode::Spectator
+        {
+            self.client
+                .enqueue_packet(&COpenSignEditor::new(location, true))
+                .await;
+            return Ok(());
+        }
+        if matches!(block.name, "campfire" | "soul_campfire")
+            && held_item.as_ref().is_some_and(|s| {
+                s.item.registry_key.ends_with("_shovel") || s.item.registry_key == "water_bucket"
+            })
+            && self.gamemode.load() != GameMode::Spectator
+            && let Ok(state) = world.get_block_state_id(&location).await
+            && let Some(next) = campfire(&block, state, false)
+        {
+            world
+                .set_block_state(&location, next, BlockFlags::NOTIFY_ALL)
+                .await;
+            return Ok(());
+        }
         let Some(stack) = held_item else {
             if !sneaking {
                 // Using block with empty hand
@@ -1238,6 +1291,15 @@ impl Player {
                     return Ok(());
                 }
             }
+        }
+        if stack.item.id == Item::FIREWORK_ROCKET.id {
+            let p = location.0.to_f64().add_raw(
+                f64::from(use_item_on.cursor_pos.x),
+                f64::from(use_item_on.cursor_pos.y),
+                f64::from(use_item_on.cursor_pos.z),
+            );
+            self.launch_firework(use_item_on.hand.0, Some(p)).await;
+            return Ok(());
         }
         // Check if the item is a block, because not every item can be placed :D
         if let Some(block) = get_block_by_item(stack.item.id) {
@@ -1277,6 +1339,19 @@ impl Player {
 
     pub async fn handle_sign_update(&self, sign_data: SUpdateSign) {
         let world = &self.living_entity.entity.world.read().await;
+        let Ok(block) = world.get_block(&sign_data.location).await else {
+            return;
+        };
+        if !block.name.ends_with("_sign")
+            || !self.can_interact_with_block_at(&sign_data.location, 1.0)
+        {
+            return;
+        }
+        let sign_type = if block.name.ends_with("_hanging_sign") {
+            block_entity!("hanging_sign")
+        } else {
+            block_entity!("sign")
+        };
         let updated_sign = Sign::new(
             sign_data.location,
             sign_data.is_front_text,
@@ -1293,7 +1368,7 @@ impl Player {
         world
             .broadcast_packet_all(&CBlockEntityData::new(
                 sign_data.location,
-                VarInt(block_entity!("sign") as i32),
+                VarInt(sign_type as i32),
                 sign_buf.into_boxed_slice(),
             ))
             .await;
@@ -1303,7 +1378,50 @@ impl Player {
         if !self.has_client_loaded() {
             return;
         }
-        if let Some(held) = self.inventory().lock().await.held_item() {
+        self.update_sequence(_use_item.sequence.0);
+        if self.gamemode.load() == GameMode::Spectator {
+            return;
+        }
+        if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
+            if held.item.id == Item::FISHING_ROD.id {
+                let mut current = self.hook.lock().await;
+                if let Some(hook) = current.take() {
+                    hook.remove().await;
+                } else {
+                    let world = self.world().await;
+                    let yaw = f64::from(_use_item.yaw).to_radians();
+                    let pitch = f64::from(_use_item.pitch).to_radians();
+                    let dir = Vector3::new(
+                        -yaw.sin() * pitch.cos(),
+                        -pitch.sin(),
+                        yaw.cos() * pitch.cos(),
+                    );
+                    let pos = self.position().add_raw(dir.x * 0.35, 1.52, dir.z * 0.35);
+                    let hook = Arc::new(world.create_entity(pos, EntityType::FISHING_BOBBER));
+                    hook.spawn_data
+                        .store(self.entity_id(), std::sync::atomic::Ordering::Relaxed);
+                    hook.velocity.store(dir.multiply(0.6, 0.6, 0.6));
+                    world.spawn_entity(hook.clone()).await;
+                    *current = Some(hook);
+                }
+                return;
+            }
+            if self.start_eating(slot, &held).await {
+                return;
+            }
+            if held.item.id == Item::FIREWORK_ROCKET.id {
+                self.launch_firework(_use_item.hand.0, None).await;
+                return;
+            }
+            if held.item.id == Item::ELYTRA.id {
+                let mut inv = self.inventory.lock().await;
+                let chest = pumpkin_inventory::player::SLOT_CHEST;
+                let old = inv.get_slot(chest).unwrap().replace(held);
+                *inv.get_slot(slot).unwrap() = old;
+                drop(inv);
+                self.send_inventory().await;
+                return;
+            }
             server.item_registry.on_use(&held.item, self).await;
         }
     }
@@ -1331,7 +1449,9 @@ impl Player {
         }
         let valid_slot = packet.slot >= 0 && packet.slot as usize <= SLOT_OFFHAND;
         // TODO: Handle error
-        let item_stack = packet.clicked_item.to_stack().unwrap();
+        let Ok(item_stack) = packet.clicked_item.to_stack() else {
+            return Ok(());
+        };
         if valid_slot {
             self.inventory()
                 .lock()
@@ -1389,7 +1509,23 @@ impl Player {
                     inventory.state_id = 0;
                 }
             }
+            let block = open_containers.get(&id).and_then(|c| c.get_block());
+            let temporary = block
+                .is_some_and(|b| matches!(b.name, "ender_chest" | "enchanting_table" | "beacon"));
+            let view = if temporary {
+                open_containers.remove(&id)
+            } else {
+                None
+            };
+            drop(open_containers);
             self.open_container.store(None);
+            if let Some(view) = view
+                && view.get_block().is_some_and(|b| b.name != "ender_chest")
+            {
+                for stack in view.snapshot_slots().await.into_iter().flatten() {
+                    self.return_stack(stack).await;
+                }
+            }
         }
     }
 
@@ -1547,6 +1683,26 @@ impl Player {
             )
             .await;
 
+        let new_state = if matches!(block.name, "piston" | "sticky_piston") {
+            use pumpkin_data::block::{BlockProperties, StickyPistonLikeProperties};
+            let mut props = StickyPistonLikeProperties::from_state_id(new_state, &block);
+            let pos = self.position();
+            let y = pos.y + f64::from(self.living_entity.entity.standing_eye_height)
+                - f64::from(final_block_pos.0.y);
+            if (pos.x - f64::from(final_block_pos.0.x) - 0.5).abs() < 2.0
+                && (pos.z - f64::from(final_block_pos.0.z) - 0.5).abs() < 2.0
+            {
+                if y > 2.0 {
+                    props.facing = BlockDirection::Up.to_facing();
+                }
+                if y < 0.0 {
+                    props.facing = BlockDirection::Down.to_facing();
+                }
+            }
+            props.to_state_id(&block)
+        } else {
+            new_state
+        };
         // At this point, we must have the new block state.
         let shapes = get_block_collision_shapes(new_state).unwrap_or_default();
         let mut intersects = false;
@@ -1598,4 +1754,13 @@ impl Player {
                 .await;
         }
     }
+}
+
+fn campfire(block: &Block, state: u16, on: bool) -> Option<u16> {
+    let mut props = block.properties(state)?.to_props();
+    let (_, lit) = props
+        .iter_mut()
+        .find(|(k, v)| k == "lit" && (v == "true") != on)?;
+    *lit = on.to_string();
+    Some(block.from_properties(props)?.to_state_id(block))
 }

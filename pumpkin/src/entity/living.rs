@@ -36,6 +36,7 @@ pub struct LivingEntity {
     /// The current health level of the entity.
     pub health: AtomicCell<f32>,
     pub death_time: AtomicU8,
+    pub(super) player_hit_ticks: AtomicU8,
     /// The distance the entity has been falling.
     pub fall_distance: AtomicCell<f32>,
     pub active_effects: Mutex<HashMap<EffectType, Effect>>,
@@ -51,6 +52,7 @@ impl LivingEntity {
             health: AtomicCell::new(health),
             fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
+            player_hit_ticks: AtomicU8::new(0),
             active_effects: Mutex::new(HashMap::new()),
         }
     }
@@ -135,6 +137,15 @@ impl LivingEntity {
             ))
             .await;
 
+        if damage_type == DamageType::PLAYER_ATTACK
+            || source
+                .into_iter()
+                .chain(cause)
+                .any(|e| e.entity_type == pumpkin_data::entity::EntityType::PLAYER)
+        {
+            self.player_hit_ticks
+                .store(100, std::sync::atomic::Ordering::Relaxed);
+        }
         let new_health = (self.health.load() - amount).max(0.0);
 
         if new_health == 0.0 {

@@ -349,12 +349,30 @@ impl World {
 
         let entities_to_tick: Vec<_> = self.entities.read().await.values().cloned().collect();
 
+        let mut contacts = std::collections::HashSet::new();
+        for player in self.players.read().await.values() {
+            contacts.insert(player.living_entity.entity.block_pos.load());
+        }
+        for e in &entities_to_tick {
+            let entity = e.get_entity();
+            if entity.on_ground.load(std::sync::atomic::Ordering::Relaxed) {
+                contacts.insert(entity.block_pos.load());
+            }
+        }
+        for pos in contacts {
+            crate::block::blocks::redstone::plates::touch(self, pos).await;
+        }
         // Entity ticks
         for entity in entities_to_tick {
             entity.tick(server).await;
             // This boolean thing prevents deadlocks. Since we lock players, we can't broadcast packets.
             let mut collied_player = None;
             for player in self.players.read().await.values() {
+                if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+                    || player.living_entity.health.load() <= 0.0
+                {
+                    continue;
+                }
                 if player
                     .living_entity
                     .entity
@@ -1178,8 +1196,12 @@ impl World {
     /// Adds an entity to the world.
     pub async fn spawn_entity(&self, entity: Arc<dyn EntityBase>) {
         let base_entity = entity.get_entity();
-        self.broadcast_packet_all(&base_entity.create_spawn_packet())
-            .await;
+        if let Some(packet) = entity.orb_packet() {
+            self.broadcast_packet_all(&packet).await;
+        } else {
+            self.broadcast_packet_all(&base_entity.create_spawn_packet())
+                .await;
+        }
         let mut current_living_entities = self.entities.write().await;
         current_living_entities.insert(base_entity.entity_uuid, entity);
     }
@@ -1243,7 +1265,18 @@ impl World {
         let new_block = Block::from_state_id(block_state_id).unwrap();
 
         // Commands and explosions can bypass the player break callback.
-        if old_block != new_block && matches!(old_block.name, "furnace" | "smoker") {
+        if old_block != new_block
+            && matches!(
+                old_block.name,
+                "furnace"
+                    | "smoker"
+                    | "blast_furnace"
+                    | "barrel"
+                    | "dispenser"
+                    | "dropper"
+                    | "brewing_stand"
+            )
+        {
             for container in self.open_containers.read().await.values() {
                 if container.is_location(*position)
                     && container.get_block().is_some_and(|b| b.id == old_block.id)

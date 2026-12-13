@@ -199,3 +199,56 @@ pub fn register_door_blocks(manager: &mut BlockRegistry) {
         manager.register(DoorBlock { id: block });
     }
 }
+
+pub struct Trapdoor(pub &'static str);
+impl BlockMetadata for Trapdoor {
+    fn namespace(&self) -> &'static str {
+        "minecraft"
+    }
+    fn id(&self) -> &'static str {
+        self.0
+    }
+}
+
+fn toggle_state(block: &Block, id: u16) -> Option<u16> {
+    let mut props = block.properties(id)?.to_props();
+    let (_, open) = props.iter_mut().find(|(key, _)| key == "open")?;
+    *open = if open == "true" { "false" } else { "true" }.to_owned();
+    Some(block.from_properties(props)?.to_state_id(block))
+}
+
+#[async_trait]
+impl PumpkinBlock for Trapdoor {
+    async fn normal_use(
+        &self,
+        block: &Block,
+        player: &Player,
+        pos: BlockPos,
+        _server: &Server,
+        world: &Arc<World>,
+    ) {
+        if player.gamemode.load() == GameMode::Spectator {
+            return;
+        }
+        if let Ok((current, state)) = world.get_block_and_block_state(&pos).await
+            && current.id == block.id
+            && let Some(next) = toggle_state(block, state.id)
+        {
+            world
+                .set_block_state(&pos, next, BlockFlags::NOTIFY_ALL)
+                .await;
+        }
+    }
+    async fn use_with_item(
+        &self,
+        block: &Block,
+        player: &Player,
+        pos: BlockPos,
+        _item: &Item,
+        server: &Server,
+        world: &Arc<World>,
+    ) -> BlockActionResult {
+        self.normal_use(block, player, pos, server, world).await;
+        BlockActionResult::Consume
+    }
+}

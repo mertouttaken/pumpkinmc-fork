@@ -97,6 +97,7 @@ impl DragHandler {
                             }
                         } else {
                             *slots[slot] = Some(ItemStack {
+                                patch: carried_item.patch.clone(),
                                 item: carried_item.item.clone(),
                                 item_count: 1,
                             })

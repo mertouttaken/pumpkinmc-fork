@@ -78,6 +78,8 @@ impl FurnaceBlock {
             server,
             if self.0 == "smoker" {
                 WindowType::Smoker
+            } else if self.0 == "blast_furnace" {
+                WindowType::BlastFurnace
             } else {
                 WindowType::Furnace
             },

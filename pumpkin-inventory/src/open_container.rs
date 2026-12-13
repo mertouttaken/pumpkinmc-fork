@@ -17,6 +17,20 @@ pub struct OpenContainer {
 }
 
 impl OpenContainer {
+    pub fn personal(
+        player_id: i32,
+        container: Arc<Mutex<Box<dyn Container>>>,
+        location: BlockPos,
+        block: Block,
+    ) -> Self {
+        Self {
+            players: vec![player_id],
+            container,
+            location: Some(location),
+            block: Some(block),
+        }
+    }
+
     pub fn restored(container: impl Container + 'static, location: BlockPos, block: Block) -> Self {
         Self {
             players: Vec::new(),
@@ -250,3 +264,28 @@ impl Container for Furnace {
         Box::new([self.cook.as_ref(), self.fuel.as_ref(), self.output.as_ref()])
     }
 }
+
+macro_rules! menu {
+    ($name:ident, $kind:ident, $size:literal) => {
+        #[derive(Default)]
+        pub struct $name([Option<ItemStack>; $size]);
+        impl Container for $name {
+            fn window_type(&self) -> &'static WindowType {
+                &WindowType::$kind
+            }
+            fn window_name(&self) -> &'static str {
+                stringify!($name)
+            }
+            fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
+                self.0.iter_mut().collect()
+            }
+            fn all_slots_ref(&self) -> Box<[Option<&ItemStack>]> {
+                self.0.iter().map(Option::as_ref).collect()
+            }
+        }
+    };
+}
+menu!(Dispenser, Generic3x3, 9);
+menu!(BrewingStand, BrewingStand, 5);
+menu!(Enchanting, Enchantment, 2);
+menu!(Beacon, Beacon, 1);

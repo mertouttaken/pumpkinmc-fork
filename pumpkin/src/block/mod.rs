@@ -36,7 +36,7 @@ use crate::{block::blocks::crafting_table::CraftingTableBlock, entity::player::P
 use crate::{block::blocks::jukebox::JukeboxBlock, entity::experience_orb::ExperienceOrbEntity};
 use std::sync::Arc;
 
-mod blocks;
+pub(crate) mod blocks;
 pub mod pumpkin_block;
 pub mod registry;
 
@@ -49,7 +49,29 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(CraftingTableBlock);
     manager.register(FurnaceBlock("furnace"));
     manager.register(FurnaceBlock("smoker"));
+    manager.register(FurnaceBlock("blast_furnace"));
+    for name in [
+        "dispenser",
+        "dropper",
+        "brewing_stand",
+        "enchanting_table",
+        "beacon",
+    ] {
+        manager.register(blocks::chest::StorageBlock(name));
+    }
     manager.register(ChestBlock);
+    manager.register(blocks::chest::StorageBlock("barrel"));
+    manager.register(blocks::chest::StorageBlock("ender_chest"));
+    for id in pumpkin_data::tag::get_tag_values(
+        pumpkin_data::tag::RegistryKey::Block,
+        "minecraft:trapdoors",
+    )
+    .unwrap()
+    {
+        if !id.ends_with("iron_trapdoor") {
+            manager.register(blocks::doors::Trapdoor(id));
+        }
+    }
     manager.register(TNTBlock);
     manager.register(LeverBlock);
     manager.register(DirtPathBlock);
@@ -59,7 +81,9 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(RedstoneLamp);
     manager.register(RepeaterBlock);
     manager.register(ObserverBlock);
-    manager.register(PistonBlock);
+    manager.register(PistonBlock("piston"));
+    manager.register(PistonBlock("sticky_piston"));
+    blocks::redstone::plates::register(&mut manager);
     manager.register(TargetBlock);
 
     register_door_blocks(&mut manager);

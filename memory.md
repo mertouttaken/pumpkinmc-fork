@@ -37,3 +37,8 @@
 - Reviewed upstream issue pages 1 through 5. Page 5 ended at #4076. Continue with page 6 and check for pagination changes.
 - #4137 runs handlers from Lowest to Highest within each phase, preserving ties. #4283 supports all 20 boat and raft variants and matching mob eggs in Creative. Copying block entity data remains open.
 - Player abilities now load walkSpeed and repair the zero written by older builds. Protocol tests verified default, zero and custom speeds through reconnects.
+
+## Gameplay update
+- Added baseline mob drops and XP, food use, rocket and fishing interactions, selected Java 769 item components, block menus, pressure plates and piston movement.
+- The release built and answered the 1.21.4 status request. The user handles gameplay testing. Avoid running gameplay tests unless necessary or requested.
+- Menu support is partial. Enchanting, beacon effects, brewing, automated processing, fishing rewards, potion effects, complex piston behavior and full loot conditions still need work. Verify the reported gameplay behavior before claiming vanilla parity.

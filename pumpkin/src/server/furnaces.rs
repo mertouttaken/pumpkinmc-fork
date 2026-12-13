@@ -1,5 +1,5 @@
 use pumpkin_data::{block::Block, item::Item};
-use pumpkin_inventory::{Furnace, OpenContainer};
+use pumpkin_inventory::{BrewingStand, Chest, Dispenser, Furnace, OpenContainer};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::item::ItemStack;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,9 @@ use std::{collections::HashMap, fs, io, path::Path};
 struct SavedFurnace {
     pos: [i32; 3],
     block: String,
-    slots: [Option<(String, u8)>; 3],
+    slots: Vec<Option<(String, u8)>>,
+    #[serde(default)]
+    patches: Vec<pumpkin_world::item::ComponentPatch>,
 }
 
 pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
@@ -24,27 +26,52 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
     let mut seen = std::collections::HashSet::new();
     for record in records {
         let [x, y, z] = record.pos;
-        if !matches!(record.block.as_str(), "furnace" | "smoker") || !seen.insert(record.pos) {
+        if !matches!(
+            record.block.as_str(),
+            "furnace"
+                | "smoker"
+                | "blast_furnace"
+                | "barrel"
+                | "brewing_stand"
+                | "dropper"
+                | "dispenser"
+        ) || !seen.insert(record.pos)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid furnace record",
             ));
         }
         let block = Block::from_registry_key(&record.block).ok_or(io::ErrorKind::InvalidData)?;
-        let mut furnace = Furnace::default();
-        for (slot, saved) in pumpkin_inventory::Container::all_slots(&mut furnace)
-            .iter_mut()
-            .zip(record.slots)
-        {
-            if let Some((key, count)) = saved {
-                let item = Item::from_registry_key(&key).ok_or(io::ErrorKind::InvalidData)?;
-                **slot = Some(ItemStack::new(count, item));
+        fn restore<C: pumpkin_inventory::Container + Default + 'static>(
+            record: SavedFurnace,
+            pos: BlockPos,
+            block: Block,
+        ) -> io::Result<OpenContainer> {
+            let mut storage = C::default();
+            let mut slots = storage.all_slots();
+            if slots.len() != record.slots.len() {
+                return Err(io::ErrorKind::InvalidData.into());
             }
+            for (index, saved) in record.slots.into_iter().enumerate() {
+                if let Some((key, count)) = saved {
+                    let item = Item::from_registry_key(&key).ok_or(io::ErrorKind::InvalidData)?;
+                    let mut stack = ItemStack::new(count, item);
+                    stack.patch = record.patches.get(index).cloned().unwrap_or_default();
+                    *slots[index] = Some(stack);
+                }
+            }
+            drop(slots);
+            Ok(OpenContainer::restored(storage, pos, block))
         }
-        containers.insert(
-            containers.len() as u64,
-            OpenContainer::restored(furnace, BlockPos::new(x, y, z), block),
-        );
+        let pos = BlockPos::new(x, y, z);
+        let view = match block.name {
+            "barrel" => restore::<Chest>(record, pos, block)?,
+            "brewing_stand" => restore::<BrewingStand>(record, pos, block)?,
+            "dropper" | "dispenser" => restore::<Dispenser>(record, pos, block)?,
+            _ => restore::<Furnace>(record, pos, block)?,
+        };
+        containers.insert(containers.len() as u64, view);
     }
     Ok(containers)
 }
@@ -55,21 +82,35 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
         let (Some(block), Some(pos)) = (container.get_block(), container.get_location()) else {
             continue;
         };
-        if !matches!(block.name, "furnace" | "smoker") {
+        if !matches!(
+            block.name,
+            "furnace"
+                | "smoker"
+                | "blast_furnace"
+                | "barrel"
+                | "brewing_stand"
+                | "dropper"
+                | "dispenser"
+        ) {
             continue;
         }
         let items = container.snapshot_slots().await;
         if items.iter().all(Option::is_none) {
             continue;
         }
-        let items: [Option<ItemStack>; 3] =
-            items.try_into().map_err(|_| io::ErrorKind::InvalidData)?;
         records.push(SavedFurnace {
             pos: [pos.0.x, pos.0.y, pos.0.z],
             block: block.name.to_owned(),
-            slots: items.map(|item| {
-                item.map(|stack| (stack.item.registry_key.to_owned(), stack.item_count))
-            }),
+            patches: items
+                .iter()
+                .map(|i| i.as_ref().map(|s| s.patch.clone()).unwrap_or_default())
+                .collect(),
+            slots: items
+                .into_iter()
+                .map(|item| {
+                    item.map(|stack| (stack.item.registry_key.to_owned(), stack.item_count))
+                })
+                .collect(),
         });
     }
     let dest = root.join("pumpkin-furnaces-v1.json");

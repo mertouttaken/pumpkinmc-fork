@@ -36,7 +36,28 @@ impl Player {
             || inventory.window_name(),
             |container| container.window_name(),
         );
-        let title = TextComponent::text(window_title);
+        let block = if let Some(id) = self.open_container.load() {
+            server
+                .open_containers
+                .read()
+                .await
+                .get(&id)
+                .and_then(|view| view.get_block())
+        } else {
+            None
+        };
+        let title = match block.as_ref().map(|b| b.name) {
+            Some("smoker") => TextComponent::translate("container.smoker", []),
+            Some("blast_furnace") => TextComponent::translate("container.blast_furnace", []),
+            Some("dispenser") => TextComponent::translate("container.dispenser", []),
+            Some("dropper") => TextComponent::translate("container.dropper", []),
+            Some("enchanting_table") => TextComponent::translate("container.enchant", []),
+            Some("beacon") => TextComponent::translate("container.beacon", []),
+            Some("brewing_stand") => TextComponent::translate("container.brewing", []),
+            Some("barrel") => TextComponent::translate("container.barrel", []),
+            Some("ender_chest") => TextComponent::translate("container.enderchest", []),
+            _ => TextComponent::text(window_title),
+        };
 
         self.client
             .enqueue_packet(&COpenScreen::new(
@@ -694,12 +715,14 @@ impl Player {
                 }
             } else if let Some(new_amount_left) = amount_left.checked_sub(u32::from(max_stack)) {
                 *item_stack = Some(ItemStack {
+                    patch: Default::default(),
                     item: item.clone(),
                     item_count: max_stack,
                 });
                 amount_left = new_amount_left;
             } else {
                 *item_stack = Some(ItemStack {
+                    patch: Default::default(),
                     item: item.clone(),
                     // This is safe because amount left is less than max_stack which is a u8
                     item_count: amount_left as u8,

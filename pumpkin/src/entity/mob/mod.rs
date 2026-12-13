@@ -14,6 +14,7 @@ use super::{
     living::LivingEntity,
 };
 
+mod drops;
 pub mod zombie;
 
 /// Only ground mobs use the walking solver. Flying and aquatic species need their own physics.
@@ -73,8 +74,17 @@ pub struct MobEntity {
 impl EntityBase for MobEntity {
     async fn tick(&self, server: &Server) {
         self.living_entity.tick(server).await;
-        if self.living_entity.health.load() <= 0.0 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let living = &self.living_entity;
+        if living.health.load() <= 0.0 {
+            // LivingEntity increments death_time once per tick until removal.
+            if living.death_time.load(Relaxed) == 1 {
+                drops::spawn(&living.entity, living.player_hit_ticks.load(Relaxed) > 0).await;
+            }
             return;
+        }
+        if living.player_hit_ticks.load(Relaxed) > 0 {
+            living.player_hit_ticks.fetch_sub(1, Relaxed);
         }
         let mut goals = self.goals.lock().await;
         for (goal, running) in goals.iter_mut() {

@@ -145,3 +145,140 @@ impl ChestBlock {
         }
     }
 }
+
+pub struct StorageBlock(pub &'static str);
+impl crate::block::pumpkin_block::BlockMetadata for StorageBlock {
+    fn namespace(&self) -> &'static str {
+        "minecraft"
+    }
+    fn id(&self) -> &'static str {
+        self.0
+    }
+}
+
+#[async_trait]
+impl PumpkinBlock for StorageBlock {
+    async fn normal_use(
+        &self,
+        block: &Block,
+        player: &Player,
+        pos: BlockPos,
+        server: &Server,
+        world: &Arc<World>,
+    ) {
+        use pumpkin_inventory::{Beacon, BrewingStand, Dispenser, Enchanting};
+        match self.0 {
+            "dispenser" | "dropper" => {
+                return super::standard_open_container::<Dispenser>(
+                    block,
+                    player,
+                    pos,
+                    server,
+                    WindowType::Generic3x3,
+                )
+                .await;
+            }
+            "brewing_stand" => {
+                return super::standard_open_container::<BrewingStand>(
+                    block,
+                    player,
+                    pos,
+                    server,
+                    WindowType::BrewingStand,
+                )
+                .await;
+            }
+            "enchanting_table" | "beacon" => {
+                let id = u64::from(server.new_container_id());
+                let (view, kind) = if self.0 == "beacon" {
+                    (
+                        OpenContainer::new_empty_container::<Beacon>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::Beacon,
+                    )
+                } else {
+                    (
+                        OpenContainer::new_empty_container::<Enchanting>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::Enchantment,
+                    )
+                };
+                server.open_containers.write().await.insert(id, view);
+                player.open_container.store(Some(id));
+                return player.open_container(server, kind).await;
+            }
+            _ => {}
+        }
+        if block.id == Block::BARREL.id {
+            super::standard_open_container::<Chest>(
+                block,
+                player,
+                pos,
+                server,
+                WindowType::Generic9x3,
+            )
+            .await;
+            world
+                .play_block_sound(Sound::BlockBarrelOpen, SoundCategory::Blocks, pos)
+                .await;
+        } else {
+            let id = u64::from(server.new_container_id());
+            let view = OpenContainer::personal(
+                player.entity_id(),
+                player.ender_chest.clone(),
+                pos,
+                block.clone(),
+            );
+            server.open_containers.write().await.insert(id, view);
+            player.open_container.store(Some(id));
+            player.open_container(server, WindowType::Generic9x3).await;
+            world
+                .play_block_sound(Sound::BlockEnderChestOpen, SoundCategory::Blocks, pos)
+                .await;
+        }
+    }
+    async fn use_with_item(
+        &self,
+        block: &Block,
+        player: &Player,
+        pos: BlockPos,
+        _item: &Item,
+        server: &Server,
+        world: &Arc<World>,
+    ) -> BlockActionResult {
+        self.normal_use(block, player, pos, server, world).await;
+        BlockActionResult::Consume
+    }
+    async fn broken(
+        &self,
+        block: &Block,
+        player: &Player,
+        pos: BlockPos,
+        server: &Server,
+        _world: Arc<World>,
+        _state: BlockState,
+    ) {
+        if matches!(
+            block.name,
+            "barrel" | "dispenser" | "dropper" | "brewing_stand"
+        ) {
+            if let Some(id) = server.get_container_id(pos, block.clone()).await {
+                let container = server.open_containers.write().await.remove(&u64::from(id));
+                if let Some(container) = container {
+                    super::close_all_in_container(player, &container).await;
+                    for stack in container.snapshot_slots().await.into_iter().flatten() {
+                        player
+                            .drop_item(stack.item.id, u32::from(stack.item_count))
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -25,9 +25,10 @@ impl ItemStack {
 
     #[inline]
     pub fn is_chestplate(&self) -> bool {
-        self.item.is_tagged_with(CHEST_ARMOR_TAG).expect(
-            "This is a default minecraft tag that should have been gotten from the extractor",
-        )
+        self.item.registry_key == "elytra"
+            || self.item.is_tagged_with(CHEST_ARMOR_TAG).expect(
+                "This is a default minecraft tag that should have been gotten from the extractor",
+            )
     }
 
     #[inline]

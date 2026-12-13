@@ -166,6 +166,7 @@ pub fn handle_item_change(
             }
             MouseClick::Right => {
                 let new_stack = ItemStack {
+                    patch: carried_item_stack.patch.clone(),
                     item: carried_item_stack.item.clone(),
                     item_count: 1,
                 };

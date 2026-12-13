@@ -180,8 +180,11 @@ pub struct Player {
     /// The player's current gamemode (e.g., Survival, Creative, Adventure).
     pub gamemode: AtomicCell<GameMode>,
     /// Manages the player's hunger level.
+    pub hook: Mutex<Option<Arc<super::Entity>>>,
+    pub eating: Mutex<Option<super::use_item::Eating>>,
     pub hunger_manager: HungerManager,
     /// The ID of the currently open container (if any).
+    pub ender_chest: Arc<Mutex<Box<dyn pumpkin_inventory::Container>>>,
     pub open_container: AtomicCell<Option<u64>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
@@ -267,8 +270,11 @@ impl Player {
             client,
             awaiting_teleport: Mutex::new(None),
             // TODO: Load this from previous instance
+            hook: Mutex::new(None),
+            eating: Mutex::new(None),
             hunger_manager: HungerManager::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
+            ender_chest: Arc::new(Mutex::new(Box::new(pumpkin_inventory::Chest::default()))),
             open_container: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
             packet_sequence: AtomicI32::new(-1),
@@ -339,6 +345,9 @@ impl Player {
     /// Removes the [`Player`] out of the current [`World`].
     #[allow(unused_variables)]
     pub async fn remove(self: &Arc<Self>) {
+        if let Some(hook) = self.hook.lock().await.take() {
+            hook.remove().await;
+        }
         let world = self.world().await;
         world.remove_player(self, true).await;
 
@@ -608,6 +617,7 @@ impl Player {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         self.living_entity.tick(server).await;
+        self.tick_use().await;
         self.hunger_manager.tick(self).await;
 
         // experience handling
@@ -785,9 +795,13 @@ impl Player {
     pub async fn send_mobs(&self, world: &World) {
         let entities = world.entities.read().await.clone();
         for entity in entities.values() {
-            self.client
-                .enqueue_packet(&entity.get_entity().create_spawn_packet())
-                .await;
+            if let Some(packet) = entity.orb_packet() {
+                self.client.enqueue_packet(&packet).await;
+            } else {
+                self.client
+                    .enqueue_packet(&entity.get_entity().create_spawn_packet())
+                    .await;
+            }
         }
     }
 
@@ -1405,6 +1419,20 @@ impl NBTStorage for Player {
         self.inventory.lock().await.write_nbt(nbt).await;
 
         self.abilities.lock().await.write_nbt(nbt).await;
+        let chest = self.ender_chest.lock().await;
+        let items = chest
+            .all_slots_ref()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, item)| {
+                let mut data = NbtCompound::new();
+                item.as_ref()?.write_item_stack(&mut data);
+                data.put_byte("Slot", slot as i8);
+                Some(NbtTag::Compound(data))
+            })
+            .collect();
+        nbt.put("EnderItems", NbtTag::List(items));
+        drop(chest);
 
         // Store total XP instead of individual components
         let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
@@ -1425,6 +1453,18 @@ impl NBTStorage for Player {
         self.living_entity.read_nbt(nbt).await;
         self.inventory.lock().await.read_nbt(nbt).await;
         self.abilities.lock().await.read_nbt(nbt).await;
+        if let Some(items) = nbt.get_list("EnderItems") {
+            let mut chest = self.ender_chest.lock().await;
+            let mut slots = chest.all_slots();
+            for entry in items {
+                if let Some(data) = entry.extract_compound()
+                    && let Some(index) = data.get_byte("Slot")
+                    && let Some(slot) = slots.get_mut(index as usize)
+                {
+                    **slot = ItemStack::read_item_stack(data);
+                }
+            }
+        }
 
         self.gamemode.store(
             GameMode::try_from(nbt.get_byte("playerGameType").unwrap_or(0))

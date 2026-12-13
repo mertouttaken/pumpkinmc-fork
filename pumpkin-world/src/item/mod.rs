@@ -14,22 +14,34 @@ pub enum Rarity {
     Epic,
 }
 
+/// Java 769 component patch. Payloads are delimited and validated by the slot codec.
+#[derive(Clone, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ComponentPatch {
+    pub added: Vec<(i32, Vec<u8>)>,
+    pub removed: Vec<i32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ItemStack {
     pub item_count: u8,
+    pub patch: ComponentPatch,
     // TODO: Should this be a ref? all of our items are const
     pub item: Item,
 }
 
 impl PartialEq for ItemStack {
     fn eq(&self, other: &Self) -> bool {
-        self.item.id == other.item.id
+        self.item.id == other.item.id && self.patch == other.patch
     }
 }
 
 impl ItemStack {
     pub fn new(item_count: u8, item: Item) -> Self {
-        Self { item_count, item }
+        Self {
+            item_count,
+            item,
+            patch: Default::default(),
+        }
     }
 
     /// Determines the mining speed for a block based on tool rules.
@@ -108,9 +120,18 @@ impl ItemStack {
         compound.put_int("count", self.item_count as i32);
 
         // Create a tag compound for additional data
-        let tag = NbtCompound::new();
-
-        // TODO: Store custom data like enchantments, display name, etc. would go here
+        let mut tag = NbtCompound::new();
+        use pumpkin_nbt::tag::NbtTag;
+        for (id, payload) in &self.patch.added {
+            let bytes = payload.iter().map(|b| i32::from(*b)).collect();
+            tag.put(&format!("pumpkin:769/{id}"), NbtTag::IntArray(bytes));
+        }
+        if !self.patch.removed.is_empty() {
+            tag.put(
+                "pumpkin:769/removed",
+                NbtTag::IntArray(self.patch.removed.clone().into_boxed_slice()),
+            );
+        }
 
         // Store custom data like enchantments, display name, etc. would go here
         compound.put_component("components", tag);
@@ -129,11 +150,20 @@ impl ItemStack {
         let count = compound.get_int("count")? as u8;
 
         // Create the item stack
-        let item_stack = Self::new(count, item);
-
-        // Process any additional data in the components compound
-        if let Some(_tag) = compound.get_compound("components") {
-            // TODO: Process additional components like damage, enchantments, etc.
+        let mut item_stack = Self::new(count, item);
+        if let Some(tag) = compound.get_compound("components") {
+            for id in 0..=66 {
+                if let Some(bytes) = tag.get_int_array(&format!("pumpkin:769/{id}")) {
+                    item_stack
+                        .patch
+                        .added
+                        .push((id, bytes.iter().map(|b| *b as u8).collect()));
+                }
+            }
+            item_stack.patch.removed = tag
+                .get_int_array("pumpkin:769/removed")
+                .unwrap_or_default()
+                .to_vec();
         }
 
         Some(item_stack)

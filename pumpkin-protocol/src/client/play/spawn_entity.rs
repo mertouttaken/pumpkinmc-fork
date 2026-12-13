@@ -50,3 +50,13 @@ impl CSpawnEntity {
         }
     }
 }
+
+use pumpkin_data::packet::clientbound::PLAY_ADD_EXPERIENCE_ORB;
+
+#[derive(Serialize)]
+#[packet(PLAY_ADD_EXPERIENCE_ORB)]
+pub struct CSpawnExperienceOrb {
+    pub entity_id: VarInt,
+    pub position: Vector3<f64>,
+    pub value: i16,
+}
