@@ -181,7 +181,10 @@ pub async fn from_type(
     position: Vector3<f64>,
     world: &Arc<World>,
 ) -> Arc<dyn EntityBase> {
-    let entity = world.create_entity(position, entity_type);
+    from_entity(world.create_entity(position, entity_type)).await
+}
+pub(super) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
+    let entity_type = entity.entity_type;
     let mob = MobEntity {
         ride: Default::default(),
         animal: Default::default(),

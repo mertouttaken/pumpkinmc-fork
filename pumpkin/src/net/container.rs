@@ -178,6 +178,25 @@ impl Player {
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
         if let Some(menu) = opened_container.as_deref_mut() {
             let size = menu.all_slots_ref().len();
+            if let Some(armor) = menu.horse_armor() {
+                let valid =
+                    matches!(click.click_type, ClickType::MouseClick(_))
+                        && self.carried_item.lock().await.as_ref().is_none_or(|s| {
+                            match packet.slot {
+                                0 => s.item.id == Item::SADDLE.id && s.item_count == 1,
+                                1 => {
+                                    armor
+                                        && s.item.registry_key.ends_with("_horse_armor")
+                                        && s.item_count == 1
+                                }
+                                _ => true,
+                            }
+                        });
+                if !valid {
+                    self.set_container_content(Some(menu)).await;
+                    return Ok(());
+                }
+            }
             if packet.slot >= 0 && packet.slot as usize >= size + 36 {
                 return Err(InventoryError::InvalidSlot);
             }

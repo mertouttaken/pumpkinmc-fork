@@ -834,6 +834,7 @@ impl Player {
                     .enqueue_packet(&entity.get_entity().create_spawn_packet())
                     .await;
                 if let Some(m) = entity.mob() {
+                    m.send_state(self).await;
                     let r = m.ride.lock().await;
                     if !r.seats.is_empty() {
                         self.client
@@ -1127,6 +1128,7 @@ impl Player {
     }
 
     async fn handle_killed(&self) {
+        self.dismount().await;
         self.set_client_loaded(false);
         self.client
             .send_packet_now(&CCombatDeath::new(

@@ -18,6 +18,9 @@ pub struct ContainerStruct<const SLOTS: usize>([Option<ItemStack>; SLOTS]);
 
 // `Container` needs to be `Sync + Send` to be able to be in the async server.
 pub trait Container: Sync + Send {
+    fn horse_armor(&self) -> Option<bool> {
+        None
+    }
     fn window_type(&self) -> &'static WindowType;
 
     fn window_name(&self) -> &'static str;

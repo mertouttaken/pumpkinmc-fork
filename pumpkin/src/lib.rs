@@ -182,6 +182,10 @@ impl PumpkinServer {
 
         for world in &*server.worlds.read().await {
             world.level.read_spawn_chunks(&Server::spawn_chunks()).await;
+            world
+                .load_mobs()
+                .await
+                .expect("Cannot safely restore animals and vehicles");
         }
 
         // Setup the TCP server socket.

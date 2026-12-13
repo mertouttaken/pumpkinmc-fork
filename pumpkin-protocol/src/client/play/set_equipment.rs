@@ -34,7 +34,7 @@ impl ClientPacket for CSetEquipment {
             let equipment = &self.equipment[i];
             let slot = &equipment.0;
             if i != self.equipment.len() - 1 {
-                write.write_i8_be(-128)?;
+                write.write_i8_be((*slot as i8) | i8::MIN)?;
             } else {
                 write.write_i8_be(*slot as i8)?;
             }

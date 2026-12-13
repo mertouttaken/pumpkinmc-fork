@@ -172,3 +172,12 @@ pub struct CPassengers {
     pub count: crate::VarInt,
     pub ids: Vec<crate::VarInt>,
 }
+
+use pumpkin_data::packet::clientbound::PLAY_HORSE_SCREEN_OPEN;
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(PLAY_HORSE_SCREEN_OPEN)]
+pub struct CHorseScreen {
+    pub window: crate::VarInt,
+    pub columns: crate::VarInt,
+    pub entity: i32,
+}

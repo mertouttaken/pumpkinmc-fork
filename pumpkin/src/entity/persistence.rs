@@ -1,0 +1,264 @@
+use super::{
+    Entity,
+    animals::{Animal, horse},
+    mob::{self, MobEntity},
+    player::Player,
+    riding::vehicle,
+};
+use crate::world::World;
+use pumpkin_data::{entity::EntityType, item::Item};
+use pumpkin_protocol::{
+    client::play::{CSetEntityMetadata, CSetEquipment, EquipmentSlot, MetaDataType, Metadata},
+    codec::slot::Slot,
+    ser::serializer::Serializer,
+};
+use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::item::{ComponentPatch, ItemStack};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, ErrorKind},
+    sync::Arc,
+};
+use uuid::Uuid;
+
+const FILE: &str = "pumpkin-mobs-v1.json";
+#[derive(Serialize, Deserialize)]
+struct Stack(String, u8, ComponentPatch);
+impl Stack {
+    fn save(s: &ItemStack) -> Self {
+        Self(s.item.registry_key.into(), s.item_count, s.patch.clone())
+    }
+    fn load(self) -> io::Result<ItemStack> {
+        let item = Item::from_registry_key(&self.0).ok_or(ErrorKind::InvalidData)?;
+        if self.1 == 0 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(ItemStack {
+            item,
+            item_count: self.1,
+            patch: self.2,
+        })
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    id: String,
+    kind: String,
+    pos: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    health: f32,
+    owner: Option<String>,
+    sit: bool,
+    sheared: u32,
+    age: i32,
+    love: u32,
+    temper: u8,
+    gear: [Option<Stack>; 6],
+    cargo: Option<Vec<Option<Stack>>>,
+    fuel: u32,
+}
+impl World {
+    pub async fn save_mobs(&self) -> io::Result<()> {
+        let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+        let mobs: Vec<_> = self.entities.read().await.values().cloned().collect();
+        let mut records = Vec::new();
+        for target in mobs {
+            let Some(m) = target.mob() else {
+                continue;
+            };
+            let e = target.get_entity();
+            let kind = e.entity_type.resource_name;
+            if !vehicle(kind) && kind != "armor_stand" && !super::animals::animal_kind(kind) {
+                continue;
+            }
+            let health = m.living_entity.health.load();
+            if health <= 0. {
+                continue;
+            }
+            let pos = e.pos.load();
+            let a = m.animal.lock().await;
+            let r = m.ride.lock().await;
+            let cargo = if let Some(c) = &r.storage {
+                Some(
+                    c.lock()
+                        .await
+                        .all_slots_ref()
+                        .into_iter()
+                        .map(|s| s.map(Stack::save))
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            records.push(Saved {
+                id: e.entity_uuid.to_string(),
+                kind: kind.into(),
+                pos: [pos.x, pos.y, pos.z],
+                yaw: e.yaw.load(),
+                pitch: e.pitch.load(),
+                health,
+                owner: a.owner.map(|v| v.to_string()),
+                sit: a.sit,
+                sheared: a.sheared,
+                age: a.age,
+                love: a.love,
+                temper: a.temper,
+                gear: a.gear.each_ref().map(|s| s.as_ref().map(Stack::save)),
+                cargo,
+                fuel: r.fuel,
+            });
+        }
+        if records.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let tmp = path.with_extension("tmp");
+        {
+            let mut out = fs::File::create(&tmp)?;
+            serde_json::to_writer(&mut out, &records)?;
+            out.sync_all()?;
+        }
+        fs::rename(tmp, path)
+    }
+    pub async fn load_mobs(self: &Arc<Self>) -> io::Result<()> {
+        let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+        let data = match fs::read(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            v => v?,
+        };
+        let records: Vec<Saved> = serde_json::from_slice(&data)?;
+        let mut seen = HashSet::new();
+        for s in records {
+            let id = Uuid::parse_str(&s.id).map_err(|_| ErrorKind::InvalidData)?;
+            let kind = EntityType::from_name(&s.kind).ok_or(ErrorKind::InvalidData)?;
+            let n = kind.resource_name;
+            if !seen.insert(id)
+                || s.health <= 0.
+                || (!vehicle(n) && n != "armor_stand" && !super::animals::animal_kind(n))
+            {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let [x, y, z] = s.pos;
+            let entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
+            entity.set_rotation(s.yaw, s.pitch);
+            let target = mob::from_entity(entity).await;
+            let m = target.mob().ok_or(ErrorKind::InvalidData)?;
+            m.living_entity.health.store(s.health);
+            let mut a = Animal {
+                owner: s
+                    .owner
+                    .map(|v| Uuid::parse_str(&v))
+                    .transpose()
+                    .map_err(|_| ErrorKind::InvalidData)?,
+                sit: s.sit,
+                sheared: s.sheared,
+                age: s.age,
+                love: s.love,
+                temper: s.temper,
+                ..Default::default()
+            };
+            for (slot, saved) in a.gear.iter_mut().zip(s.gear) {
+                *slot = saved.map(Stack::load).transpose()?;
+            }
+            a.chest = matches!(n, "donkey" | "mule") && a.gear[1].is_some();
+            let mut r = m.ride.lock().await;
+            r.fuel = s.fuel;
+            if let Some(slots) = s.cargo {
+                let storage = r.menu(n, a.chest);
+                let mut menu = storage.lock().await;
+                let current = menu.all_slots();
+                if current.len() != slots.len() {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                for (slot, saved) in current.into_iter().zip(slots) {
+                    *slot = saved.map(Stack::load).transpose()?;
+                }
+                if horse(n) {
+                    a.saddle = menu.all_slots_ref()[0].is_some();
+                    r.armor = menu.all_slots_ref()[1].cloned();
+                }
+            }
+            drop(r);
+            *m.animal.lock().await = a;
+            self.spawn_entity(target).await;
+        }
+        log::info!("Restored {} animals, stands and vehicles", seen.len());
+        Ok(())
+    }
+}
+fn meta<T: Serialize>(buf: &mut Vec<u8>, index: u8, kind: MetaDataType, value: T) {
+    Metadata::new(index, kind, value)
+        .serialize(&mut Serializer::new(buf))
+        .expect("entity metadata");
+}
+impl MobEntity {
+    pub async fn send_state(&self, p: &Player) {
+        let e = &self.living_entity.entity;
+        let n = e.entity_type.resource_name;
+        let a = self.animal.lock().await;
+        let mut buf = vec![];
+        let mut equipment = vec![];
+        if a.age < 0 {
+            meta(&mut buf, 16, MetaDataType::Boolean, true);
+        }
+        if horse(n) {
+            meta(
+                &mut buf,
+                17,
+                MetaDataType::Byte,
+                (if a.owner.is_some() { 2i8 } else { 0 }) | if a.saddle { 4 } else { 0 },
+            );
+            if a.chest {
+                meta(&mut buf, 18, MetaDataType::Boolean, true);
+            }
+            if let Some(armor) = &self.ride.lock().await.armor {
+                equipment.push((EquipmentSlot::Body, Slot::from(armor)));
+            }
+        } else if n == "armor_stand" {
+            let slots = [
+                EquipmentSlot::MainHand,
+                EquipmentSlot::OffHand,
+                EquipmentSlot::Feet,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Head,
+            ];
+            for (slot, stack) in slots.into_iter().zip(&a.gear) {
+                if let Some(stack) = stack {
+                    equipment.push((slot, Slot::from(stack)));
+                }
+            }
+        } else if n == "sheep" && a.sheared > 0 {
+            meta(&mut buf, 17, MetaDataType::Byte, 16i8);
+        } else if matches!(n, "wolf" | "cat" | "parrot")
+            && let Some(id) = a.owner
+        {
+            meta(
+                &mut buf,
+                17,
+                MetaDataType::Byte,
+                if a.sit { 5i8 } else { 4i8 },
+            );
+            meta(
+                &mut buf,
+                18,
+                MetaDataType::OptionalUuid,
+                Some(*id.as_bytes()),
+            );
+        }
+        drop(a);
+        if !buf.is_empty() {
+            buf.push(255);
+            p.client
+                .enqueue_packet(&CSetEntityMetadata::new(e.entity_id.into(), buf))
+                .await;
+        }
+        if !equipment.is_empty() {
+            p.client
+                .enqueue_packet(&CSetEquipment::new(e.entity_id.into(), equipment))
+                .await;
+        }
+    }
+}

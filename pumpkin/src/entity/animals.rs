@@ -1,5 +1,4 @@
 use super::{
-    EntityBase,
     ai::path::NavigatorGoal,
     mob::{self, MobEntity},
     player::Player,
@@ -29,6 +28,36 @@ pub fn horse(name: &str) -> bool {
         name,
         "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse"
     )
+}
+pub fn animal_kind(n: &str) -> bool {
+    horse(n)
+        || matches!(
+            n,
+            "sheep"
+                | "cow"
+                | "mooshroom"
+                | "goat"
+                | "pig"
+                | "chicken"
+                | "parrot"
+                | "rabbit"
+                | "wolf"
+                | "cat"
+                | "ocelot"
+                | "fox"
+                | "llama"
+                | "panda"
+                | "camel"
+                | "turtle"
+                | "armadillo"
+                | "bee"
+                | "axolotl"
+                | "frog"
+                | "sniffer"
+                | "strider"
+                | "trader_llama"
+                | "polar_bear"
+        )
 }
 fn food(name: &str, key: &str) -> bool {
     match name {

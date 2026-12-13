@@ -23,6 +23,7 @@ type Storage = Arc<Mutex<Box<dyn Container>>>;
 #[derive(Default)]
 pub struct Ride {
     pub seats: Vec<i32>,
+    pub armor: Option<ItemStack>,
     pub storage: Option<Storage>,
     pub velocity: (f64, f64),
     pub ticks: u32,
@@ -53,19 +54,27 @@ impl Ride {
             .broadcast_packet_all(&self.packet(e.entity_id))
             .await;
     }
-    async fn open(&mut self, p: &Player, server: &Server, name: &str) {
+    pub(super) fn menu(&mut self, name: &str, chest: bool) -> Storage {
+        self.storage
+            .get_or_insert_with(|| {
+                let menu: Box<dyn Container> = if horse(name) {
+                    Box::new(pumpkin_inventory::HorseMenu::new(name == "horse", chest))
+                } else if name == "hopper_minecart" {
+                    Box::<Hopper>::default()
+                } else {
+                    Box::<Chest>::default()
+                };
+                Arc::new(Mutex::new(menu))
+            })
+            .clone()
+    }
+    async fn open(&mut self, p: &Player, server: &Server, e: &Entity, chest: bool) {
         if p.open_container.load().is_some() {
             return;
         }
+        let name = e.entity_type.resource_name;
         let hopper = name == "hopper_minecart";
-        let storage = self.storage.get_or_insert_with(|| {
-            let menu: Box<dyn Container> = if hopper {
-                Box::<Hopper>::default()
-            } else {
-                Box::<Chest>::default()
-            };
-            Arc::new(Mutex::new(menu))
-        });
+        let storage = self.menu(name, chest);
         let id = u64::from(server.new_container_id());
         server
             .open_containers
@@ -73,6 +82,22 @@ impl Ride {
             .await
             .insert(id, OpenContainer::vehicle(p.entity_id(), storage.clone()));
         p.open_container.store(Some(id));
+        if horse(name) {
+            let mut menu = storage.lock().await;
+            let mut inv = p.inventory().lock().await;
+            inv.increment_state_id();
+            inv.total_opened_containers += 1;
+            p.client
+                .enqueue_packet(&pumpkin_protocol::client::play::CHorseScreen {
+                    window: inv.total_opened_containers.into(),
+                    columns: (if chest { 5 } else { 0 }).into(),
+                    entity: e.entity_id,
+                })
+                .await;
+            drop(inv);
+            p.set_container_content(Some(&mut *menu)).await;
+            return;
+        }
         p.open_container(
             server,
             if hopper {
@@ -189,8 +214,13 @@ impl Player {
             && let Some(m) = t.mob()
         {
             let name = t.get_entity().entity_type.resource_name;
-            if cargo(name) || m.animal.lock().await.chest {
-                m.ride.lock().await.open(self, server, name).await;
+            let a = m.animal.lock().await;
+            if cargo(name) || (horse(name) && a.owner.is_some()) {
+                m.ride
+                    .lock()
+                    .await
+                    .open(self, server, t.get_entity(), a.chest)
+                    .await;
             }
         }
     }
@@ -209,6 +239,10 @@ impl Player {
         let mut ride = m.ride.lock().await;
         let sneak = self.living_entity.entity.sneaking.load(Relaxed);
         if horse(n) {
+            if sneak && a.owner.is_some() {
+                ride.open(self, server, e, a.chest).await;
+                return;
+            }
             if let Some((slot, s)) = held {
                 let k = s.item.registry_key;
                 if matches!(k, "sugar" | "wheat" | "apple" | "hay_block") {
@@ -221,52 +255,39 @@ impl Player {
                 if a.owner.is_none() {
                     return;
                 }
-                if k == "saddle" && !a.saddle && self.consume_one(slot, &s, None).await {
-                    a.saddle = true;
-                    a.gear[0] = Some(ItemStack { item_count: 1, ..s });
-                    horse_flags(e, a).await;
-                    return;
-                }
-                if n == "horse"
-                    && k.ends_with("_horse_armor")
-                    && self.consume_one(slot, &s, None).await
-                {
-                    let armor = ItemStack { item_count: 1, ..s };
-                    if let Some(old) = a.gear[4].replace(armor.clone()) {
-                        self.return_stack(old).await;
+                if k == "saddle" || (n == "horse" && k.ends_with("_horse_armor")) {
+                    let storage = ride.menu(n, a.chest);
+                    let mut menu = storage.lock().await;
+                    let idx = usize::from(k != "saddle");
+                    if menu.all_slots_ref()[idx].is_none() && self.consume_one(slot, &s, None).await
+                    {
+                        *menu.all_slots()[idx] = Some(ItemStack { item_count: 1, ..s });
                     }
-                    m.living_entity
-                        .send_equipment_changes(&[(EquipmentSlot::Body, armor)])
-                        .await;
                     return;
                 }
-                if matches!(n, "donkey" | "mule")
-                    && k == "chest"
-                    && !a.chest
-                    && self.consume_one(slot, &s, None).await
-                {
+                if matches!(n, "donkey" | "mule") && k == "chest" && !a.chest {
+                    let old = ride.menu(n, false);
+                    if server
+                        .open_containers
+                        .read()
+                        .await
+                        .values()
+                        .any(|v| Arc::ptr_eq(&v.contents(), &old))
+                    {
+                        return;
+                    }
+                    if !self.consume_one(slot, &s, None).await {
+                        return;
+                    }
+                    let mut expanded = pumpkin_inventory::HorseMenu::new(false, true);
+                    *expanded.all_slots()[0] = old.lock().await.all_slots()[0].take();
+                    ride.storage = Some(Arc::new(Mutex::new(Box::new(expanded))));
                     a.chest = true;
                     a.gear[1] = Some(ItemStack::new(1, Item::CHEST));
                     e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
                         .await;
                     return;
                 }
-            }
-            if sneak && !a.chest && ride.seats.is_empty() {
-                if let Some(gear) = a.gear[4].take() {
-                    self.return_stack(gear).await;
-                    m.living_entity
-                        .send_equipment_changes(&[(
-                            EquipmentSlot::Body,
-                            ItemStack::new(0, Item::AIR),
-                        )])
-                        .await;
-                } else if let Some(saddle) = a.gear[0].take() {
-                    a.saddle = false;
-                    horse_flags(e, a).await;
-                    self.return_stack(saddle).await;
-                }
-                return;
             }
         } else if n == "furnace_minecart" {
             if let Some((slot, s)) = held
@@ -282,7 +303,7 @@ impl Player {
             return;
         }
         if (cargo(n) || a.chest) && (sneak || n.ends_with("minecart") || !ride.seats.is_empty()) {
-            ride.open(self, server, n).await;
+            ride.open(self, server, e, a.chest).await;
             return;
         }
         if n.ends_with("minecart") && n != "minecart" {
@@ -420,6 +441,27 @@ impl MobEntity {
             }
         }
         if horse(n) {
+            if let Some(storage) = r.storage.clone() {
+                let menu = storage.lock().await;
+                let slots = menu.all_slots_ref();
+                let saddle = slots[0].is_some();
+                let armor = slots[1].cloned();
+                drop(slots);
+                drop(menu);
+                if a.saddle != saddle {
+                    a.saddle = saddle;
+                    horse_flags(e, &a).await;
+                }
+                if r.armor != armor {
+                    r.armor = armor.clone();
+                    self.living_entity
+                        .send_equipment_changes(&[(
+                            EquipmentSlot::Body,
+                            armor.unwrap_or(ItemStack::new(0, Item::AIR)),
+                        )])
+                        .await;
+                }
+            }
             let Some(p) = passengers.first() else {
                 return false;
             };

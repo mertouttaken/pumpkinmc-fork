@@ -189,6 +189,9 @@ impl World {
     }
 
     pub async fn shutdown(&self) {
+        if let Err(err) = self.save_mobs().await {
+            log::error!("Cannot save animals and vehicles: {err}");
+        }
         if let Err(e) = self.save_signs().await {
             log::error!("Cannot save signs: {e}");
         }

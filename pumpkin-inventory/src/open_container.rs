@@ -333,3 +333,33 @@ menu!(DoubleChest, Generic9x6, 54);
 
 menu!(Smithing, Smithing, 4);
 menu!(Cartography, CartographyTable, 3);
+
+pub struct HorseMenu {
+    slots: Vec<Option<ItemStack>>,
+    armor: bool,
+}
+impl HorseMenu {
+    pub fn new(armor: bool, chest: bool) -> Self {
+        Self {
+            slots: vec![None; if chest { 17 } else { 2 }],
+            armor,
+        }
+    }
+}
+impl Container for HorseMenu {
+    fn horse_armor(&self) -> Option<bool> {
+        Some(self.armor)
+    }
+    fn window_type(&self) -> &'static WindowType {
+        &WindowType::Generic9x3
+    }
+    fn window_name(&self) -> &'static str {
+        "Horse"
+    }
+    fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
+        self.slots.iter_mut().collect()
+    }
+    fn all_slots_ref(&self) -> Box<[Option<&ItemStack>]> {
+        self.slots.iter().map(Option::as_ref).collect()
+    }
+}
