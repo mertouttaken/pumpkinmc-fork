@@ -4,7 +4,7 @@ use pumpkin_config::{BASIC_CONFIG, advanced_config};
 use pumpkin_protocol::{
     ConnectionState, KnownPack, Label, Link, LinkType,
     client::{
-        config::{CConfigAddResourcePack, CConfigServerLinks, CKnownPacks, CUpdateTags},
+        config::{CConfigAddResourcePack, CConfigServerLinks, CKnownPacks},
         login::{CLoginSuccess, CSetCompression},
     },
     codec::var_int::VarInt,
@@ -346,15 +346,6 @@ impl Client {
             ))
             .await;
         }
-
-        // TODO: Is this the right place to send them?
-        // Send tags.
-
-        self.send_packet_now(&CUpdateTags::new(&[
-            pumpkin_data::tag::RegistryKey::Block,
-            pumpkin_data::tag::RegistryKey::Fluid,
-        ]))
-        .await;
 
         let resource_config = &advanced_config().resource_pack;
         if resource_config.enabled {

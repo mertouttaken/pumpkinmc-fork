@@ -156,7 +156,8 @@ impl Client {
         }
 
         // Only reference definitions the client acknowledged from the 1.21.4 core pack.
-        if _config_acknowledged.known_pack_count.0 == 1 {
+        let core = _config_acknowledged.known_pack_count.0 == 1;
+        if core {
             use pumpkin_protocol::{client::config::RegistryEntry, codec::identifier::Identifier};
             let entries: Vec<_> = pumpkin_registry::SYNCED_REGISTRIES
                 .enchantment
@@ -172,6 +173,25 @@ impl Client {
             ))
             .await;
         }
+        // Local enchantment JSON refers to these tags while the client binds registries.
+        // Send one complete update after the registry entries and before FinishConfig.
+        use pumpkin_data::tag::RegistryKey;
+        use pumpkin_protocol::client::config::CUpdateTags;
+        let mut tags = vec![
+            RegistryKey::Block,
+            RegistryKey::Fluid,
+            RegistryKey::Item,
+            RegistryKey::EntityType,
+        ];
+        if core {
+            tags.push(RegistryKey::Enchantment);
+        }
+        self.send_packet_now(&CUpdateTags::new(&tags, |name| {
+            pumpkin_registry::SYNCED_REGISTRIES
+                .enchantment
+                .get_index_of(name)
+        }))
+        .await;
         // We are done with configuring
         log::debug!("Finished config");
         self.send_packet_now(&CFinishConfig).await;

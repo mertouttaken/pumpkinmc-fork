@@ -16,12 +16,16 @@ use crate::{
 
 #[packet(CONFIG_UPDATE_TAGS)]
 pub struct CUpdateTags<'a> {
-    tags: &'a [pumpkin_data::tag::RegistryKey],
+    tags: &'a [RegistryKey],
+    enchantment_id: fn(&str) -> Option<usize>,
 }
 
 impl<'a> CUpdateTags<'a> {
-    pub fn new(tags: &'a [pumpkin_data::tag::RegistryKey]) -> Self {
-        Self { tags }
+    pub fn new(tags: &'a [RegistryKey], enchantment_id: fn(&str) -> Option<usize>) -> Self {
+        Self {
+            tags,
+            enchantment_id,
+        }
     }
 }
 
@@ -38,10 +42,27 @@ impl ClientPacket for CUpdateTags<'_> {
                 p.write_string_bounded(key, u16::MAX as usize)?;
                 p.write_list(values, |p, string_id| {
                     let id = match registry_key {
-                        RegistryKey::Block => registry::get_block(string_id).unwrap().id as i32,
-                        RegistryKey::Fluid => Fluid::ident_to_fluid_id(string_id).unwrap() as i32,
-                        _ => unimplemented!(),
-                    };
+                        RegistryKey::Block => registry::get_block(string_id).map(|b| b.id as i32),
+                        RegistryKey::Fluid => {
+                            Fluid::ident_to_fluid_id(string_id).map(|id| id as i32)
+                        }
+                        RegistryKey::Item => pumpkin_data::item::Item::from_registry_key(string_id)
+                            .map(|i| i.id as i32),
+                        RegistryKey::EntityType => {
+                            pumpkin_data::entity::EntityType::from_name(string_id)
+                                .map(|e| e.id as i32)
+                        }
+                        RegistryKey::Enchantment => {
+                            (self.enchantment_id)(string_id).map(|id| id as i32)
+                        }
+                        _ => None,
+                    }
+                    .ok_or_else(|| {
+                        WritingError::Message(format!(
+                            "Unknown {} tag entry {string_id} in {key}",
+                            registry_key.identifier_string()
+                        ))
+                    })?;
 
                     p.write_var_int(&VarInt::from(id))
                 })?;

@@ -49,3 +49,4 @@
 - Treat mounts, pets, armor stands and vehicle inventories as temporary. Empty vehicle storage and remove equipment before shutting down. Animal ownership, equipment and vehicle cargo are not saved to the world.
 - Horse interaction uses an empty hand to mount, an equipped saddle item to saddle a tamed horse and sneak interaction to retrieve gear. Chest boats and pack animals use generic storage screens. Full horse inventory UI and special minecart behaviors are incomplete.
 - Phase 4 release built and answered the Java 1.21.4 status request. Gameplay remains unverified.
+- Verify login configuration after registry changes. The 1.21.4 core pack needs item, entity type and enchantment tags as well as block tags. Status ping alone cannot detect missing tags.
