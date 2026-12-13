@@ -47,6 +47,9 @@ impl Player {
             None
         };
         let title = match block.as_ref().map(|b| b.name) {
+            Some(n) if n.ends_with("shulker_box") => {
+                TextComponent::translate("container.shulkerBox", [])
+            }
             Some("hopper") => TextComponent::translate("container.hopper", []),
             Some("chest" | "trapped_chest") => TextComponent::translate(
                 if matches!(window_type, WindowType::Generic9x6) {
@@ -151,6 +154,17 @@ impl Player {
         server: &Arc<Server>,
         packet: SClickContainer,
     ) -> Result<(), InventoryError> {
+        let shulker = if let Some(id) = self.open_container.load() {
+            server
+                .open_containers
+                .read()
+                .await
+                .get(&id)
+                .and_then(|v| v.get_block())
+                .is_some_and(|b| b.name.ends_with("shulker_box"))
+        } else {
+            false
+        };
         let opened_container = self.get_open_container(server).await;
         let mut opened_container = match opened_container.as_ref() {
             Some(container) => Some(container.lock().await),
@@ -178,6 +192,21 @@ impl Player {
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
         if let Some(menu) = opened_container.as_deref_mut() {
             let size = menu.all_slots_ref().len();
+            if shulker
+                && (!matches!(click.click_type, ClickType::MouseClick(_))
+                    || (packet.slot >= 0
+                        && (packet.slot as usize) < size
+                        && self
+                            .carried_item
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_some_and(|s| s.item.registry_key.ends_with("shulker_box"))))
+            {
+                self.set_container_content(Some(menu)).await;
+                return Ok(());
+            }
+
             if let Some(armor) = menu.horse_armor() {
                 let valid =
                     matches!(click.click_type, ClickType::MouseClick(_))

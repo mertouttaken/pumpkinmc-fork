@@ -1310,8 +1310,10 @@ impl World {
                     .await;
                 }
             }
-            if matches!(old_block.name, "chest" | "trapped_chest" | "hopper") {
-                self.remove_storage(*position, &old_block).await;
+            if old_block.name.ends_with("shulker_box")
+                || matches!(old_block.name, "chest" | "trapped_chest" | "hopper")
+            {
+                self.remove_storage(*position, &old_block, flags).await;
             }
         }
         // Commands and explosions can bypass the player break callback.

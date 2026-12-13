@@ -65,6 +65,13 @@ impl World {
             return id;
         }
         let id = u64::from(server.new_container_id());
+        if b.name.ends_with("shulker_box") {
+            all.insert(
+                id,
+                OpenContainer::restored(Chest::default(), pos, b.clone()),
+            );
+            return id;
+        }
         if b.name == "hopper" {
             all.insert(
                 id,
@@ -152,7 +159,9 @@ impl World {
         view.add_player(player.entity_id());
         player.open_container.store(Some(id));
         drop(views);
-        let kind = if b.name == "hopper" {
+        let kind = if b.name.ends_with("shulker_box") {
+            WindowType::ShulkerBox
+        } else if b.name == "hopper" {
             WindowType::Hopper
         } else if double {
             WindowType::Generic9x6
@@ -175,11 +184,18 @@ impl World {
             self.update_neighbors(&pos, None).await;
         }
     }
-    pub async fn remove_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) {
+    pub async fn remove_storage(self: &Arc<Self>, pos: BlockPos, b: &Block, flags: BlockFlags) {
         let mut all = self.open_containers.write().await;
         let Some((&id, _)) = all.iter().find(|(_, v)| {
             v.is_location(pos) && v.get_block().is_some_and(|block| block.id == b.id)
         }) else {
+            drop(all);
+            if b.name.ends_with("shulker_box")
+                && !flags.contains(BlockFlags::SKIP_DROPS)
+                && let Some(item) = pumpkin_data::item::Item::from_registry_key(b.name)
+            {
+                super::drop_stack(self, &pos, ItemStack::new(1, item)).await;
+            }
             return;
         };
         let view = all.remove(&id).unwrap();
@@ -215,6 +231,16 @@ impl World {
                 p.open_container.store(None);
                 p.close_container().await;
             }
+        }
+        if b.name.ends_with("shulker_box") {
+            if (!flags.contains(BlockFlags::SKIP_DROPS) || items.iter().any(Option::is_some))
+                && let Some(item) = pumpkin_data::item::Item::from_registry_key(b.name)
+            {
+                let mut stack = ItemStack::new(1, item);
+                crate::net::workstations::pack(&mut stack, 62, &items);
+                super::drop_stack(self, &pos, stack).await;
+            }
+            return;
         }
         for item in items.into_iter().flatten() {
             super::drop_stack(self, &pos, item).await;

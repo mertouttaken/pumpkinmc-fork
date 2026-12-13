@@ -151,3 +151,75 @@ pub fn bundle(cursor: &mut Option<ItemStack>, slot: &mut Option<ItemStack>) -> b
     }
     true
 }
+
+pub(crate) fn unpack(s: &ItemStack, id: i32, limit: u8) -> Option<Vec<Option<ItemStack>>> {
+    use serde::Deserialize;
+    let raw = &s.patch.added.iter().find(|p| p.0 == id)?.1;
+    let (&count, rest) = raw.split_first()?;
+    if count > limit {
+        return None;
+    }
+    let mut d = pumpkin_protocol::ser::deserializer::Deserializer::new(rest);
+    (0..count)
+        .map(|_| Slot::deserialize(&mut d).ok()?.to_stack().ok())
+        .collect()
+}
+pub(crate) fn pack(s: &mut ItemStack, id: i32, slots: &[Option<ItemStack>]) {
+    use serde::Serialize;
+    s.patch.added.retain(|v| v.0 != id);
+    s.patch.removed.retain(|v| *v != id);
+    let Some(end) = slots.iter().rposition(Option::is_some) else {
+        return;
+    };
+    let mut bytes = vec![(end + 1) as u8];
+    for item in &slots[..=end] {
+        Slot::from(item.as_ref())
+            .serialize(&mut pumpkin_protocol::ser::serializer::Serializer::new(
+                &mut bytes,
+            ))
+            .expect("in-memory slot");
+    }
+    s.patch.added.push((id, bytes));
+}
+impl crate::entity::player::Player {
+    pub async fn empty_bundle_slot(&self, slot: usize, mut bag: ItemStack) {
+        let Some(mut items) = unpack(&bag, 40, 64) else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+        let Some(top) = items.remove(0) else {
+            return;
+        };
+        let mut inv = self.inventory.lock().await;
+        if inv.get_slot(slot).ok().and_then(|s| s.as_ref()) != Some(&bag) {
+            return;
+        }
+        pack(&mut bag, 40, &items);
+        self.update_single_slot(&mut inv, slot, bag).await;
+        drop(inv);
+        let w = self.world().await;
+        let e = &self.living_entity.entity;
+        let yaw = f64::from(e.yaw.load()).to_radians();
+        let pos = self
+            .position()
+            .add_raw(-yaw.sin() * 0.6, 1.2, yaw.cos() * 0.6);
+        let item = std::sync::Arc::new(
+            crate::entity::item::ItemEntity::from_stack(
+                w.create_entity(pos, pumpkin_data::entity::EntityType::ITEM),
+                top,
+            )
+            .await,
+        );
+        crate::entity::EntityBase::get_entity(&*item)
+            .velocity
+            .store(pumpkin_util::math::vector3::Vector3::new(
+                -yaw.sin() * 0.22,
+                0.1,
+                yaw.cos() * 0.22,
+            ));
+        w.spawn_entity(item.clone()).await;
+        item.send_meta_packet().await;
+    }
+}

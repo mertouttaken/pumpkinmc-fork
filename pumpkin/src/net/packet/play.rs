@@ -923,6 +923,14 @@ impl Player {
                     }
                     self.attack(player_victim).await;
                 } else if let Some(entity_victim) = world.get_entity_by_id(entity_id.0).await {
+                    if let Some(m) = entity_victim.mob()
+                        && crate::entity::animals::frame(
+                            entity_victim.get_entity().entity_type.resource_name,
+                        )
+                    {
+                        self.hit_frame(m).await;
+                        return;
+                    }
                     self.attack(entity_victim).await;
                 } else {
                     log::error!(
@@ -1322,6 +1330,10 @@ impl Player {
             self.place_vehicle(slot_id, &stack, Some(location)).await;
             return Ok(());
         }
+        if crate::entity::animals::frame(stack.item.registry_key) {
+            self.place_frame(location, face, slot_id, &stack).await;
+            return Ok(());
+        }
         if stack.item.id == Item::ARMOR_STAND.id {
             let pos = location.offset(face.to_offset());
             for p in [pos, pos.up()] {
@@ -1411,7 +1423,22 @@ impl Player {
         if self.gamemode.load() == GameMode::Spectator {
             return;
         }
+        if !_use_item.pitch.is_finite() || !_use_item.yaw.is_finite() {
+            return;
+        }
+        self.living_entity.entity.set_rotation(
+            wrap_degrees(_use_item.yaw),
+            _use_item.pitch.clamp(-90., 90.),
+        );
         if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
+            if matches!(held.item.registry_key, "egg" | "fire_charge") {
+                self.toss(slot, &held).await;
+                return;
+            }
+            if held.item.registry_key.ends_with("bundle") {
+                self.empty_bundle_slot(slot, held).await;
+                return;
+            }
             if crate::entity::riding::boat(held.item.registry_key) {
                 self.place_vehicle(slot, &held, None).await;
                 return;
@@ -1532,6 +1559,14 @@ impl Player {
                 }
             }
             let block = open_containers.get(&id).and_then(|c| c.get_block());
+            let close_box = open_containers.get(&id).and_then(|v| {
+                let b = v.get_block()?;
+                if b.name.ends_with("shulker_box") && v.get_number_of_players() == 0 {
+                    Some((v.get_location()?, b.id))
+                } else {
+                    None
+                }
+            });
             let trap = open_containers
                 .get(&id)
                 .filter(|v| v.get_block().is_some_and(|b| b.name == "trapped_chest"))
@@ -1554,6 +1589,17 @@ impl Player {
             };
             drop(open_containers);
             self.open_container.store(None);
+            if let Some((pos, b)) = close_box {
+                self.world()
+                    .await
+                    .broadcast_packet_all(&pumpkin_protocol::client::play::CBlockAction::new(
+                        pos,
+                        1,
+                        0,
+                        i32::from(b).into(),
+                    ))
+                    .await;
+            }
             if let Some(pos) = trap {
                 self.world().await.update_neighbors(&pos, None).await;
             }
@@ -1728,7 +1774,22 @@ impl Player {
             )
             .await;
 
-        let new_state = if matches!(block.name, "piston" | "sticky_piston") {
+        let new_state = if block.name == "dragon_head" || block.name == "dragon_wall_head" {
+            let rotation = ((entity.yaw.load() / 22.5).round() as i32 + 8).rem_euclid(16);
+            if !matches!(face, BlockDirection::Up | BlockDirection::Down) {
+                crate::block::fixtures::state(
+                    &Block::DRAGON_WALL_HEAD,
+                    Block::DRAGON_WALL_HEAD.default_state_id,
+                    &[("facing", &format!("{face:?}").to_lowercase())],
+                )
+            } else {
+                crate::block::fixtures::state(
+                    &Block::DRAGON_HEAD,
+                    Block::DRAGON_HEAD.default_state_id,
+                    &[("rotation", &rotation.to_string())],
+                )
+            }
+        } else if matches!(block.name, "piston" | "sticky_piston") {
             use pumpkin_data::block::{BlockProperties, StickyPistonLikeProperties};
             let mut props = StickyPistonLikeProperties::from_state_id(new_state, &block);
             let pos = self.position();
@@ -1786,10 +1847,37 @@ impl Player {
                 .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
                 .await;
 
+            if block.name == "daylight_detector" {
+                crate::block::blocks::redstone::plates::daylight(
+                    world,
+                    &block,
+                    final_block_pos,
+                    new_state,
+                    false,
+                )
+                .await;
+            }
             if let Some((pos, id)) = extra {
                 world
                     .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
                     .await;
+            }
+            if block.name.ends_with("shulker_box") {
+                let id = world.ensure_storage(server, final_block_pos, &block).await;
+                if let Some((_, held)) = self.hand_stack(use_item_on.hand.0).await
+                    && let Some(items) = crate::net::workstations::unpack(&held, 62, 27)
+                    && let Some(menu) = world
+                        .open_containers
+                        .read()
+                        .await
+                        .get(&id)
+                        .map(|v| v.contents())
+                {
+                    let mut menu = menu.lock().await;
+                    for (slot, s) in menu.all_slots().into_iter().zip(items) {
+                        *slot = s;
+                    }
+                }
             }
             if matches!(block.name, "hopper" | "chest" | "trapped_chest") {
                 world.ensure_storage(server, final_block_pos, &block).await;

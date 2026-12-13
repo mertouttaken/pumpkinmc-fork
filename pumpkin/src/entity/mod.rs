@@ -285,13 +285,23 @@ impl Entity {
     }
 
     pub async fn teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        self.sync_motion(position, Vector3::new(0., 0., 0.), yaw, pitch)
+            .await;
+    }
+    pub async fn sync_motion(
+        &self,
+        position: Vector3<f64>,
+        delta: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) {
         self.world
             .read()
             .await
             .broadcast_packet_all(&CTeleportEntity::new(
                 self.entity_id.into(),
                 position,
-                Vector3::new(0.0, 0.0, 0.0),
+                delta,
                 yaw,
                 pitch,
                 // TODO

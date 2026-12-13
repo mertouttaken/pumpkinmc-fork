@@ -49,3 +49,4 @@
 - Phase 4 release built and answered the Java 1.21.4 status request. Gameplay remains unverified.
 - Verify login configuration after registry changes. The 1.21.4 core pack needs item, entity type and enchantment tags as well as block tags. Status ping alone cannot detect missing tags.
 - Graceful shutdown saves supported animals, stands and vehicles to pumpkin-mobs-v1.json. Back it up with the world. Use sneak-interact or mounted inventory for tamed horses. Horse menus support mouse clicks.
+- The storage round trip passed in an isolated world. Shulker box storage uses component 62 and the furnace sidecar. Bone meal and daylight calculations approximate vanilla. Gameplay is unverified.

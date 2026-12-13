@@ -30,19 +30,21 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
     let mut seen = std::collections::HashSet::new();
     for record in records {
         let [x, y, z] = record.pos;
-        if !matches!(
-            record.block.as_str(),
-            "furnace"
-                | "smoker"
-                | "blast_furnace"
-                | "barrel"
-                | "chest"
-                | "trapped_chest"
-                | "hopper"
-                | "brewing_stand"
-                | "dropper"
-                | "dispenser"
-        ) || !seen.insert(record.pos)
+        if (!record.block.ends_with("shulker_box")
+            && !matches!(
+                record.block.as_str(),
+                "furnace"
+                    | "smoker"
+                    | "blast_furnace"
+                    | "barrel"
+                    | "chest"
+                    | "trapped_chest"
+                    | "hopper"
+                    | "brewing_stand"
+                    | "dropper"
+                    | "dispenser"
+            ))
+            || !seen.insert(record.pos)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -87,6 +89,7 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
             }
             "chest" | "trapped_chest" => restore::<Chest>(record, pos, block)?,
             "hopper" => restore::<pumpkin_inventory::Hopper>(record, pos, block)?,
+            n if n.ends_with("shulker_box") => restore::<Chest>(record, pos, block)?,
             "barrel" => restore::<Chest>(record, pos, block)?,
             "brewing_stand" => restore::<BrewingStand>(record, pos, block)?,
             "dropper" | "dispenser" => restore::<Dispenser>(record, pos, block)?,
@@ -104,25 +107,28 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
         let (Some(block), Some(pos)) = (container.get_block(), container.get_location()) else {
             continue;
         };
-        if !matches!(
-            block.name,
-            "furnace"
-                | "smoker"
-                | "blast_furnace"
-                | "barrel"
-                | "chest"
-                | "trapped_chest"
-                | "hopper"
-                | "brewing_stand"
-                | "dropper"
-                | "dispenser"
-        ) {
+        if !block.name.ends_with("shulker_box")
+            && !matches!(
+                block.name,
+                "furnace"
+                    | "smoker"
+                    | "blast_furnace"
+                    | "barrel"
+                    | "chest"
+                    | "trapped_chest"
+                    | "hopper"
+                    | "brewing_stand"
+                    | "dropper"
+                    | "dispenser"
+            )
+        {
             continue;
         }
         let items = container.snapshot_slots().await;
         let state = *container.brew.lock().await;
         if state.fuel == 0
             && items.iter().all(Option::is_none)
+            && !block.name.ends_with("shulker_box")
             && !matches!(block.name, "chest" | "trapped_chest" | "hopper")
         {
             continue;

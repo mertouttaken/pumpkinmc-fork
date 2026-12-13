@@ -78,6 +78,36 @@ impl EntityBase for MobEntity {
         Some(self)
     }
     async fn tick(&self, server: &Server) {
+        if super::animals::frame(self.living_entity.entity.entity_type.resource_name) {
+            let e = &self.living_entity.entity;
+            let w = e.world.read().await.clone();
+            let face = pumpkin_world::block::BlockDirection::try_from(e.spawn_data.load(Relaxed))
+                .unwrap_or(pumpkin_world::block::BlockDirection::North);
+            let at = e.block_pos.load().offset(face.opposite().to_offset());
+            if w.get_block_state(&at)
+                .await
+                .is_ok_and(|s| s.collision_shapes.is_empty())
+            {
+                let mut a = self.animal.lock().await;
+                if self.living_entity.health.swap(0.) > 0. {
+                    e.remove().await;
+                    if let Some(s) = a.gear[0].take() {
+                        crate::block::drop_stack(&w, &at, s).await;
+                    }
+                    if let Some(item) =
+                        pumpkin_data::item::Item::from_registry_key(e.entity_type.resource_name)
+                    {
+                        crate::block::drop_stack(
+                            &w,
+                            &at,
+                            pumpkin_world::item::ItemStack::new(1, item),
+                        )
+                        .await;
+                    }
+                }
+            }
+            return;
+        }
         self.living_entity.tick(server).await;
         use std::sync::atomic::Ordering::Relaxed;
         let living = &self.living_entity;
@@ -172,7 +202,8 @@ impl EntityBase for MobEntity {
     }
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {
-        Some(&self.living_entity)
+        (!super::animals::frame(self.living_entity.entity.entity_type.resource_name))
+            .then_some(&self.living_entity)
     }
 }
 

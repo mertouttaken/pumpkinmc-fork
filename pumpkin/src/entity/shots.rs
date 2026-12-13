@@ -168,6 +168,49 @@ impl Player {
             }
         }
     }
+    pub async fn toss(&self, slot: usize, s: &ItemStack) {
+        let fire = s.item.id == Item::FIRE_CHARGE.id;
+        if !self.consume_one(slot, s, None).await {
+            return;
+        }
+        let w = self.world().await;
+        let e = &self.living_entity.entity;
+        let yaw = f64::from(e.yaw.load()).to_radians();
+        let pitch = f64::from(e.pitch.load()).to_radians();
+        let speed = if fire { 1.15 } else { 1.5 };
+        let v = Vector3::new(
+            -yaw.sin() * pitch.cos() * speed,
+            -pitch.sin() * speed,
+            yaw.cos() * pitch.cos() * speed,
+        );
+        let entity = w.create_entity(
+            self.position()
+                .add_raw(0., if e.sneaking.load(Relaxed) { 1.17 } else { 1.52 }, 0.),
+            if fire {
+                EntityType::SMALL_FIREBALL
+            } else {
+                EntityType::EGG
+            },
+        );
+        entity.velocity.store(v);
+        entity.spawn_data.store(self.entity_id(), Relaxed);
+        let (yaw, pitch) = angles(v);
+        entity.set_rotation(yaw, pitch);
+        w.spawn_entity(Arc::new(Shot {
+            entity,
+            owner: self.entity_id(),
+            pickup: None,
+            damage: if fire { 5. } else { 0. },
+            age: AtomicU32::new(0),
+        }))
+        .await;
+        e.play_sound(if fire {
+            Sound::EntityBlazeShoot
+        } else {
+            Sound::EntityEggThrow
+        })
+        .await;
+    }
     async fn shoot(&self, stack: ItemStack, power: f64) {
         let world = self.world().await;
         let e = &self.living_entity.entity;
@@ -196,6 +239,8 @@ impl Player {
             },
         );
         entity.spawn_data.store(self.entity_id() + 1, Relaxed);
+        let (yaw, pitch) = angles(v);
+        entity.set_rotation(yaw, pitch);
         entity.velocity.store(v);
         let bonus = level(&stack, "power");
         let damage = if trident {
@@ -237,6 +282,13 @@ impl Player {
         .await;
     }
 }
+// AbstractArrow uses positive pitch above the horizon and yaw measured toward +X.
+fn angles(v: Vector3<f64>) -> (f32, f32) {
+    (
+        v.x.atan2(v.z).to_degrees() as f32,
+        v.y.atan2(v.x.hypot(v.z)).to_degrees() as f32,
+    )
+}
 struct Shot {
     entity: Entity,
     owner: i32,
@@ -272,7 +324,13 @@ impl EntityBase for Shot {
             .cloned()
             .collect();
         let players = w.get_nearby_players(pos, 6.).await;
-        let kind = if self.entity.entity_type == EntityType::TRIDENT {
+        let fire = self.entity.entity_type == EntityType::SMALL_FIREBALL;
+        let egg = self.entity.entity_type == EntityType::EGG;
+        let kind = if fire {
+            DamageType::FIREBALL
+        } else if egg {
+            DamageType::THROWN
+        } else if self.entity.entity_type == EntityType::TRIDENT {
             DamageType::TRIDENT
         } else {
             DamageType::ARROW
@@ -320,6 +378,47 @@ impl EntityBase for Shot {
             }
         }
         if hit || stop {
+            if egg {
+                w.send_entity_status(
+                    &self.entity,
+                    pumpkin_data::entity::EntityStatus::PlayDeathSoundOrAddProjectileHitParticles,
+                )
+                .await;
+                if age <= 160 && rand::random::<u8>() % 8 == 0 {
+                    for _ in 0..if rand::random::<u8>() % 32 == 0 { 4 } else { 1 } {
+                        let chicken = super::mob::from_type(EntityType::CHICKEN, pos, &w).await;
+                        if let Some(m) = chicken.mob() {
+                            m.animal.lock().await.age = -24000;
+                        }
+                        w.spawn_entity(chicken.clone()).await;
+                        chicken
+                            .get_entity()
+                            .send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, true)])
+                            .await;
+                    }
+                }
+            }
+            if fire
+                && !hit
+                && age <= 160
+                && w.get_player_by_id(self.owner).await.is_some_and(|p| {
+                    matches!(p.gamemode.load(), GameMode::Survival | GameMode::Creative)
+                })
+            {
+                let at = BlockPos::floored(pos.x, pos.y, pos.z);
+                if w.get_block_state(&at).await.is_ok_and(|s| s.air)
+                    && w.get_block_state(&at.down())
+                        .await
+                        .is_ok_and(|s| !s.collision_shapes.is_empty())
+                {
+                    w.set_block_state(
+                        &at,
+                        pumpkin_data::block::Block::FIRE.default_state_id,
+                        crate::world::BlockFlags::NOTIFY_ALL,
+                    )
+                    .await;
+                }
+            }
             self.entity.remove().await;
             if let Some(stack) = self.pickup.clone()
                 && (!hit || stack.item.id == Item::TRIDENT.id)
@@ -337,10 +436,15 @@ impl EntityBase for Shot {
                 item.send_meta_packet().await;
             }
         } else {
-            self.entity
-                .velocity
-                .store(v.multiply(0.99, 0.99, 0.99).add_raw(0., -0.05, 0.));
-            self.entity.teleport(pos, 0., 0.).await;
+            self.entity.velocity.store(if fire {
+                v
+            } else {
+                v.multiply(0.99, 0.99, 0.99)
+                    .add_raw(0., if egg { -0.03 } else { -0.05 }, 0.)
+            });
+            let velocity = self.entity.velocity.load();
+            let (yaw, pitch) = angles(velocity);
+            self.entity.sync_motion(pos, velocity, yaw, pitch).await;
         }
     }
 }

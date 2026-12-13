@@ -101,6 +101,24 @@ impl LivingEntity {
 
     pub async fn set_health(&self, health: f32) {
         self.health.store(health);
+        // Boats and carts use integer hurt direction at index 9, not living health.
+        if super::riding::vehicle(self.entity.entity_type.resource_name) {
+            self.entity
+                .send_meta_data(&[Metadata::new(
+                    8,
+                    MetaDataType::Integer,
+                    pumpkin_protocol::codec::var_int::VarInt(10),
+                )])
+                .await;
+            self.entity
+                .send_meta_data(&[Metadata::new(
+                    10,
+                    MetaDataType::Float,
+                    (4.0 - health).max(0.) * 10.,
+                )])
+                .await;
+            return;
+        }
         // tell everyone entities health changed
         self.entity
             .send_meta_data(&[Metadata::new(9, MetaDataType::Float, health)])

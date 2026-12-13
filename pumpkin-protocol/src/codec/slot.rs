@@ -16,7 +16,7 @@ pub struct Slot {
 
 // Component payloads have no length prefix. Consume exactly one typed value so
 // subsequent slots in a container click stay aligned.
-fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32) -> Result<Vec<u8>, A::Error> {
+fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<Vec<u8>, A::Error> {
     let mut bytes = Vec::new();
     macro_rules! byte {
         () => {{
@@ -56,7 +56,10 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32) -> Result<Vec<u8>, A:
             }
             byte!();
         }
-        39 | 40 => {
+        39 | 40 | 62 => {
+            if depth >= 3 {
+                return Err(de::Error::custom("container nesting limit"));
+            }
             for _ in 0..var!(64) {
                 let count = var!(99);
                 if count == 0 {
@@ -67,10 +70,10 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32) -> Result<Vec<u8>, A:
                 let removed = var!(67);
                 for _ in 0..added {
                     let kind = var!(66) as i32;
-                    if kind == 39 || kind == 40 {
+                    if kind == 62 || (id != 62 && matches!(kind, 39 | 40)) {
                         return Err(de::Error::custom("nested container"));
                     }
-                    let nested = component(seq, kind)?;
+                    let nested = component(seq, kind, depth + 1)?;
                     bytes.extend_from_slice(&nested);
                 }
                 for _ in 0..removed {
@@ -199,7 +202,7 @@ impl<'de> Deserialize<'de> for Slot {
                         .next_element::<VarInt>()?
                         .ok_or_else(|| de::Error::custom("component id"))?
                         .0;
-                    patch.added.push((id, component(&mut seq, id)?));
+                    patch.added.push((id, component(&mut seq, id, 0)?));
                 }
                 for _ in 0..num_components_to_remove.0 {
                     patch.removed.push(

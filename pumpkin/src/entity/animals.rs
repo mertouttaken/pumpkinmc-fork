@@ -16,6 +16,7 @@ pub struct Animal {
     pub sit: bool,
     pub sheared: u32,
     pub age: i32,
+    pub rotation: i32,
     pub love: u32,
     pub gear: [Option<ItemStack>; 6],
     pub last: Option<(i32, i32)>,
@@ -138,6 +139,23 @@ impl Player {
             return;
         }
         animal.last = Some((self.entity_id(), tick));
+        if frame(name) {
+            if animal.gear[0].is_some() {
+                animal.rotation = (animal.rotation + 1) % 8;
+                e.send_meta_data(&[Metadata::new(
+                    9,
+                    MetaDataType::Integer,
+                    pumpkin_protocol::codec::var_int::VarInt(animal.rotation),
+                )])
+                .await;
+            } else if let Some((slot, s)) = held
+                && self.consume_one(slot, &s, None).await
+            {
+                animal.gear[0] = Some(ItemStack { item_count: 1, ..s });
+                frame_item(e, &animal).await;
+            }
+            return;
+        }
         if name == "armor_stand" {
             let index =
                 if key.ends_with("_helmet") || key.ends_with("_head") || key == "carved_pumpkin" {
@@ -384,5 +402,95 @@ impl MobEntity {
                 speed: 0.18,
             });
         }
+    }
+}
+
+pub fn frame(n: &str) -> bool {
+    matches!(n, "item_frame" | "glow_item_frame")
+}
+async fn frame_item(e: &super::Entity, a: &Animal) {
+    let slot = pumpkin_protocol::codec::slot::Slot::from(a.gear[0].as_ref());
+    e.send_meta_data(&[Metadata::new(8, MetaDataType::ItemStack, slot)])
+        .await;
+}
+impl Player {
+    pub async fn hit_frame(&self, m: &MobEntity) {
+        let e = &m.living_entity.entity;
+        if !matches!(
+            self.gamemode.load(),
+            GameMode::Survival | GameMode::Creative
+        ) || e.pos.load().squared_distance_to_vec(self.position()) > 25.
+        {
+            return;
+        }
+        let mut a = m.animal.lock().await;
+        if m.living_entity.health.load() <= 0. {
+            return;
+        }
+        let w = self.world().await;
+        let creative = self.gamemode.load() == GameMode::Creative;
+        if let Some(s) = a.gear[0].take() {
+            a.rotation = 0;
+            frame_item(e, &a).await;
+            e.send_meta_data(&[Metadata::new(
+                9,
+                MetaDataType::Integer,
+                pumpkin_protocol::codec::var_int::VarInt(0),
+            )])
+            .await;
+            if !creative {
+                crate::block::drop_stack(&w, &e.block_pos.load(), s).await;
+            }
+            return;
+        }
+        m.living_entity.health.store(0.);
+        e.remove().await;
+        if !creative && let Some(item) = Item::from_registry_key(e.entity_type.resource_name) {
+            crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, item)).await;
+        }
+    }
+    pub async fn place_frame(
+        &self,
+        loc: pumpkin_util::math::position::BlockPos,
+        face: pumpkin_world::block::BlockDirection,
+        slot: usize,
+        s: &ItemStack,
+    ) {
+        if !matches!(
+            self.gamemode.load(),
+            GameMode::Survival | GameMode::Creative
+        ) {
+            return;
+        }
+        let w = self.world().await;
+        let d = face.to_offset();
+        let at = loc.offset(d);
+        if !w
+            .get_block_state(&loc)
+            .await
+            .is_ok_and(|s| !s.collision_shapes.is_empty())
+            || !w.get_block_state(&at).await.is_ok_and(|s| s.replaceable)
+        {
+            return;
+        }
+        let pos =
+            at.0.to_f64()
+                .add_raw(0.5, 0.5, 0.5)
+                .sub(&d.to_f64().multiply(0.46875, 0.46875, 0.46875));
+        if w.entities.read().await.values().any(|t| {
+            frame(t.get_entity().entity_type.resource_name)
+                && t.get_entity().pos.load().squared_distance_to_vec(pos) < 0.01
+        }) {
+            return;
+        }
+        let Some(kind) = pumpkin_data::entity::EntityType::from_name(s.item.registry_key) else {
+            return;
+        };
+        if !self.consume_one(slot, s, None).await {
+            return;
+        }
+        let t = mob::from_type(kind, pos, &w).await;
+        t.get_entity().spawn_data.store(face as i32, Relaxed);
+        w.spawn_entity(t).await;
     }
 }

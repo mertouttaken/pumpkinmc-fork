@@ -46,6 +46,10 @@ impl Stack {
 struct Saved {
     id: String,
     kind: String,
+    #[serde(default)]
+    face: i32,
+    #[serde(default)]
+    rotation: i32,
     pos: [f64; 3],
     yaw: f32,
     pitch: f32,
@@ -71,7 +75,11 @@ impl World {
             };
             let e = target.get_entity();
             let kind = e.entity_type.resource_name;
-            if !vehicle(kind) && kind != "armor_stand" && !super::animals::animal_kind(kind) {
+            if !super::animals::frame(kind)
+                && !vehicle(kind)
+                && kind != "armor_stand"
+                && !super::animals::animal_kind(kind)
+            {
                 continue;
             }
             let health = m.living_entity.health.load();
@@ -96,6 +104,8 @@ impl World {
             records.push(Saved {
                 id: e.entity_uuid.to_string(),
                 kind: kind.into(),
+                face: e.spawn_data.load(std::sync::atomic::Ordering::Relaxed),
+                rotation: a.rotation,
                 pos: [pos.x, pos.y, pos.z],
                 yaw: e.yaw.load(),
                 pitch: e.pitch.load(),
@@ -136,13 +146,19 @@ impl World {
             let n = kind.resource_name;
             if !seen.insert(id)
                 || s.health <= 0.
-                || (!vehicle(n) && n != "armor_stand" && !super::animals::animal_kind(n))
+                || (!super::animals::frame(n)
+                    && !vehicle(n)
+                    && n != "armor_stand"
+                    && !super::animals::animal_kind(n))
             {
                 return Err(ErrorKind::InvalidData.into());
             }
             let [x, y, z] = s.pos;
             let entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
             entity.set_rotation(s.yaw, s.pitch);
+            entity
+                .spawn_data
+                .store(s.face, std::sync::atomic::Ordering::Relaxed);
             let target = mob::from_entity(entity).await;
             let m = target.mob().ok_or(ErrorKind::InvalidData)?;
             m.living_entity.health.store(s.health);
@@ -153,6 +169,7 @@ impl World {
                     .transpose()
                     .map_err(|_| ErrorKind::InvalidData)?,
                 sit: s.sit,
+                rotation: s.rotation,
                 sheared: s.sheared,
                 age: s.age,
                 love: s.love,
@@ -216,6 +233,19 @@ impl MobEntity {
             if let Some(armor) = &self.ride.lock().await.armor {
                 equipment.push((EquipmentSlot::Body, Slot::from(armor)));
             }
+        } else if super::animals::frame(n) {
+            meta(
+                &mut buf,
+                8,
+                MetaDataType::ItemStack,
+                Slot::from(a.gear[0].as_ref()),
+            );
+            meta(
+                &mut buf,
+                9,
+                MetaDataType::Integer,
+                pumpkin_protocol::codec::var_int::VarInt(a.rotation),
+            );
         } else if n == "armor_stand" {
             let slots = [
                 EquipmentSlot::MainHand,

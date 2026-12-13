@@ -108,6 +108,9 @@ pub async fn drop_loot(
     experience: bool,
     state_id: u16,
 ) {
+    if block.name.ends_with("shulker_box") {
+        return;
+    }
     if let Some(table) = &block.loot_table {
         let props =
             Block::properties(block, state_id).map_or_else(Vec::new, |props| props.to_props());
