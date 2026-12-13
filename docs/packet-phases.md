@@ -2,6 +2,14 @@
 
 Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 kısmi kayıttır. Paketler yön ve aşamaya göre ayrı sayılır. Bir kaydı kapatmak için kodlama veya çözümleme, gerçek gönderim veya işleme yolu ve gerekli durum kontrolleri bulunmalıdır. Derleme, oyun içi doğrulama yerine geçmez.
 
+## Devralacak geliştirici için
+
+Minecraft Java 1.21.4, protokol 769, dal `master`. Son çalışan kod `383e3698e`. Faz 1 derlendi ve sunucuya kuruldu. Faz 2 başlamadı. Faz 2–7 için aşağıdaki tablolarda 106 kayıt bekliyor. Bunların 67’si eksik, 39’u kısmi.
+
+**Başlangıç noktası** — Faz 2’de önce giriş, yapılandırma ve oyun aşamalarındaki cookie isteklerini ve yanıtlarını birlikte incele. [Bağlantı yönlendiricisi](../pumpkin/src/net/mod.rs), [oyuncu yönlendiricisi](../pumpkin/src/entity/player.rs) ve [paket türleri](../pumpkin-protocol/src/) ilgili başlangıç dosyalarıdır. Aynı adlı paketleri yön ve aşama bazında ayır. Her satırın eksik davranışı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+
+Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
+
 ## Faz 1 · Bağlantı, hareket ve ilk dünya bilgileri (16)
 
 Yapılandırma sorguları tek kullanımlık kimlikle eşleşmeli. Sunulan çekirdek paket doğrulanmalı, oyuncu tercihleri korunmalı ve ilk dünya bilgileri girişte iletilmeli. Hareketin iki bayrağı birbirinden bağımsız işlenmeli.
