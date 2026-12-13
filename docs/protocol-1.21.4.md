@@ -2,7 +2,7 @@
 
 Pumpkin çatalı • Protokol 769 • 13 Aralık 2026
 
-[Kimlik listesi](../assets/packets.json) içindeki 234 yön, aşama ve paket birleşimi incelendi. İstemciden sunucuya 78, sunucudan istemciye 156 kayıt var. El sıkışma aşamasında yalnızca istemci paket gönderir. Sayımlar kaynak koduna dayanır. Bu rapor için oyun oturumu açılmadı ve uçtan uca paket testi yapılmadı.
+[Kimlik listesi](../assets/packets.json) içindeki 234 yön, aşama ve paket birleşimi incelendi. İstemciden sunucuya 78, sunucudan istemciye 156 kayıt var. El sıkışma aşamasında yalnızca istemci paket gönderir. Sayımlar kaynak koduna dayanır. Fazların başlangıç durumları [uygulama planında](packet-phases.md) korunur. Tüm paketler için uçtan uca test yapılmadı.
 
 ## Kapsam nasıl okunur?
 
@@ -18,13 +18,13 @@ Pumpkin çatalı • Protokol 769 • 13 Aralık 2026
 | Sunucuya | handshake | 1 | 0 | 0 | 1 |
 | Sunucuya | status | 2 | 0 | 0 | 2 |
 | Sunucuya | login | 3 | 2 | 0 | 5 |
-| Sunucuya | config | 2 | 4 | 2 | 8 |
-| Sunucuya | play | 16 | 25 | 21 | 62 |
+| Sunucuya | config | 6 | 2 | 0 | 8 |
+| Sunucuya | play | 21 | 20 | 21 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
 | İstemciye | login | 5 | 1 | 0 | 6 |
-| İstemciye | config | 8 | 3 | 6 | 17 |
-| İstemciye | play | 73 | 12 | 46 | 131 |
-| **Toplam** | Tümü | 112 | 47 | 75 | 234 |
+| İstemciye | config | 11 | 3 | 3 | 17 |
+| İstemciye | play | 77 | 11 | 43 | 131 |
+| **Toplam** | Tümü | 128 | 39 | 67 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -42,7 +42,7 @@ Yerel şemada kayıt listesinin dışında üç ad daha var. Bunlar yukarıdaki 
 
 1. [Komut işleyicisi](../pumpkin/src/net/extra_play.rs) imzalı komut zarfında metin uzunluğunu, imza sayısını, her imzanın 256 baytını ve son onay alanını okur. Argüman imzası yoksa eklenti iptali, komut değişikliği ve mevcut komut dağıtıcısı devrededir. İmzalı argüman içeren komutlar doğrulayıcı bulunmadığı için çalıştırılmaz. Güvenli sohbet için oturum anahtarı ve mesaj zinciri desteği gerekir.
 2. Bohça seçimi oyuncu başına geçicidir. [Sağ tık](../pumpkin/src/net/container.rs) sırasında güncel bohça içeriği denetlenir. Seçim, eşya çıkarılana kadar içeriğin sırasını değiştirmez. Başka bir pencere açılırsa aynı yuva numarası için eski seçim kalabilir.
-3. Dört [hareket paketinde](../pumpkin-protocol/src/server/play/mod.rs) zemine temas için yalnız en düşük bit okunur. 2 değeri yatay çarpışmayı gösterir, oyuncuyu yerde saymaz. İki aşamadaki istemci ayarları artık parçacık tercihini de okur.
+3. Dört [hareket paketinde](../pumpkin-protocol/src/server/play/mod.rs) zemin ve yatay çarpışma bitleri ayrı saklanır. 2 değeri yatay çarpışmayı gösterir, oyuncuyu yerde saymaz. İki aşamadaki istemci ayarları artık parçacık tercihini de okur.
 4. İstatistik isteği, ticaret, tarif yerleştirme ve ilerleme ekranları için iki yön birlikte ele alınmalı. Örneğin `client_command` alıcısının varlığı `award_stats` yanıtı sağlamıyor.
 
 ## Paketler
@@ -76,14 +76,14 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 
 | Kimlik | Kayıt adı | Şema karşılığı | Durum | Kanıt veya sınır |
 |---|---|---|---|---|
-| `0x00` | `client_information` | `settings` | Kısmi | `SClientInformationConfig` · `net/mod.rs` — particleStatus okunuyor, oyuncu ayarlarına aktarılmıyor. |
+| `0x00` | `client_information` | `settings` | Bağlı | Parçacık tercihi doğrulanır ve PlayerConfig içinde saklanır. |
 | `0x01` | `cookie_response` | · | Kısmi | `SConfigCookieResponse` · `net/mod.rs` — Yalnız anahtar ve uzunluk kayda geçiyor. |
 | `0x02` | `custom_payload` | · | Kısmi | `SPluginMessage` · `net/mod.rs` — Yalnız istemci markası işleniyor. |
 | `0x03` | `finish_configuration` | · | Bağlı | `SAcknowledgeFinishConfig` · `net/mod.rs` |
-| `0x04` | `keep_alive` | · | Eksik | İşleyici yok |
-| `0x05` | `pong` | · | Eksik | İşleyici yok — PlayerPongEvent yayımlanıyor, bekleyen istekle eşleşme yok. |
+| `0x04` | `keep_alive` | · | Bağlı | Yapılandırma sırasında 64 bit kimlik gönderilir, yanıt eşleştirilir. |
+| `0x05` | `pong` | · | Bağlı | Bekleyen yapılandırma sorgusunun kimliği doğrulanır. |
 | `0x06` | `resource_pack` | `resource_pack_receive` | Bağlı | `SConfigResourcePack` · `net/mod.rs` |
-| `0x07` | `select_known_packs` | · | Kısmi | `SKnownPacks` · `net/mod.rs` — Yalnız sayı okunuyor, paket kimlikleri doğrulanmıyor. |
+| `0x07` | `select_known_packs` | · | Bağlı | SKnownPacks boş listeyi veya sunulan minecraft/core/1.21.4 kaydını kabul eder. |
 
 ### Sunucuya · play (62)
 
@@ -101,7 +101,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x09` | `chunk_batch_received` | · | Bağlı | `SChunkBatch` · `entity/player.rs` |
 | `0x0A` | `client_command` | · | Kısmi | `SClientCommand` · `entity/player.rs` — Yeniden doğma çalışıyor. İstatistik isteği yalnız günlük kaydı üretiyor. |
 | `0x0B` | `client_tick_end` | `tick_end` | Bağlı | `SClientTickEnd` · `entity/player.rs` |
-| `0x0C` | `client_information` | `settings` | Kısmi | `SClientInformationPlay` · `entity/player.rs` — particleStatus okunuyor, oyuncu ayarlarına aktarılmıyor. |
+| `0x0C` | `client_information` | `settings` | Bağlı | Parçacık tercihi doğrulanır ve PlayerConfig içinde saklanır. |
 | `0x0D` | `command_suggestion` | `tab_complete` | Bağlı | `SCommandSuggestion` · `entity/player.rs` |
 | `0x0E` | `configuration_acknowledged` | · | Eksik | İşleyici yok |
 | `0x0F` | `container_button_click` | `enchant_item` | Kısmi | `SMenuButton` · `entity/player.rs` — Yalnız büyü masası. |
@@ -117,10 +117,10 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x19` | `jigsaw_generate` | `generate_structure` | Eksik | İşleyici yok |
 | `0x1A` | `keep_alive` | · | Bağlı | `SKeepAlive` · `entity/player.rs` |
 | `0x1B` | `lock_difficulty` | · | Eksik | İşleyici yok |
-| `0x1C` | `move_player_pos` | `position` | Kısmi | `SPlayerPosition` · `entity/player.rs` — Zemin biti ayrıştırılıyor. Yatay çarpışma bilgisi saklanmıyor. |
-| `0x1D` | `move_player_pos_rot` | `position_look` | Kısmi | `SPlayerPositionRotation` · `entity/player.rs` — Zemin biti ayrıştırılıyor. Yatay çarpışma bilgisi saklanmıyor. |
-| `0x1E` | `move_player_rot` | `look` | Kısmi | `SPlayerRotation` · `entity/player.rs` — Zemin biti ayrıştırılıyor. Yatay çarpışma bilgisi saklanmıyor. |
-| `0x1F` | `move_player_status_only` | `flying` | Kısmi | `SSetPlayerGround` · `entity/player.rs` — Zemin biti ayrıştırılıyor. Yatay çarpışma bilgisi saklanmıyor. |
+| `0x1C` | `move_player_pos` | `position` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
+| `0x1D` | `move_player_pos_rot` | `position_look` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
+| `0x1E` | `move_player_rot` | `look` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
+| `0x1F` | `move_player_status_only` | `flying` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
 | `0x20` | `move_vehicle` | `vehicle_move` | Kısmi | `SVehicleMove` · `entity/player.rs` — Tekneler ve eyerli at türleriyle sınırlı. |
 | `0x21` | `paddle_boat` | `steer_boat` | Bağlı | `PlayerBoatPaddleEvent` · `entity/player.rs` |
 | `0x22` | `pick_item_from_block` | · | Kısmi | `SPickItemFromBlock` · `entity/player.rs` — Blok türü seçiliyor, bileşen kopyalama eksik. |
@@ -178,15 +178,15 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x01` | `custom_payload` | · | Bağlı | `CPluginMessage` · `server/connection_cache.rs` |
 | `0x02` | `disconnect` | · | Bağlı | `CConfigDisconnect` · `net/mod.rs` |
 | `0x03` | `finish_configuration` | · | Bağlı | `CFinishConfig` · `net/packet/config.rs` |
-| `0x04` | `keep_alive` | · | Eksik | Gönderim bulunamadı |
-| `0x05` | `ping` | · | Eksik | Gönderim bulunamadı |
+| `0x04` | `keep_alive` | · | Bağlı | Yapılandırma sırasında 64 bit kimlik gönderilir, yanıt eşleştirilir. |
+| `0x05` | `ping` | · | Bağlı | 32 bit sorgu gönderilir ve yanıt süresi ölçülür. |
 | `0x06` | `reset_chat` | · | Eksik | Gönderim bulunamadı |
 | `0x07` | `registry_data` | · | Bağlı | `CRegistryData` · `net/packet/config.rs` |
 | `0x08` | `resource_pack_pop` | `remove_resource_pack` | Eksik | Gönderim bulunamadı |
 | `0x09` | `resource_pack_push` | `add_resource_pack` | Bağlı | `CConfigAddResourcePack` · `net/packet/login.rs` |
 | `0x0A` | `store_cookie` | · | Kısmi | `CStoreCookie` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
 | `0x0B` | `transfer` | · | Kısmi | `CTransfer` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
-| `0x0C` | `update_enabled_features` | `feature_flags` | Eksik | Gönderim bulunamadı |
+| `0x0C` | `update_enabled_features` | `feature_flags` | Bağlı | CEnabledFeatures, minecraft:vanilla özelliğini bildirir. |
 | `0x0D` | `update_tags` | `tags` | Bağlı | `CUpdateTags` · `net/packet/config.rs` |
 | `0x0E` | `select_known_packs` | · | Bağlı | `CKnownPacks` · `net/packet/login.rs` |
 | `0x0F` | `custom_report_details` | · | Eksik | Gönderim bulunamadı |
@@ -207,7 +207,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x08` | `block_event` | `block_action` | Bağlı | `CBlockAction` · `block/fixtures.rs` |
 | `0x09` | `block_update` | `block_change` | Bağlı | `CBlockUpdate` · `world/mod.rs` |
 | `0x0A` | `boss_event` | `boss_bar` | Bağlı | `CBossEvent` · `world/bossbar.rs` |
-| `0x0B` | `change_difficulty` | `difficulty` | Kısmi | `CChangeDifficulty` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x0B` | `change_difficulty` | `difficulty` | Bağlı | CChangeDifficulty sunucunun sabit zorluk derecesini bildirir. |
 | `0x0C` | `chunk_batch_finished` | · | Bağlı | `CChunkBatchEnd` · `entity/player.rs` |
 | `0x0D` | `chunk_batch_start` | · | Bağlı | `CChunkBatchStart` · `entity/player.rs` |
 | `0x0E` | `chunks_biomes` | `chunk_biomes` | Eksik | Gönderim bulunamadı |
@@ -285,9 +285,9 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x56` | `set_border_warning_distance` | `world_border_warning_reach` | Bağlı | `CSetBorderWarningDistance` · `world/border.rs` |
 | `0x57` | `set_camera` | `camera` | Eksik | Gönderim bulunamadı |
 | `0x58` | `set_chunk_cache_center` | `update_view_position` | Bağlı | `CCenterChunk` · `world/chunker.rs` |
-| `0x59` | `set_chunk_cache_radius` | `update_view_distance` | Eksik | Gönderim bulunamadı |
+| `0x59` | `set_chunk_cache_radius` | `update_view_distance` | Bağlı | CChunkRadius girişte ve etkin izleme mesafesi değiştiğinde gönderilir. |
 | `0x5A` | `set_cursor_item` | · | Eksik | Gönderim bulunamadı |
-| `0x5B` | `set_default_spawn_position` | `spawn_position` | Eksik | Gönderim bulunamadı |
+| `0x5B` | `set_default_spawn_position` | `spawn_position` | Bağlı | CSpawnPosition dünya doğma noktasını ve açısını iletir. |
 | `0x5C` | `set_display_objective` | `scoreboard_display_objective` | Bağlı | `CDisplayObjective` · `world/scoreboard.rs` |
 | `0x5D` | `set_entity_data` | `entity_metadata` | Bağlı | `CSetEntityMetadata` · `entity/mod.rs` |
 | `0x5E` | `set_entity_link` | `attach_entity` | Eksik | Gönderim bulunamadı |
@@ -301,7 +301,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x66` | `set_player_inventory` | · | Eksik | Gönderim bulunamadı |
 | `0x67` | `set_player_team` | `teams` | Kısmi | Oyuncu çarpışması için takım oluşturma, üye ekleme ve çıkarma |
 | `0x68` | `set_score` | `scoreboard_score` | Bağlı | `CUpdateScore` · `world/scoreboard.rs` |
-| `0x69` | `set_simulation_distance` | `simulation_distance` | Eksik | Gönderim bulunamadı |
+| `0x69` | `set_simulation_distance` | `simulation_distance` | Bağlı | CSimulationDistance sunucu ayarını bildirir. |
 | `0x6A` | `set_subtitle_text` | `set_title_subtitle` | Bağlı | `CSubtitle` · `entity/player.rs` |
 | `0x6B` | `set_time` | `update_time` | Bağlı | `CUpdateTime` · `entity/player.rs` |
 | `0x6C` | `set_title_text` | · | Bağlı | `CTitleText` · `entity/player.rs` |

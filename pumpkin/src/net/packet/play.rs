@@ -177,7 +177,7 @@ impl Player {
 
                 let height_difference = position.y - last_pos.y;
                 if entity.on_ground.load(std::sync::atomic::Ordering::Relaxed)
-                    && !packet.ground
+                    && !packet.flags.grounded()
                     && height_difference > 0.0
                 {
                     self.jump().await;
@@ -185,7 +185,7 @@ impl Player {
 
                 entity
                     .on_ground
-                    .store(packet.ground, std::sync::atomic::Ordering::Relaxed);
+                    .store(packet.flags.grounded(), std::sync::atomic::Ordering::Relaxed);self.living_entity.entity.horizontal_collision.store(packet.flags.horizontal_collision(),std::sync::atomic::Ordering::Relaxed);
 
                 let entity_id = entity.entity_id;
                 let Vector3 { x, y, z } = position;
@@ -214,7 +214,7 @@ impl Player {
                                 y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
                                 z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
                             ),
-                            packet.ground,
+                            packet.flags.grounded(),
                         ),
                     )
                     .await;
@@ -222,7 +222,7 @@ impl Player {
                     self.living_entity
                         .update_fall_distance(
                             height_difference,
-                            packet.ground,
+                            packet.flags.grounded(),
                             self.gamemode.load() == GameMode::Creative,
                         )
                         .await;
@@ -290,14 +290,14 @@ impl Player {
 
                 let height_difference = position.y - last_pos.y;
                 if entity.on_ground.load(std::sync::atomic::Ordering::Relaxed)
-                    && !packet.ground
+                    && !packet.flags.grounded()
                     && height_difference > 0.0
                 {
                     self.jump().await;
                 }
                 entity
                     .on_ground
-                    .store(packet.ground, std::sync::atomic::Ordering::Relaxed);
+                    .store(packet.flags.grounded(), std::sync::atomic::Ordering::Relaxed);self.living_entity.entity.horizontal_collision.store(packet.flags.horizontal_collision(),std::sync::atomic::Ordering::Relaxed);
 
                 entity.set_rotation(wrap_degrees(packet.yaw) % 360.0, wrap_degrees(packet.pitch));
 
@@ -335,7 +335,7 @@ impl Player {
                             ),
                             yaw as u8,
                             pitch as u8,
-                            packet.ground,
+                            packet.flags.grounded(),
                         ),
                     )
                     .await;
@@ -349,7 +349,7 @@ impl Player {
                     self.living_entity
                         .update_fall_distance(
                             height_difference,
-                            packet.ground,
+                            packet.flags.grounded(),
                             self.gamemode.load() == GameMode::Creative,
                         )
                         .await;
@@ -400,9 +400,14 @@ impl Player {
             return;
         }
         let entity = &self.living_entity.entity;
-        entity
-            .on_ground
-            .store(rotation.ground, std::sync::atomic::Ordering::Relaxed);
+        entity.on_ground.store(
+            rotation.flags.grounded(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.living_entity.entity.horizontal_collision.store(
+            rotation.flags.horizontal_collision(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         entity.set_rotation(
             wrap_degrees(rotation.yaw) % 360.0,
             wrap_degrees(rotation.pitch),
@@ -414,8 +419,12 @@ impl Player {
         // let head_yaw = modulus(entity.head_yaw * 256.0 / 360.0, 256.0);
 
         let world = &entity.world.read().await;
-        let packet =
-            CUpdateEntityRot::new(entity_id.into(), yaw as u8, pitch as u8, rotation.ground);
+        let packet = CUpdateEntityRot::new(
+            entity_id.into(),
+            yaw as u8,
+            pitch as u8,
+            rotation.flags.grounded(),
+        );
         world
             .broadcast_packet_except(&[self.gameprofile.id], &packet)
             .await;
@@ -467,10 +476,14 @@ impl Player {
     }
 
     pub fn handle_player_ground(&self, ground: &SSetPlayerGround) {
-        self.living_entity
-            .entity
-            .on_ground
-            .store(ground.on_ground, std::sync::atomic::Ordering::Relaxed);
+        self.living_entity.entity.on_ground.store(
+            ground.flags.grounded(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.living_entity.entity.horizontal_collision.store(
+            ground.flags.horizontal_collision(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     pub async fn update_single_slot(
@@ -776,6 +789,11 @@ impl Player {
             Hand::try_from(client_information.main_hand.0),
             ChatMode::try_from(client_information.chat_mode.0),
         ) {
+            if !(0..=2).contains(&client_information.particle_status.0) {
+                self.kick(TextComponent::text("Invalid particle preference"))
+                    .await;
+                return;
+            }
             if client_information.view_distance <= 0 {
                 self.kick(TextComponent::text(
                     "Cannot have zero or negative view distance!",
@@ -818,6 +836,7 @@ impl Player {
                     main_hand,
                     text_filtering: client_information.text_filtering,
                     server_listing: client_information.server_listing,
+                    particle_status: client_information.particle_status.0,
                 };
                 (update_settings, update_watched)
             };

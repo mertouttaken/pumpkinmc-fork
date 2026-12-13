@@ -25,6 +25,37 @@ pub async fn player_join(player: &Arc<Player>) {
         })
         .await;
     let view_distance = get_view_distance(player).await;
+    use pumpkin_protocol::client::play::{
+        CChangeDifficulty, CChunkRadius, CSimulationDistance, CSpawnPosition,
+    };
+    player
+        .client
+        .send_packet_now(&CChunkRadius {
+            distance: view_distance.get().into(),
+        })
+        .await;
+    player
+        .client
+        .send_packet_now(&CSimulationDistance {
+            distance: BASIC_CONFIG.simulation_distance.get().into(),
+        })
+        .await;
+    player
+        .client
+        .send_packet_now(&CChangeDifficulty::new(
+            BASIC_CONFIG.default_difficulty.clone() as u8,
+            true,
+        ))
+        .await;
+    let world = player.world().await;
+    let spawn = world.world_spawn_position().await;
+    player
+        .client
+        .send_packet_now(&CSpawnPosition {
+            location: pumpkin_util::math::position::BlockPos::floored(spawn.x, spawn.y, spawn.z),
+            angle: world.level.level_info.spawn_angle,
+        })
+        .await;
     log::debug!(
         "Player {} ({}) joined with view distance: {}",
         player.gameprofile.name,
@@ -44,6 +75,14 @@ pub async fn update_position(player: &Arc<Player>) {
     let old_cylindrical = player.watched_section.load();
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
 
+    if old_cylindrical.view_distance != view_distance {
+        player
+            .client
+            .send_packet_now(&pumpkin_protocol::client::play::CChunkRadius {
+                distance: view_distance.get().into(),
+            })
+            .await;
+    }
     if old_cylindrical != new_cylindrical {
         player
             .client

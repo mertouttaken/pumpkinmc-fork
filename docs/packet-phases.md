@@ -1,0 +1,176 @@
+# Protokol 769 uygulama planı
+
+Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 kısmi kayıttır. Paketler yön ve aşamaya göre ayrı sayılır. Bir kaydı kapatmak için kodlama veya çözümleme, gerçek gönderim veya işleme yolu ve gerekli durum kontrolleri bulunmalıdır. Derleme, oyun içi doğrulama yerine geçmez.
+
+## Faz 1 · Bağlantı, hareket ve ilk dünya bilgileri (16)
+
+Yapılandırma sorguları tek kullanımlık kimlikle eşleşmeli. Sunulan çekirdek paket doğrulanmalı, oyuncu tercihleri korunmalı ve ilk dünya bilgileri girişte iletilmeli. Hareketin iki bayrağı birbirinden bağımsız işlenmeli.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | config | `0x00` | `client_information` | Kısmi | Kodlandı |
+| Sunucuya | config | `0x04` | `keep_alive` | Eksik | Kodlandı |
+| Sunucuya | config | `0x05` | `pong` | Eksik | Kodlandı |
+| Sunucuya | config | `0x07` | `select_known_packs` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x0C` | `client_information` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x1C` | `move_player_pos` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x1D` | `move_player_pos_rot` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x1E` | `move_player_rot` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x1F` | `move_player_status_only` | Kısmi | Kodlandı |
+| İstemciye | config | `0x04` | `keep_alive` | Eksik | Kodlandı |
+| İstemciye | config | `0x05` | `ping` | Eksik | Kodlandı |
+| İstemciye | config | `0x0C` | `update_enabled_features` | Eksik | Kodlandı |
+| İstemciye | play | `0x0B` | `change_difficulty` | Kısmi | Kodlandı |
+| İstemciye | play | `0x59` | `set_chunk_cache_radius` | Eksik | Kodlandı |
+| İstemciye | play | `0x5B` | `set_default_spawn_position` | Eksik | Kodlandı |
+| İstemciye | play | `0x69` | `set_simulation_distance` | Eksik | Kodlandı |
+
+**Kontrol sonucu** — Release derlemesi ve geçici 1.21.4 sunucusuyla bağlantı kontrolü geçti. Test istemcisi yapılandırma sorgularına yanıt verdi, özellik listesini ve etiketleri doğruladı. Oyun aşamasında görüş mesafesi, simülasyon mesafesi, zorluk ve doğma noktası paketlerini okudu. Dört hareket türünün oyun içi davranışı ve mob hızı ölçülmedi.
+
+## Faz 2 · Oturum, eklentiler ve kaynak paketleri (21)
+
+Önce cookie isteklerini aşama ve anahtarla ilişkilendir. Ardından kanal verisi, kaynak paketi UUID ve durum geçişleri, yeniden yapılandırma ve sunucu aktarımını bağla. İstemciden gelen içerikleri günlüklere yazma.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | login | `0x02` | `custom_query_answer` | Kısmi | Bekliyor |
+| Sunucuya | login | `0x04` | `cookie_response` | Kısmi | Bekliyor |
+| Sunucuya | config | `0x01` | `cookie_response` | Kısmi | Bekliyor |
+| Sunucuya | config | `0x02` | `custom_payload` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x0E` | `configuration_acknowledged` | Eksik | Bekliyor |
+| Sunucuya | play | `0x13` | `cookie_response` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x2F` | `resource_pack` | Kısmi | Bekliyor |
+| İstemciye | login | `0x05` | `cookie_request` | Kısmi | Bekliyor |
+| İstemciye | config | `0x00` | `cookie_request` | Kısmi | Bekliyor |
+| İstemciye | config | `0x08` | `resource_pack_pop` | Eksik | Bekliyor |
+| İstemciye | config | `0x0A` | `store_cookie` | Kısmi | Bekliyor |
+| İstemciye | config | `0x0B` | `transfer` | Kısmi | Bekliyor |
+| İstemciye | config | `0x0F` | `custom_report_details` | Eksik | Bekliyor |
+| İstemciye | play | `0x16` | `cookie_request` | Kısmi | Bekliyor |
+| İstemciye | play | `0x19` | `custom_payload` | Eksik | Bekliyor |
+| İstemciye | play | `0x4A` | `resource_pack_pop` | Eksik | Bekliyor |
+| İstemciye | play | `0x4B` | `resource_pack_push` | Eksik | Bekliyor |
+| İstemciye | play | `0x70` | `start_configuration` | Eksik | Bekliyor |
+| İstemciye | play | `0x72` | `store_cookie` | Kısmi | Bekliyor |
+| İstemciye | play | `0x81` | `custom_report_details` | Eksik | Bekliyor |
+| İstemciye | play | `0x82` | `server_links` | Kısmi | Bekliyor |
+
+## Faz 3 · Envanter, menüler ve tarifler (26)
+
+Önce pencere kimliği, imleç ve sunucu envanterini eşleştir. Ardından kitap, örs, tüccar, fener ve tarifleri ele al. İptal, kapanma ve yeniden girişte eşya sayısı ve bileşenleri korunmalı.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | play | `0x02` | `bundle_item_selected` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x0F` | `container_button_click` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x10` | `container_click` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x11` | `container_close` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x12` | `container_slot_state_changed` | Eksik | Bekliyor |
+| Sunucuya | play | `0x16` | `edit_book` | Eksik | Bekliyor |
+| Sunucuya | play | `0x22` | `pick_item_from_block` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x23` | `pick_item_from_entity` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x25` | `place_recipe` | Eksik | Bekliyor |
+| Sunucuya | play | `0x2C` | `recipe_book_change_settings` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x2D` | `recipe_book_seen_recipe` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x2E` | `rename_item` | Eksik | Bekliyor |
+| Sunucuya | play | `0x31` | `select_trade` | Eksik | Bekliyor |
+| Sunucuya | play | `0x32` | `set_beacon` | Eksik | Bekliyor |
+| Sunucuya | play | `0x3C` | `use_item_on` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x3D` | `use_item` | Kısmi | Bekliyor |
+| İstemciye | play | `0x17` | `cooldown` | Eksik | Bekliyor |
+| İstemciye | play | `0x2E` | `merchant_offers` | Eksik | Bekliyor |
+| İstemciye | play | `0x34` | `open_book` | Eksik | Bekliyor |
+| İstemciye | play | `0x39` | `place_ghost_recipe` | Eksik | Bekliyor |
+| İstemciye | play | `0x44` | `recipe_book_add` | Eksik | Bekliyor |
+| İstemciye | play | `0x45` | `recipe_book_remove` | Eksik | Bekliyor |
+| İstemciye | play | `0x46` | `recipe_book_settings` | Eksik | Bekliyor |
+| İstemciye | play | `0x5A` | `set_cursor_item` | Eksik | Bekliyor |
+| İstemciye | play | `0x66` | `set_player_inventory` | Eksik | Bekliyor |
+| İstemciye | play | `0x7E` | `update_recipes` | Eksik | Bekliyor |
+
+## Faz 4 · Varlıklar, araçlar ve kamera (17)
+
+Önce hareket, araç konumu ve kamera takibini bağla. İzleyici hedefi ayrıldığında kamera oyuncuya dönmeli. Ardından varlık nitelikleri, sesler, bağlantılar ve savaş durumunu senkronize et.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | play | `0x18` | `interact` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x20` | `move_vehicle` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x28` | `player_command` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x3B` | `teleport_to_entity` | Eksik | Bekliyor |
+| İstemciye | play | `0x00` | `bundle_delimiter` | Eksik | Bekliyor |
+| İstemciye | play | `0x20` | `entity_position_sync` | Eksik | Bekliyor |
+| İstemciye | play | `0x31` | `move_minecart_along_track` | Eksik | Bekliyor |
+| İstemciye | play | `0x33` | `move_vehicle` | Eksik | Bekliyor |
+| İstemciye | play | `0x3C` | `player_combat_end` | Eksik | Bekliyor |
+| İstemciye | play | `0x3D` | `player_combat_enter` | Eksik | Bekliyor |
+| İstemciye | play | `0x41` | `player_look_at` | Eksik | Bekliyor |
+| İstemciye | play | `0x43` | `player_rotation` | Eksik | Bekliyor |
+| İstemciye | play | `0x57` | `set_camera` | Eksik | Bekliyor |
+| İstemciye | play | `0x5E` | `set_entity_link` | Eksik | Bekliyor |
+| İstemciye | play | `0x6E` | `sound_entity` | Kısmi | Bekliyor |
+| İstemciye | play | `0x7C` | `update_attributes` | Eksik | Bekliyor |
+| İstemciye | play | `0x80` | `projectile_power` | Eksik | Bekliyor |
+
+## Faz 5 · Sohbet, oyuncu listesi ve skorlar (13)
+
+Önce profil ve sohbet oturumu doğrulamasını tamamla. Onay zinciri ve imzalar doğrulanmadan güvenli sohbet bildirme. Ardından komutlar, takım üyeliği, skorlar ve oyuncu listesini bağla.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | play | `0x04` | `chat_ack` | Eksik | Bekliyor |
+| Sunucuya | play | `0x06` | `chat_command_signed` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x07` | `chat` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x08` | `chat_session_update` | Eksik | Bekliyor |
+| İstemciye | config | `0x06` | `reset_chat` | Eksik | Bekliyor |
+| İstemciye | play | `0x11` | `commands` | Kısmi | Bekliyor |
+| İstemciye | play | `0x18` | `custom_chat_completions` | Eksik | Bekliyor |
+| İstemciye | play | `0x1C` | `delete_chat` | Eksik | Bekliyor |
+| İstemciye | play | `0x3B` | `player_chat` | Kısmi | Bekliyor |
+| İstemciye | play | `0x40` | `player_info_update` | Kısmi | Bekliyor |
+| İstemciye | play | `0x49` | `reset_score` | Kısmi | Bekliyor |
+| İstemciye | play | `0x67` | `set_player_team` | Kısmi | Bekliyor |
+| İstemciye | play | `0x74` | `tab_list` | Eksik | Bekliyor |
+
+## Faz 6 · Dünya, yönetim ve tanılama (22)
+
+Önce yetki ve dünya sınırı denetimlerini uygula. Sorgularda işlem kimliklerini eşleştir. Ardından chunk ışığı, biyom, blok verileri, yönetim blokları ve tick durum geçişlerini ele al.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | play | `0x01` | `block_entity_tag_query` | Eksik | Bekliyor |
+| Sunucuya | play | `0x03` | `change_difficulty` | Eksik | Bekliyor |
+| Sunucuya | play | `0x15` | `debug_sample_subscription` | Eksik | Bekliyor |
+| Sunucuya | play | `0x17` | `entity_tag_query` | Eksik | Bekliyor |
+| Sunucuya | play | `0x19` | `jigsaw_generate` | Eksik | Bekliyor |
+| Sunucuya | play | `0x1B` | `lock_difficulty` | Eksik | Bekliyor |
+| Sunucuya | play | `0x27` | `player_action` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x2B` | `pong` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x34` | `set_command_block` | Eksik | Bekliyor |
+| Sunucuya | play | `0x35` | `set_command_minecart` | Eksik | Bekliyor |
+| Sunucuya | play | `0x37` | `set_jigsaw_block` | Eksik | Bekliyor |
+| Sunucuya | play | `0x38` | `set_structure_block` | Eksik | Bekliyor |
+| İstemciye | play | `0x0E` | `chunks_biomes` | Eksik | Bekliyor |
+| İstemciye | play | `0x1B` | `debug_sample` | Eksik | Bekliyor |
+| İstemciye | play | `0x28` | `level_chunk_with_light` | Kısmi | Bekliyor |
+| İstemciye | play | `0x2B` | `light_update` | Eksik | Bekliyor |
+| İstemciye | play | `0x2D` | `map_item_data` | Kısmi | Bekliyor |
+| İstemciye | play | `0x37` | `ping` | Eksik | Bekliyor |
+| İstemciye | play | `0x75` | `tag_query` | Eksik | Bekliyor |
+| İstemciye | play | `0x78` | `ticking_state` | Eksik | Bekliyor |
+| İstemciye | play | `0x79` | `ticking_step` | Eksik | Bekliyor |
+| İstemciye | play | `0x7F` | `update_tags` | Eksik | Bekliyor |
+
+## Faz 7 · İlerleme, istatistik ve arayüz (7)
+
+İstatistikleri ve ilerlemeleri oyuncu verisine bağla. Yeniden girişte durum korunmalı. Ardından başlık sürelerini ve sunucu bilgilerini destekle.
+
+| Yön | Aşama | ID | Paket | Başlangıç | Durum |
+|---|---|---|---|---|---|
+| Sunucuya | play | `0x0A` | `client_command` | Kısmi | Bekliyor |
+| Sunucuya | play | `0x30` | `seen_advancements` | Eksik | Bekliyor |
+| İstemciye | play | `0x04` | `award_stats` | Eksik | Bekliyor |
+| İstemciye | play | `0x4F` | `select_advancements_tab` | Eksik | Bekliyor |
+| İstemciye | play | `0x50` | `server_data` | Eksik | Bekliyor |
+| İstemciye | play | `0x6D` | `set_titles_animation` | Eksik | Bekliyor |
+| İstemciye | play | `0x7B` | `update_advancements` | Eksik | Bekliyor |

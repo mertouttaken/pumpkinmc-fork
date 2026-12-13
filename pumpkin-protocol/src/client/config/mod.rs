@@ -21,3 +21,29 @@ pub use server_links::*;
 pub use store_cookie::*;
 pub use transfer::*;
 pub use update_tags::*;
+
+use pumpkin_data::packet::clientbound::{
+    CONFIG_KEEP_ALIVE, CONFIG_PING, CONFIG_UPDATE_ENABLED_FEATURES,
+};
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(CONFIG_KEEP_ALIVE)]
+pub struct CConfigKeepAlive {
+    pub id: i64,
+}
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(CONFIG_PING)]
+pub struct CConfigPing {
+    pub id: i32,
+}
+#[pumpkin_macros::packet(CONFIG_UPDATE_ENABLED_FEATURES)]
+pub struct CEnabledFeatures;
+impl crate::ClientPacket for CEnabledFeatures {
+    fn write_packet_data(
+        &self,
+        mut w: impl std::io::Write,
+    ) -> Result<(), crate::ser::WritingError> {
+        use crate::ser::NetworkWriteExt;
+        w.write_var_int(&crate::VarInt(1))?;
+        w.write_string("minecraft:vanilla")
+    }
+}

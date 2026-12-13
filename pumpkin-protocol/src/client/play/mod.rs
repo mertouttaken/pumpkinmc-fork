@@ -241,3 +241,23 @@ impl crate::ClientPacket for CPlayerCollisionTeam {
         write.write_list(&self.players, |w, s| w.write_string(s))
     }
 }
+
+use pumpkin_data::packet::clientbound::{
+    PLAY_SET_CHUNK_CACHE_RADIUS, PLAY_SET_DEFAULT_SPAWN_POSITION, PLAY_SET_SIMULATION_DISTANCE,
+};
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(PLAY_SET_DEFAULT_SPAWN_POSITION)]
+pub struct CSpawnPosition {
+    pub location: pumpkin_util::math::position::BlockPos,
+    pub angle: f32,
+}
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(PLAY_SET_SIMULATION_DISTANCE)]
+pub struct CSimulationDistance {
+    pub distance: crate::VarInt,
+}
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(PLAY_SET_CHUNK_CACHE_RADIUS)]
+pub struct CChunkRadius {
+    pub distance: crate::VarInt,
+}

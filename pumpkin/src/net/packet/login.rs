@@ -339,6 +339,14 @@ impl Client {
     pub async fn handle_login_acknowledged(&self, server: &Server) {
         log::debug!("Handling login acknowledgement");
         self.connection_state.store(ConnectionState::Config);
+        use pumpkin_protocol::client::config::{CConfigKeepAlive, CConfigPing, CEnabledFeatures};
+        let id = rand::random::<i64>();
+        *self.config_keep_alive.lock().await = Some((id, std::time::Instant::now()));
+        self.send_packet_now(&CConfigKeepAlive { id }).await;
+        let id = rand::random::<i32>();
+        *self.config_ping.lock().await = Some((id, std::time::Instant::now()));
+        self.send_packet_now(&CConfigPing { id }).await;
+        self.send_packet_now(&CEnabledFeatures).await;
         self.send_packet_now(&server.get_branding()).await;
 
         if advanced_config().server_links.enabled {
@@ -374,6 +382,12 @@ impl Client {
 
     /// Send the known data packs to the client.
     pub async fn send_known_packs(&self) {
+        if self
+            .packs_requested
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
         self.send_packet_now(&CKnownPacks::new(&[KnownPack {
             namespace: "minecraft",
             id: "core",

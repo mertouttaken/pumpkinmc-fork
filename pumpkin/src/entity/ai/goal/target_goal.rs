@@ -291,7 +291,8 @@ impl Goal for TargetGoal {
             "spider" | "cave_spider" => 0.29,
             "vindicator" | "endermite" | "piglin_brute" => 0.3,
             "creeper" => 0.25,
-            "zombie" | "husk" | "drowned" | "zombie_villager" => 0.22,
+            "zombie" | "husk" | "drowned" | "zombie_villager" => 0.23,
+            "skeleton" | "stray" | "bogged" => 0.25,
             _ => 0.23,
         };
         if !seen || !ranged || dist > 225. {

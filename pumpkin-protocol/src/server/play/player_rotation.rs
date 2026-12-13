@@ -6,6 +6,5 @@ use pumpkin_macros::packet;
 pub struct SPlayerRotation {
     pub yaw: f32,
     pub pitch: f32,
-    #[serde(deserialize_with = "super::read_ground")]
-    pub ground: bool,
+    pub flags: super::MovementFlags,
 }

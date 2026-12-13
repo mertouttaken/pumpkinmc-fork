@@ -5,6 +5,5 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, Serialize)]
 #[packet(PLAY_MOVE_PLAYER_STATUS_ONLY)]
 pub struct SSetPlayerGround {
-    #[serde(deserialize_with = "super::read_ground")]
-    pub on_ground: bool,
+    pub flags: super::MovementFlags,
 }

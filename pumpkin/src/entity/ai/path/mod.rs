@@ -16,6 +16,7 @@ pub struct Navigator {
     current_goal: Option<NavigatorGoal>,
     vertical_speed: f64,
     drift: [f64; 2],
+    walking: [f64; 2],
     detour: u8,
     side: f64,
 }
@@ -101,6 +102,7 @@ impl Navigator {
         let mut motion = entity.velocity.swap(Vector3::new(0., 0., 0.));
         if motion.x != 0. || motion.z != 0. {
             self.drift = [motion.x, motion.z];
+            self.walking = [0.; 2];
         }
         motion.x = self.drift[0];
         motion.z = self.drift[1];
@@ -111,13 +113,26 @@ impl Navigator {
         };
         let world = entity.world.read().await.clone();
         let mut steering_active = false;
+        // Keep normal walking momentum separate from knockback and item drift.
+        let chasing = can_step
+            && super::goal::target_goal::TargetGoal::range_for(entity.entity_type.resource_name)
+                .is_some();
+        if chasing {
+            motion.x += self.walking[0];
+            motion.z += self.walking[1];
+        }
         // TargetGoal renews the goal every tick. Apply gravity even without a target.
         if let Some(goal) = self.current_goal.take() {
             let x = goal.destination.x - start.x;
             let z = goal.destination.z - start.z;
             let distance = x.hypot(z);
             if distance > 1.0 && motion.y <= 0.0 {
-                let steering = if started_grounded {
+                let steering = if chasing {
+                    // MoveControl sets both forward input and movement speed. Normal ground
+                    // friction (0.6) gives a unit friction factor and 0.546 horizontal drag.
+                    let input = (goal.speed * 0.98).min(1.);
+                    input * if started_grounded { goal.speed } else { 0.02 }
+                } else if started_grounded {
                     goal.speed
                 } else {
                     goal.speed * 0.2
@@ -170,6 +185,10 @@ impl Navigator {
                     }
                 }
                 if safe {
+                    if chasing {
+                        self.walking[0] += dx;
+                        self.walking[1] += dz;
+                    }
                     motion.x += dx;
                     motion.z += dz;
                     steering_active = true;
@@ -235,6 +254,17 @@ impl Navigator {
         } else {
             0.83
         };
+        for (speed, moved) in self
+            .walking
+            .iter_mut()
+            .zip([pos.x - start.x, pos.z - start.z])
+        {
+            *speed = if moved.abs() < 1e-7 || speed.abs() < 0.003 {
+                0.
+            } else {
+                *speed * drag
+            };
+        }
         for (speed, moved) in self
             .drift
             .iter_mut()

@@ -102,6 +102,7 @@ pub struct PlayerConfig {
     pub text_filtering: bool,
     /// Whether the player wants to appear in the server list.
     pub server_listing: bool,
+    pub particle_status: i32,
 }
 
 impl Default for PlayerConfig {
@@ -115,6 +116,7 @@ impl Default for PlayerConfig {
             main_hand: Hand::Right,
             text_filtering: false,
             server_listing: false,
+            particle_status: 0,
         }
     }
 }
@@ -130,6 +132,10 @@ pub struct Client {
     /// The client id. This is good for coorelating a connection with a player
     /// Only used for logging purposes
     pub id: usize,
+    config_ping: Mutex<Option<(i32, std::time::Instant)>>,
+    config_keep_alive: Mutex<Option<(i64, std::time::Instant)>>,
+    packs_requested: std::sync::atomic::AtomicBool,
+    packs_received: std::sync::atomic::AtomicBool,
     /// The client's game profile information.
     pub gameprofile: Mutex<Option<GameProfile>>,
     /// The client's configuration settings, Optional
@@ -169,6 +175,10 @@ impl Client {
         let (send, recv) = tokio::sync::mpsc::channel(128);
         Self {
             id,
+            config_ping: Default::default(),
+            config_keep_alive: Default::default(),
+            packs_requested: Default::default(),
+            packs_received: Default::default(),
             protocol_version: AtomicI32::new(0),
             gameprofile: Mutex::new(None),
             config: Mutex::new(None),
@@ -586,6 +596,22 @@ impl Client {
         log::debug!("Handling config group");
         let payload = &packet.payload[..];
         match packet.id {
+            pumpkin_data::packet::serverbound::CONFIG_KEEP_ALIVE => {
+                let id = i64::from_be_bytes(
+                    payload
+                        .try_into()
+                        .map_err(|_| ReadingError::Message("Expected 8 byte keepalive".into()))?,
+                );
+                self.check_config_reply(&self.config_keep_alive, id).await?;
+            }
+            pumpkin_data::packet::serverbound::CONFIG_PONG => {
+                let id = i32::from_be_bytes(
+                    payload
+                        .try_into()
+                        .map_err(|_| ReadingError::Message("Expected 4 byte pong".into()))?,
+                );
+                self.check_config_reply(&self.config_ping, id).await?;
+            }
             SClientInformationConfig::PACKET_ID => {
                 self.handle_client_information_config(SClientInformationConfig::read(payload)?)
                     .await;
@@ -595,11 +621,26 @@ impl Client {
                     .await;
             }
             SAcknowledgeFinishConfig::PACKET_ID => {
+                if !self
+                    .packs_received
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Err(ReadingError::Message("Configuration not ready".into()));
+                }
                 self.handle_config_acknowledged().await;
             }
             SKnownPacks::PACKET_ID => {
-                self.handle_known_packs(server, SKnownPacks::read(payload)?)
-                    .await;
+                let selection = SKnownPacks::read(payload)?;
+                if !self
+                    .packs_requested
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    || self
+                        .packs_received
+                        .swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    return Err(ReadingError::Message("Unexpected pack selection".into()));
+                }
+                self.handle_known_packs(server, selection).await;
             }
             SConfigCookieResponse::PACKET_ID => {
                 self.handle_config_cookie_response(&SConfigCookieResponse::read(payload)?);

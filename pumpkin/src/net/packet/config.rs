@@ -18,11 +18,39 @@ use pumpkin_protocol::{
 use pumpkin_util::text::TextComponent;
 
 impl Client {
+    pub(crate) async fn check_config_reply<T: PartialEq>(
+        &self,
+        slot: &tokio::sync::Mutex<Option<(T, std::time::Instant)>>,
+        id: T,
+    ) -> Result<(), pumpkin_protocol::ser::ReadingError> {
+        let mut pending = slot.lock().await;
+        if let Some((expected, start)) = pending.as_ref()
+            && *expected == id
+        {
+            log::debug!(
+                "Configuration reply from {} in {:?}",
+                self.id,
+                start.elapsed()
+            );
+            *pending = None;
+            Ok(())
+        } else {
+            Err(pumpkin_protocol::ser::ReadingError::Message(
+                "Unexpected configuration reply".into(),
+            ))
+        }
+    }
+
     pub async fn handle_client_information_config(
         &self,
         client_information: SClientInformationConfig,
     ) {
         log::debug!("Handling client settings");
+        if !(0..=2).contains(&client_information.particle_status.0) {
+            self.kick(TextComponent::text("Invalid particle preference"))
+                .await;
+            return;
+        }
         if client_information.view_distance <= 0 {
             self.kick(TextComponent::text(
                 "Cannot have zero or negative view distance!",
@@ -46,6 +74,7 @@ impl Client {
                 main_hand,
                 text_filtering: client_information.text_filtering,
                 server_listing: client_information.server_listing,
+                particle_status: client_information.particle_status.0,
             });
         } else {
             self.kick(TextComponent::text("Invalid hand or chat type"))
@@ -156,7 +185,7 @@ impl Client {
         }
 
         // Only reference definitions the client acknowledged from the 1.21.4 core pack.
-        let core = _config_acknowledged.known_pack_count.0 == 1;
+        let core = _config_acknowledged.core;
         if core {
             use pumpkin_protocol::{client::config::RegistryEntry, codec::identifier::Identifier};
             let entries: Vec<_> = pumpkin_registry::SYNCED_REGISTRIES
