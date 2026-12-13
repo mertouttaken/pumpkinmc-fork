@@ -56,6 +56,10 @@ impl Player {
                 },
                 [],
             ),
+            Some("smithing_table") => TextComponent::translate("container.upgrade", []),
+            Some("cartography_table") => {
+                TextComponent::translate("container.cartography_table", [])
+            }
             Some("smoker") => TextComponent::translate("container.smoker", []),
             Some("blast_furnace") => TextComponent::translate("container.blast_furnace", []),
             Some("dispenser") => TextComponent::translate("container.dispenser", []),
@@ -77,6 +81,10 @@ impl Player {
             .await;
         drop(inventory);
         self.set_container_content(container.as_deref_mut()).await;
+        drop(container);
+        if matches!(window_type, WindowType::Enchantment) {
+            self.enchant_menu(server, None).await;
+        }
     }
 
     pub async fn set_container_content(&self, container: Option<&mut Box<dyn Container>>) {
@@ -168,6 +176,43 @@ impl Player {
         }
 
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
+        if let Some(menu) = opened_container.as_deref_mut() {
+            let size = menu.all_slots_ref().len();
+            if packet.slot >= 0 && packet.slot as usize >= size + 36 {
+                return Err(InventoryError::InvalidSlot);
+            }
+            if matches!(
+                menu.window_type(),
+                WindowType::Smithing | WindowType::CartographyTable
+            ) {
+                if packet.slot as usize == size - 1 {
+                    if matches!(click.click_type, ClickType::MouseClick(_)) {
+                        let mut cursor = self.carried_item.lock().await;
+                        if cursor.is_none() {
+                            let mut slots = menu.all_slots();
+                            if let Some(out) = crate::net::workstations::output(&slots) {
+                                *cursor = Some(out);
+                                for stack in slots[..size - 1].iter_mut() {
+                                    if let Some(s) = stack.as_mut() {
+                                        s.item_count -= 1;
+                                        if s.item_count == 0 {
+                                            **stack = None;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    crate::net::workstations::refresh(&mut **menu);
+                    self.set_container_content(Some(menu)).await;
+                    return Ok(());
+                }
+                if !matches!(click.click_type, ClickType::MouseClick(_)) {
+                    self.set_container_content(Some(menu)).await;
+                    return Ok(());
+                }
+            }
+        }
         let (crafted_item, crafted_item_slot) = {
             let mut inventory = self.inventory().lock().await;
             let combined =
@@ -195,6 +240,16 @@ impl Player {
             crafted_is_picked,
         )
         .await?;
+        if let Some(menu) = opened_container.as_deref_mut()
+            && matches!(
+                menu.window_type(),
+                WindowType::Smithing | WindowType::CartographyTable
+            )
+        {
+            crate::net::workstations::refresh(&mut **menu);
+            self.set_container_content(Some(menu)).await;
+            return Ok(());
+        }
         // Checks for if crafted item has been taken
         {
             let mut inventory = self.inventory().lock().await;
@@ -348,6 +403,14 @@ impl Player {
         let mut carried_item = self.carried_item.lock().await;
         match slot {
             container_click::Slot::Normal(slot) => {
+                if mouse_click == MouseClick::Right && !taking_crafted {
+                    let mut slots = container.all_slots();
+                    if let Some(target) = slots.get_mut(slot)
+                        && crate::net::workstations::bundle(&mut carried_item, target)
+                    {
+                        return Ok(());
+                    }
+                }
                 container.handle_item_change(&mut carried_item, slot, mouse_click, taking_crafted)
             }
             container_click::Slot::OutsideInventory => {

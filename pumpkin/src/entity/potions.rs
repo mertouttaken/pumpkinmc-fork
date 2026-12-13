@@ -1,0 +1,611 @@
+use super::{EntityBase, effect::Effect, player::Player};
+use crate::{server::Server, world::World};
+use pumpkin_data::{
+    damage::DamageType,
+    entity::EffectType as E,
+    item::Item,
+    sound::{Sound, SoundCategory},
+};
+use pumpkin_protocol::client::play::{CRemoveMobEffect, CSetContainerProperty};
+use pumpkin_util::GameMode;
+use pumpkin_world::item::ItemStack;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering::Relaxed},
+};
+
+// Java 1.21.4 potion registry IDs, distinct from the status effect registry.
+fn recipe(base: u8, ingredient: &str) -> Option<u8> {
+    Some(match (base, ingredient) {
+        (0, "nether_wart") => 3,
+        (0, "glowstone_dust") => 2,
+        (0, "fermented_spider_eye") => 37,
+        (
+            0,
+            "redstone"
+            | "sugar"
+            | "glistering_melon_slice"
+            | "spider_eye"
+            | "magma_cream"
+            | "blaze_powder"
+            | "ghast_tear"
+            | "rabbit_foot",
+        ) => 1,
+        (3, "golden_carrot") => 4,
+        (3, "rabbit_foot") => 8,
+        (3, "magma_cream") => 11,
+        (3, "sugar") => 13,
+        (3, "turtle_helmet") => 19,
+        (3, "pufferfish") => 22,
+        (3, "glistering_melon_slice") => 24,
+        (3, "spider_eye") => 28,
+        (3, "ghast_tear") => 31,
+        (3, "blaze_powder") => 34,
+        (3, "phantom_membrane") => 40,
+        (3, "breeze_rod") => 42,
+        (3, "cobweb") => 43,
+        (3, "slime_block") => 44,
+        (3, "stone") => 45,
+        (4 | 5, "fermented_spider_eye") => base + 2,
+        (8 | 13, "fermented_spider_eye") => 16,
+        (9 | 14, "fermented_spider_eye") => 17,
+        (24 | 28 | 29, "fermented_spider_eye") => 26,
+        (25 | 30, "fermented_spider_eye") => 27,
+        (4 | 6 | 8 | 11 | 13 | 16 | 19 | 22 | 28 | 31 | 34 | 37 | 40, "redstone") => base + 1,
+        (8 | 13 | 16 | 19 | 28 | 31 | 34, "glowstone_dust") => base + 2,
+        (24 | 26, "glowstone_dust") => base + 1,
+        _ => return None,
+    })
+}
+
+fn brew(stack: &ItemStack, ingredient: &str) -> Option<ItemStack> {
+    let mut out = stack.clone();
+    match (stack.item.registry_key, ingredient) {
+        ("potion", "gunpowder") => out.item = Item::SPLASH_POTION,
+        ("splash_potion", "dragon_breath") => out.item = Item::LINGERING_POTION,
+        ("potion" | "splash_potion" | "lingering_potion", _) => {
+            let (_, data) = out.patch.added.iter_mut().find(|c| c.0 == 41)?;
+            if data.first() != Some(&1) {
+                return None;
+            }
+            let id = data.get_mut(1)?;
+            *id = recipe(*id, ingredient)?;
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+fn take_one(slot: &mut Option<ItemStack>) {
+    if let Some(s) = slot {
+        s.item_count = s.item_count.saturating_sub(1);
+        if s.item_count == 0 {
+            *slot = None;
+        }
+    }
+}
+
+impl World {
+    pub async fn tick_brewing(&self, server: &Server) {
+        let stands: Vec<_> = server
+            .open_containers
+            .read()
+            .await
+            .iter()
+            .filter_map(|(&key, v)| {
+                Some((
+                    key,
+                    v.get_location()?,
+                    v.brewing_slots()?,
+                    v.brew.clone(),
+                    v.all_player_ids(),
+                ))
+            })
+            .collect();
+        for (key, pos, storage, progress, viewers) in stands {
+            let mut contents = storage.lock().await;
+            let mut slots = contents.all_slots();
+            let mut state = progress.lock().await;
+            let mut changed = false;
+            if state.fuel == 0
+                && slots[4]
+                    .as_ref()
+                    .is_some_and(|s| s.item.id == Item::BLAZE_POWDER.id)
+            {
+                state.fuel = 20;
+                take_one(slots[4]);
+                changed = true;
+            }
+            let ingredient = slots[3].as_ref().map(|s| s.item.registry_key).unwrap_or("");
+            let id = slots[3].as_ref().map_or(0, |s| s.item.id);
+            let valid = id != 0
+                && slots[..3]
+                    .iter()
+                    .any(|s| s.as_ref().and_then(|v| brew(v, ingredient)).is_some());
+            let mut finished = false;
+            if state.ticks > 0 {
+                if !valid || state.ingredient != id {
+                    state.ticks = 0;
+                } else {
+                    state.ticks -= 1;
+                    if state.ticks == 0 {
+                        for slot in &mut slots[..3] {
+                            if let Some(next) = slot.as_ref().and_then(|s| brew(s, ingredient)) {
+                                **slot = Some(next);
+                            }
+                        }
+                        take_one(slots[3]);
+                        if ingredient == "dragon_breath" && slots[3].is_none() {
+                            *slots[3] = Some(ItemStack::new(1, Item::GLASS_BOTTLE));
+                        }
+                        changed = true;
+                        finished = true;
+                    }
+                }
+            } else if valid && state.fuel > 0 {
+                state.ticks = 400;
+                state.ingredient = id;
+                state.fuel -= 1;
+            }
+            let (ticks, fuel) = (state.ticks, state.fuel);
+            drop(state);
+            drop(slots);
+            drop(contents);
+            if finished {
+                self.play_block_sound(Sound::BlockBrewingStandBrew, SoundCategory::Blocks, pos)
+                    .await;
+            }
+            for viewer in viewers {
+                if let Some(p) = self.get_player_by_id(viewer).await
+                    && p.open_container.load() == Some(key)
+                {
+                    let window = p.inventory.lock().await.total_opened_containers;
+                    if changed {
+                        p.set_container_content(Some(&mut *storage.lock().await))
+                            .await;
+                    }
+                    for (k, v) in [(0, ticks), (1, fuel)] {
+                        p.client
+                            .enqueue_packet(&CSetContainerProperty::new(window.into(), k, v))
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn potion(id: u8) -> Vec<(E, i32, u8)> {
+    use E::*;
+    let (kind, time, amp) = match id {
+        4 | 5 => (NightVision, if id == 4 { 3600 } else { 9600 }, 0),
+        6 | 7 => (Invisibility, if id == 6 { 3600 } else { 9600 }, 0),
+        8..=10 => (
+            JumpBoost,
+            [3600, 9600, 1800][id as usize - 8],
+            u8::from(id == 10),
+        ),
+        11 | 12 => (FireResistance, if id == 11 { 3600 } else { 9600 }, 0),
+        13..=15 => (
+            Speed,
+            [3600, 9600, 1800][id as usize - 13],
+            u8::from(id == 15),
+        ),
+        16..=18 => (
+            Slowness,
+            [1800, 4800, 400][id as usize - 16],
+            if id == 18 { 3 } else { 0 },
+        ),
+        19..=21 => {
+            let time = if id == 20 { 800 } else { 400 };
+            return vec![
+                (Slowness, time, if id == 21 { 5 } else { 3 }),
+                (Resistance, time, if id == 21 { 3 } else { 2 }),
+            ];
+        }
+        22 | 23 => (WaterBreathing, if id == 22 { 3600 } else { 9600 }, 0),
+        24 | 25 => (InstantHealth, 1, id - 24),
+        26 | 27 => (InstantDamage, 1, id - 26),
+        28..=30 => (
+            Poison,
+            [900, 1800, 432][id as usize - 28],
+            u8::from(id == 30),
+        ),
+        31..=33 => (
+            Regeneration,
+            [900, 1800, 450][id as usize - 31],
+            u8::from(id == 33),
+        ),
+        34..=36 => (
+            Strength,
+            [3600, 9600, 1800][id as usize - 34],
+            u8::from(id == 36),
+        ),
+        37 | 38 => (Weakness, if id == 37 { 1800 } else { 4800 }, 0),
+        39 => (Luck, 6000, 0),
+        40 | 41 => (SlowFalling, if id == 40 { 1800 } else { 4800 }, 0),
+        42 => (WindCharged, 3600, 0),
+        43 => (Weaving, 3600, 0),
+        44 => (Oozing, 3600, 0),
+        45 => (Infested, 3600, 0),
+        _ => return vec![],
+    };
+    vec![(kind, time, amp)]
+}
+
+fn read_int(data: &mut &[u8]) -> Option<i32> {
+    let mut value = 0;
+    for shift in (0..=28).step_by(7) {
+        let (&b, rest) = data.split_first()?;
+        *data = rest;
+        value |= i32::from(b & 127) << shift;
+        if b < 128 {
+            return Some(value);
+        }
+    }
+    None
+}
+fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
+    let mut result = Vec::new();
+    for (kind, bytes) in &stack.patch.added {
+        let mut data = bytes.as_slice();
+        if *kind == 41 && data.first() == Some(&1) && data.len() > 1 {
+            result.extend(potion(data[1]));
+        }
+        if *kind == 42 {
+            let names: Vec<String> =
+                serde_json::from_str(include_str!("../../../assets/status_effects.json")).unwrap();
+            for _ in 0..read_int(&mut data).unwrap_or_default().min(64) {
+                let (Some(id), Some(duration)) = (read_int(&mut data), read_int(&mut data)) else {
+                    break;
+                };
+                if let Some(effect) = names.get(id as usize).and_then(|s| E::from_name(s)) {
+                    result.push((effect, duration, 0));
+                }
+            }
+        }
+    }
+    result
+}
+
+impl Player {
+    async fn remove_visual(&self, kind: E) {
+        self.client
+            .enqueue_packet(&CRemoveMobEffect {
+                entity_id: self.entity_id().into(),
+                effect_id: (kind as i32).into(),
+            })
+            .await;
+    }
+    pub async fn sync_absorption(&self, n: f32) {
+        use pumpkin_protocol::client::play::{MetaDataType, Metadata};
+        self.absorption.store(n);
+        self.living_entity
+            .entity
+            .send_meta_data(&[Metadata::new(15, MetaDataType::Float, n)])
+            .await;
+    }
+    pub async fn apple(&self, rare: bool) {
+        self.receive_effect(E::Regeneration, if rare { 400 } else { 100 }, 1, 1.)
+            .await;
+        self.receive_effect(E::Absorption, 2400, if rare { 3 } else { 0 }, 1.)
+            .await;
+        self.sync_absorption(self.absorption.load().max(if rare { 16. } else { 4. }))
+            .await;
+        if rare {
+            self.receive_effect(E::FireResistance, 6000, 0, 1.).await;
+            self.receive_effect(E::Resistance, 6000, 0, 1.).await;
+        }
+    }
+    pub async fn clear_potion_effects(&self) {
+        self.sync_absorption(0.).await;
+        let kinds: Vec<_> = self
+            .living_entity
+            .active_effects
+            .lock()
+            .await
+            .drain()
+            .map(|(e, _)| e)
+            .collect();
+        for kind in kinds {
+            self.remove_visual(kind).await;
+        }
+    }
+    pub async fn apply_drink(&self, stack: &ItemStack) {
+        for (kind, time, amp) in effects(stack) {
+            self.receive_effect(kind, time, amp, 1.).await;
+        }
+    }
+    pub(crate) async fn receive_effect(&self, kind: E, time: i32, amp: u8, scale: f32) {
+        match kind {
+            E::InstantHealth => {
+                self.set_health(
+                    (self.living_entity.health.load() + (4u32 << amp.min(6)) as f32 * scale)
+                        .min(20.),
+                )
+                .await
+            }
+            E::InstantDamage => {
+                if self.gamemode.load() != GameMode::Creative {
+                    self.damage((6u32 << amp.min(6)) as f32 * scale, DamageType::MAGIC)
+                        .await;
+                }
+            }
+            E::Saturation => {
+                self.hunger_manager
+                    .level
+                    .store((self.hunger_manager.level.load() + 1 + u32::from(amp)).min(20));
+                self.send_health().await;
+            }
+            _ => {
+                let duration = (time as f32 * scale).round() as i32;
+                if self.living_entity.get_effect(kind).await.is_some_and(|e| {
+                    e.amplifier > amp || (e.amplifier == amp && e.duration >= duration)
+                }) {
+                    return;
+                }
+                self.add_effect(
+                    Effect {
+                        r#type: kind,
+                        duration,
+                        amplifier: amp,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                    },
+                    false,
+                )
+                .await;
+            }
+        }
+    }
+    pub async fn tick_potions(&self) {
+        let mut active = self.living_entity.active_effects.lock().await;
+        if active.is_empty() {
+            return;
+        }
+        let mut expired = vec![];
+        let mut heal = false;
+        let mut poison = false;
+        let mut wither = false;
+        active.retain(|kind, e| {
+            let interval = |base: i32| (base >> e.amplifier.min(7)).max(1);
+            match kind {
+                E::Regeneration => heal = e.duration % interval(50) == 0,
+                E::Poison => poison = e.duration % interval(25) == 0,
+                E::Wither => wither = e.duration % interval(40) == 0,
+                E::Hunger => self
+                    .hunger_manager
+                    .add_exhausten(0.005 * (1. + f32::from(e.amplifier))),
+                _ => {}
+            }
+            if e.duration > 0 {
+                e.duration -= 1;
+            }
+            if e.duration == 0 {
+                expired.push(*kind);
+                false
+            } else {
+                true
+            }
+        });
+        drop(active);
+        for k in expired {
+            if k == E::Absorption {
+                self.sync_absorption(0.).await;
+            }
+            self.remove_visual(k).await;
+        }
+        let hp = self.living_entity.health.load();
+        if hp <= 0. {
+            return;
+        }
+        if heal && hp < 20. {
+            self.set_health((hp + 1.).min(20.)).await;
+        }
+        if (wither || (poison && hp > 1.)) && self.gamemode.load() != GameMode::Creative {
+            self.damage(1., DamageType::MAGIC).await;
+        }
+    }
+}
+
+use super::{Entity, living::LivingEntity};
+use pumpkin_data::entity::EntityType;
+use pumpkin_protocol::{
+    client::play::{MetaDataType, Metadata},
+    codec::slot::Slot,
+};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+
+struct Bottle {
+    entity: Entity,
+    age: AtomicU32,
+    owner: i32,
+    stack: ItemStack,
+    cloud: bool,
+}
+impl Player {
+    pub async fn throw_potion(&self, slot: usize, stack: ItemStack) {
+        if !self.consume_one(slot, &stack, None).await {
+            return;
+        }
+        let world = self.world().await;
+        let e = &self.living_entity.entity;
+        let pitch = f64::from(e.pitch.load() - 20.).to_radians();
+        let yaw = f64::from(e.yaw.load()).to_radians();
+        let bottle = world.create_entity(self.position().add_raw(0., 1.5, 0.), EntityType::POTION);
+        bottle.spawn_data.store(self.entity_id(), Relaxed);
+        bottle.velocity.store(Vector3::new(
+            -yaw.sin() * pitch.cos() * 0.5,
+            -pitch.sin() * 0.5,
+            yaw.cos() * pitch.cos() * 0.5,
+        ));
+        let projectile = Arc::new(Bottle {
+            entity: bottle,
+            age: AtomicU32::new(0),
+            owner: self.entity_id(),
+            stack,
+            cloud: false,
+        });
+        world.spawn_entity(projectile.clone()).await;
+        projectile
+            .entity
+            .send_meta_data(&[Metadata::new(
+                8,
+                MetaDataType::ItemStack,
+                Slot::from(&projectile.stack),
+            )])
+            .await;
+        projectile
+            .entity
+            .play_sound(Sound::EntitySplashPotionThrow)
+            .await;
+    }
+}
+#[async_trait::async_trait]
+impl EntityBase for Bottle {
+    fn get_entity(&self) -> &Entity {
+        &self.entity
+    }
+    fn get_living_entity(&self) -> Option<&LivingEntity> {
+        None
+    }
+    async fn damage(&self, _amount: f32, _kind: DamageType) -> bool {
+        false
+    }
+    async fn tick(&self, _server: &Server) {
+        let w = self.entity.world.read().await.clone();
+        let age = self.age.fetch_add(1, Relaxed);
+        let mut pos = self.entity.pos.load();
+        let radius = if self.cloud {
+            if age >= 610 {
+                self.entity.remove().await;
+                return;
+            }
+            if age < 10 || age % 20 != 10 {
+                return;
+            }
+            let radius = 3. - (age - 10) as f32 / 200.;
+            self.entity
+                .send_meta_data(&[Metadata::new(8, MetaDataType::Float, radius)])
+                .await;
+            f64::from(radius)
+        } else {
+            if age > 160 {
+                self.entity.remove().await;
+                return;
+            }
+            let v = self.entity.velocity.load();
+            let next = pos.add(&v);
+            let at = BlockPos::floored(next.x, next.y, next.z);
+            let solid = w
+                .get_block_state(&at)
+                .await
+                .is_ok_and(|b| !b.collision_shapes.is_empty());
+            let touches = |e: &Entity| {
+                (e.entity_id != self.owner || age > 5)
+                    && e.bounding_box.load().squared_magnitude(next) < 0.04
+            };
+            if !solid
+                && !w
+                    .players
+                    .read()
+                    .await
+                    .values()
+                    .any(|p| touches(&p.living_entity.entity))
+                && !w
+                    .entities
+                    .read()
+                    .await
+                    .values()
+                    .any(|e| e.get_living_entity().is_some() && touches(e.get_entity()))
+            {
+                self.entity.teleport(next, 0., 0.).await;
+                self.entity
+                    .velocity
+                    .store(v.multiply(0.99, 0.99, 0.99).add_raw(0., -0.05, 0.));
+                return;
+            }
+            if !solid {
+                pos = next;
+            }
+            self.entity.play_sound(Sound::EntitySplashPotionBreak).await;
+            self.entity.remove().await;
+            if self.stack.item.id == Item::LINGERING_POTION.id {
+                let cloud = w.create_entity(pos, EntityType::AREA_EFFECT_CLOUD);
+                w.spawn_entity(Arc::new(Bottle {
+                    entity: cloud,
+                    age: AtomicU32::new(0),
+                    owner: self.owner,
+                    stack: self.stack.clone(),
+                    cloud: true,
+                }))
+                .await;
+                return;
+            }
+            4.
+        };
+        let list = effects(&self.stack);
+        for player in w.get_nearby_players(pos, radius).await.values() {
+            let scale = if self.cloud {
+                0.25
+            } else {
+                (1. - player.position().squared_distance_to_vec(pos).sqrt() / radius) as f32
+            };
+            for &(kind, time, amp) in &list {
+                player.receive_effect(kind, time, amp, scale).await;
+            }
+        }
+        let targets: Vec<_> = w.entities.read().await.values().cloned().collect();
+        for mob in targets {
+            let Some(living) = mob.get_living_entity() else {
+                continue;
+            };
+            let d = living.entity.pos.load().squared_distance_to_vec(pos).sqrt();
+            if d > radius || living.health.load() <= 0. {
+                continue;
+            }
+            let undead = matches!(
+                living.entity.entity_type.resource_name,
+                "zombie"
+                    | "husk"
+                    | "drowned"
+                    | "skeleton"
+                    | "stray"
+                    | "wither_skeleton"
+                    | "zombie_villager"
+                    | "zombified_piglin"
+            );
+            for &(kind, time, amp) in &list {
+                let scale = if self.cloud {
+                    0.25
+                } else {
+                    (1. - d / radius) as f32
+                };
+                if matches!(kind, E::InstantHealth | E::InstantDamage) {
+                    if (kind == E::InstantDamage) != undead {
+                        mob.damage((6u32 << amp) as f32 * scale, DamageType::MAGIC)
+                            .await;
+                    } else if scale > 0. {
+                        living
+                            .set_health(
+                                (living.health.load() + (4u32 << amp) as f32 * scale)
+                                    .min(living.entity.entity_type.max_health.unwrap_or(20.)),
+                            )
+                            .await;
+                    }
+                } else {
+                    living
+                        .add_effect(Effect {
+                            r#type: kind,
+                            duration: (time as f32 * scale) as i32,
+                            amplifier: amp,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                        })
+                        .await;
+                }
+            }
+        }
+    }
+}

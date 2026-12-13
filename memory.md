@@ -43,3 +43,4 @@
 - The release built and answered the 1.21.4 status request. The user handles gameplay testing. Avoid running gameplay tests unless necessary or requested.
 - Menu support is partial. Enchanting, beacon effects, brewing, automated processing, fishing rewards, potion effects, complex piston behavior and full loot conditions still need work. Verify the reported gameplay behavior before claiming vanilla parity.
 - Phase 1 deployed. Sign text is stored in pumpkin-signs.json. Chest pairs and hoppers use the storage sidecar. Gameplay verification remains with the user.
+- Phase 2 adds enchanting, brewing, item effects, bundles, smithing and cartography outputs. Map rendering and scale persistence remain incomplete.

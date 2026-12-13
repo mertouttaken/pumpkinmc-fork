@@ -30,7 +30,7 @@ pub trait Container: Sync + Send {
         taking_crafted: bool,
     ) -> Result<(), InventoryError> {
         let all_slots = self.all_slots();
-        if slot > all_slots.len() {
+        if slot >= all_slots.len() {
             Err(InventoryError::InvalidSlot)?
         }
         if taking_crafted {
@@ -135,7 +135,7 @@ pub fn handle_item_take(
             *item_slot = None;
         }
         MouseClick::Right => {
-            let half = item_stack.item_count / 2;
+            let half = item_stack.item_count.div_ceil(2);
             new_item.item_count = half;
             item_stack.item_count -= half;
             if item_stack.item_count == 0 {
@@ -153,7 +153,7 @@ pub fn handle_item_change(
     match (current_slot.as_mut(), carried_slot.as_mut()) {
         // Swap or combine current and carried
         (Some(current), Some(carried)) => {
-            if current.item.id == carried.item.id {
+            if current == carried {
                 combine_stacks(carried_slot, current, mouse_click);
             } else if mouse_click == MouseClick::Left {
                 std::mem::swap(carried_slot, current_slot);

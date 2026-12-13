@@ -204,8 +204,14 @@ impl Player {
             h.level.store(level);
             h.saturation
                 .store((h.saturation.load() + saturation).min(level as f32));
+            if name == "golden_apple" || name == "enchanted_golden_apple" {
+                self.apple(name == "enchanted_golden_apple").await;
+            }
             if name == "milk_bucket" {
-                self.living_entity.active_effects.lock().await.clear();
+                self.clear_potion_effects().await;
+            }
+            if matches!(name, "potion" | "suspicious_stew") {
+                self.apply_drink(&eat.stack).await;
             }
             self.send_health().await;
             self.world()

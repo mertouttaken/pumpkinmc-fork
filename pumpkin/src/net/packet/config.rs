@@ -155,6 +155,23 @@ impl Client {
             .await;
         }
 
+        // Only reference definitions the client acknowledged from the 1.21.4 core pack.
+        if _config_acknowledged.known_pack_count.0 == 1 {
+            use pumpkin_protocol::{client::config::RegistryEntry, codec::identifier::Identifier};
+            let entries: Vec<_> = pumpkin_registry::SYNCED_REGISTRIES
+                .enchantment
+                .keys()
+                .map(|name| RegistryEntry {
+                    entry_id: Identifier::vanilla(name),
+                    data: None,
+                })
+                .collect();
+            self.send_packet_now(&CRegistryData::new(
+                &Identifier::vanilla("enchantment"),
+                &entries,
+            ))
+            .await;
+        }
         // We are done with configuring
         log::debug!("Finished config");
         self.send_packet_now(&CFinishConfig).await;

@@ -83,6 +83,36 @@ impl EntityBase for MobEntity {
             }
             return;
         }
+        {
+            let mut effects = living.active_effects.lock().await;
+            let mut change = 0.;
+            effects.retain(|kind, e| {
+                use pumpkin_data::entity::EffectType::*;
+                match kind {
+                    Poison
+                        if e.duration % (25 >> e.amplifier.min(4)) == 0
+                            && living.health.load() > 1. =>
+                    {
+                        change -= 1.
+                    }
+                    Regeneration if e.duration % (50 >> e.amplifier.min(5)) == 0 => change += 1.,
+                    _ => {}
+                }
+                if e.duration > 0 {
+                    e.duration -= 1;
+                }
+                e.duration != 0
+            });
+            drop(effects);
+            if change != 0. {
+                living
+                    .set_health(
+                        (living.health.load() + change)
+                            .clamp(1., living.entity.entity_type.max_health.unwrap_or(20.)),
+                    )
+                    .await;
+            }
+        }
         if living.player_hit_ticks.load(Relaxed) > 0 {
             living.player_hit_ticks.fetch_sub(1, Relaxed);
         }

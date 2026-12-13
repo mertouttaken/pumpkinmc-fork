@@ -59,3 +59,11 @@ pub use swing_arm::*;
 pub use update_sign::*;
 pub use use_item::*;
 pub use use_item_on::*;
+
+use pumpkin_data::packet::serverbound::PLAY_CONTAINER_BUTTON_CLICK;
+#[derive(serde::Deserialize)]
+#[pumpkin_macros::packet(PLAY_CONTAINER_BUTTON_CLICK)]
+pub struct SMenuButton {
+    pub window: crate::VarInt,
+    pub button: crate::VarInt,
+}

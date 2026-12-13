@@ -124,6 +124,24 @@ impl LivingEntity {
             return false;
         }
 
+        let effects = self.active_effects.lock().await;
+        if effects.contains_key(&EffectType::FireResistance)
+            && [
+                DamageType::LAVA,
+                DamageType::ON_FIRE,
+                DamageType::IN_FIRE,
+                DamageType::CAMPFIRE,
+            ]
+            .contains(&damage_type)
+        {
+            return false;
+        }
+        let amount = if let Some(res) = effects.get(&EffectType::Resistance) {
+            amount * (1.0 - 0.2 * (1.0 + f32::from(res.amplifier))).max(0.)
+        } else {
+            amount
+        };
+        drop(effects);
         self.entity
             .world
             .read()

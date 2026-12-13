@@ -717,3 +717,5 @@ pub enum EncryptionError {
     #[error("shared secret has the wrong length")]
     SharedWrongLength,
 }
+
+pub(crate) mod workstations;

@@ -1394,6 +1394,10 @@ impl Player {
                 }
                 return;
             }
+            if matches!(held.item.registry_key, "splash_potion" | "lingering_potion") {
+                self.throw_potion(slot, held).await;
+                return;
+            }
             if self.start_eating(slot, &held).await {
                 return;
             }
@@ -1502,8 +1506,16 @@ impl Player {
                 .get(&id)
                 .filter(|v| v.get_block().is_some_and(|b| b.name == "trapped_chest"))
                 .and_then(|v| v.get_location());
-            let temporary = block
-                .is_some_and(|b| matches!(b.name, "ender_chest" | "enchanting_table" | "beacon"));
+            let temporary = block.is_some_and(|b| {
+                matches!(
+                    b.name,
+                    "ender_chest"
+                        | "enchanting_table"
+                        | "beacon"
+                        | "smithing_table"
+                        | "cartography_table"
+                )
+            });
             let view = if temporary {
                 open_containers.remove(&id)
             } else {
@@ -1517,7 +1529,14 @@ impl Player {
             if let Some(view) = view
                 && view.get_block().is_some_and(|b| b.name != "ender_chest")
             {
-                for stack in view.snapshot_slots().await.into_iter().flatten() {
+                let mut stacks = view.snapshot_slots().await;
+                if view
+                    .get_block()
+                    .is_some_and(|b| matches!(b.name, "smithing_table" | "cartography_table"))
+                {
+                    stacks.pop();
+                }
+                for stack in stacks.into_iter().flatten() {
                     self.return_stack(stack).await;
                 }
             }

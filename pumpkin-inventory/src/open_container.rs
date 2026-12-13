@@ -7,8 +7,15 @@ use pumpkin_world::item::ItemStack;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+#[derive(Default, Clone, Copy)]
+pub struct BrewState {
+    pub fuel: i16,
+    pub ticks: i16,
+    pub ingredient: u16,
+}
 pub struct OpenContainer {
     pub second: Option<BlockPos>,
+    pub brew: Arc<Mutex<BrewState>>,
     // TODO: unique id should be here
     // TODO: should this be uuid?
     players: Vec<i32>,
@@ -26,6 +33,7 @@ impl OpenContainer {
     ) -> Self {
         Self {
             second: None,
+            brew: Default::default(),
             players: vec![player_id],
             container,
             location: Some(location),
@@ -36,6 +44,7 @@ impl OpenContainer {
     pub fn restored(container: impl Container + 'static, location: BlockPos, block: Block) -> Self {
         Self {
             second: None,
+            brew: Default::default(),
             players: Vec::new(),
             container: Arc::new(Mutex::new(Box::new(container))),
             location: Some(location),
@@ -46,6 +55,13 @@ impl OpenContainer {
     pub fn contents(&self) -> Arc<Mutex<Box<dyn Container>>> {
         self.container.clone()
     }
+    pub fn brewing_slots(&self) -> Option<Arc<Mutex<Box<dyn Container>>>> {
+        self.block
+            .as_ref()
+            .filter(|b| b.name == "brewing_stand")
+            .map(|_| self.container.clone())
+    }
+
     pub async fn snapshot_slots(&self) -> Vec<Option<ItemStack>> {
         let container = self.container.lock().await;
         container
@@ -85,6 +101,7 @@ impl OpenContainer {
     ) -> Self {
         Self {
             second: None,
+            brew: Default::default(),
             players: vec![player_id],
             container: Arc::new(Mutex::new(Box::new(C::default()))),
             location,
@@ -303,3 +320,6 @@ menu!(Beacon, Beacon, 1);
 
 menu!(Hopper, Hopper, 5);
 menu!(DoubleChest, Generic9x6, 54);
+
+menu!(Smithing, Smithing, 4);
+menu!(Cartography, CartographyTable, 3);

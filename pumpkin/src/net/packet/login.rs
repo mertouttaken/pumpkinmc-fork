@@ -384,7 +384,7 @@ impl Client {
         self.send_packet_now(&CKnownPacks::new(&[KnownPack {
             namespace: "minecraft",
             id: "core",
-            version: "1.21",
+            version: "1.21.4",
         }]))
         .await;
     }

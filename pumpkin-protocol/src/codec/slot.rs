@@ -47,6 +47,37 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32) -> Result<Vec<u8>, A:
         }};
     }
     match id {
+        36 | 38 => {
+            var!(2147483647);
+        }
+        45 => {
+            if var!(256) == 0 || var!(256) == 0 {
+                return Err(de::Error::custom("inline trim"));
+            }
+            byte!();
+        }
+        39 | 40 => {
+            for _ in 0..var!(64) {
+                let count = var!(99);
+                if count == 0 {
+                    continue;
+                }
+                var!(65535);
+                let added = var!(67);
+                let removed = var!(67);
+                for _ in 0..added {
+                    let kind = var!(66) as i32;
+                    if kind == 39 || kind == 40 {
+                        return Err(de::Error::custom("nested container"));
+                    }
+                    let nested = component(seq, kind)?;
+                    bytes.extend_from_slice(&nested);
+                }
+                for _ in 0..removed {
+                    var!(66);
+                }
+            }
+        }
         3 | 17 | 51 => {
             var!(i32::MAX as u32);
         }

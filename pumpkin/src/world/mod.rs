@@ -351,8 +351,10 @@ impl World {
             self.tick_hoppers(server).await;
         }
 
-        // player ticks
-        for player in self.players.read().await.values() {
+        self.tick_brewing(server).await;
+        // Avoid holding the player map across effect and fishing broadcasts.
+        let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
+        for player in ticking_players {
             player.tick(server).await;
         }
 

@@ -53,7 +53,7 @@ pub struct SyncedRegistry {
     dimension_type: IndexMap<String, Dimension>,
     damage_type: IndexMap<String, DamageType>,
     banner_pattern: IndexMap<String, BannerPattern>,
-    enchantment: IndexMap<String, Enchantment>,
+    pub enchantment: IndexMap<String, Enchantment>,
     pub jukebox_song: IndexMap<String, JukeboxSong>,
     instrument: IndexMap<String, Instrument>,
 }

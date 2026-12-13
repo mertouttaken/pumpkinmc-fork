@@ -180,6 +180,8 @@ pub struct Player {
     /// The player's current gamemode (e.g., Survival, Creative, Adventure).
     pub gamemode: AtomicCell<GameMode>,
     /// Manages the player's hunger level.
+    pub absorption: AtomicCell<f32>,
+    pub enchant_seed: AtomicI32,
     pub hook: Mutex<Option<Arc<super::Entity>>>,
     pub eating: Mutex<Option<super::use_item::Eating>>,
     pub hunger_manager: HungerManager,
@@ -273,6 +275,8 @@ impl Player {
             client,
             awaiting_teleport: Mutex::new(None),
             // TODO: Load this from previous instance
+            absorption: AtomicCell::new(0.),
+            enchant_seed: AtomicI32::new(rand::random()),
             hook: Mutex::new(None),
             eating: Mutex::new(None),
             hunger_manager: HungerManager::default(),
@@ -410,12 +414,16 @@ impl Player {
 
         // Get the attack damage
         if let Some(item_stack) = item_slot {
+            let sharp = super::enchanting::level(item_stack, "sharpness");
+            if sharp > 0 {
+                add_damage += 0.5 + 0.5 * f64::from(sharp);
+            }
             // TODO: this should be cached in memory
             if let Some(modifiers) = &item_stack.item.components.attribute_modifiers {
                 for item_mod in modifiers.modifiers {
                     if item_mod.operation == Operation::AddValue {
                         if item_mod.id == "minecraft:base_attack_damage" {
-                            add_damage = item_mod.amount;
+                            add_damage += item_mod.amount;
                         }
                         if item_mod.id == "minecraft:base_attack_speed" {
                             add_speed = item_mod.amount;
@@ -426,6 +434,12 @@ impl Player {
         }
         drop(inventory);
 
+        if let Some(effect) = self.living_entity.get_effect(EffectType::Strength).await {
+            add_damage += 3.0 * (1.0 + f64::from(effect.amplifier));
+        }
+        if let Some(effect) = self.living_entity.get_effect(EffectType::Weakness).await {
+            add_damage -= 4.0 * (1.0 + f64::from(effect.amplifier));
+        }
         let attack_speed = base_attack_speed + add_speed;
 
         let attack_cooldown_progress = self.get_attack_cooldown_progress(0.5, attack_speed);
@@ -627,6 +641,7 @@ impl Player {
 
         self.living_entity.tick(server).await;
         self.tick_use().await;
+        self.tick_potions().await;
         self.hunger_manager.tick(self).await;
 
         // experience handling
@@ -1187,6 +1202,14 @@ impl Player {
             .await
             .get_mining_speed(block_name)
             .await;
+        if speed > 1.0
+            && let Some(held) = self.inventory.lock().await.held_item()
+        {
+            let efficiency = super::enchanting::level(held, "efficiency");
+            if efficiency > 0 {
+                speed += f32::from(efficiency).powi(2) + 1.0;
+            }
+        }
         // Haste
         if self.living_entity.has_effect(EffectType::Haste).await
             || self
@@ -1431,6 +1454,7 @@ impl NBTStorage for Player {
             nbt.put_int("SpawnZ", pos.0.z);
         }
         self.inventory.lock().await.write_nbt(nbt).await;
+        nbt.put_int("XpSeed", self.enchant_seed.load(Ordering::Relaxed));
 
         self.abilities.lock().await.write_nbt(nbt).await;
         let chest = self.ender_chest.lock().await;
@@ -1473,6 +1497,9 @@ impl NBTStorage for Player {
             self.bed.store(Some(BlockPos::new(x, y, z)));
         }
         self.inventory.lock().await.read_nbt(nbt).await;
+        if let Some(seed) = nbt.get_int("XpSeed") {
+            self.enchant_seed.store(seed, Ordering::Relaxed);
+        }
         self.abilities.lock().await.read_nbt(nbt).await;
         if let Some(items) = nbt.get_list("EnderItems") {
             let mut chest = self.ender_chest.lock().await;
@@ -1582,7 +1609,31 @@ impl EntityBase for Player {
                 &self.living_entity.entity.pos.load(),
             )
             .await;
-        let result = self.living_entity.damage(amount, damage_type).await;
+        let absorbed = amount.min(self.absorption.load());
+        if absorbed > 0. {
+            self.sync_absorption(self.absorption.load() - absorbed)
+                .await;
+            if amount <= absorbed {
+                return true;
+            }
+        }
+        let armor = self
+            .inventory
+            .lock()
+            .await
+            .armor_slots()
+            .iter()
+            .flatten()
+            .map(|s| u32::from(super::enchanting::level(s, "protection")))
+            .sum::<u32>()
+            .min(20);
+        let result = self
+            .living_entity
+            .damage(
+                (amount - absorbed) * (1. - armor as f32 * 0.04),
+                damage_type,
+            )
+            .await;
         if result {
             let health = self.living_entity.health.load();
             if health <= 0.0 {
@@ -1712,9 +1763,15 @@ impl Player {
                 self.handle_play_ping_request(SPlayPingRequest::read(payload)?)
                     .await;
             }
+            pumpkin_protocol::server::play::SMenuButton::PACKET_ID => {
+                let packet = pumpkin_protocol::server::play::SMenuButton::read(payload)?;
+                self.enchant_menu(server, Some((packet.window.0, packet.button.0)))
+                    .await;
+            }
             SClickContainer::PACKET_ID => {
                 self.handle_click_container(server, SClickContainer::read(payload)?)
                     .await?;
+                self.enchant_menu(server, None).await;
             }
             SSetHeldItem::PACKET_ID => {
                 self.handle_set_held_item(SSetHeldItem::read(payload)?)

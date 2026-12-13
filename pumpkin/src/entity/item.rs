@@ -18,6 +18,7 @@ pub struct ItemEntity {
     entity: Entity,
     physics: tokio::sync::Mutex<super::ai::path::Navigator>,
     item: Item,
+    patch: pumpkin_world::item::ComponentPatch,
     item_age: AtomicU32,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
@@ -38,14 +39,25 @@ impl ItemEntity {
         Self {
             entity,
             physics: Default::default(),
+            patch: Default::default(),
             item: Item::from_id(item_id).expect("We passed a bad item id into ItemEntity"),
             item_age: AtomicU32::new(0),
             item_count: Mutex::new(count),
             pickup_delay: Mutex::new(10), // Vanilla pickup delay is 10 ticks
         }
     }
+    pub async fn from_stack(entity: Entity, stack: ItemStack) -> Self {
+        let mut item = Self::new(entity, stack.item.id, u32::from(stack.item_count)).await;
+        item.patch = stack.patch;
+        item
+    }
     pub async fn send_meta_packet(&self) {
-        let slot = Slot::new(self.item.id, *self.item_count.lock().await);
+        let mut stack = ItemStack::new(
+            (*self.item_count.lock().await).min(255) as u8,
+            self.item.clone(),
+        );
+        stack.patch = self.patch.clone();
+        let slot = Slot::from(&stack);
         self.entity
             .send_meta_data(&[Metadata::new(8, MetaDataType::ItemStack, &slot)])
             .await;
@@ -68,6 +80,68 @@ impl EntityBase for ItemEntity {
         let age = self
             .item_age
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if age % 8 == 0 {
+            let world = self.entity.world.read().await.clone();
+            let pos = self.entity.block_pos.load();
+            for p in [pos, pos.down()] {
+                if !world.get_block(&p).await.is_ok_and(|b| b.name == "hopper") {
+                    continue;
+                }
+                if crate::block::blocks::redstone::block_receives_redstone_power(&world, &p).await {
+                    break;
+                }
+                let menu = world
+                    .open_containers
+                    .read()
+                    .await
+                    .values()
+                    .find(|v| v.is_location(p) && v.get_block().is_some_and(|b| b.name == "hopper"))
+                    .map(|v| (v.contents(), v.all_player_ids()));
+                if let Some((storage, players)) = menu {
+                    let mut menu = storage.lock().await;
+                    let mut count = self.item_count.lock().await;
+                    let mut stack = ItemStack::new(1, self.item.clone());
+                    stack.patch = self.patch.clone();
+                    let before = *count;
+                    for slot in menu.all_slots().iter_mut() {
+                        if *count == 0 {
+                            break;
+                        }
+                        if slot.as_ref().is_some_and(|s| s != &stack) {
+                            continue;
+                        }
+                        let s = slot.get_or_insert_with(|| {
+                            let mut s = stack.clone();
+                            s.item_count = 0;
+                            s
+                        });
+                        let n = (*count).min(u32::from(
+                            s.item
+                                .components
+                                .max_stack_size
+                                .saturating_sub(s.item_count),
+                        ));
+                        s.item_count += n as u8;
+                        *count -= n;
+                    }
+                    let left = *count;
+                    drop(count);
+                    if left < before {
+                        for id in players {
+                            if let Some(player) = world.get_player_by_id(id).await {
+                                player.set_container_content(Some(&mut *menu)).await;
+                            }
+                        }
+                        if left == 0 {
+                            self.entity.remove().await;
+                            return;
+                        }
+                        self.send_meta_packet().await;
+                    }
+                }
+                break;
+            }
+        }
         if age >= 6000 {
             self.entity.remove().await;
         }
@@ -90,7 +164,11 @@ impl EntityBase for ItemEntity {
                 let mut stack_size = self.item_count.lock().await;
                 let max_stack = self.item.components.max_stack_size;
                 while *stack_size > 0 {
-                    if let Some(slot) = inv.get_pickup_item_slot(self.item.id) {
+                    if let Some(slot) = if self.patch == Default::default() {
+                        inv.get_pickup_item_slot(self.item.id)
+                    } else {
+                        inv.get_empty_slot_no_order()
+                    } {
                         // Fill the inventory while there are items in the stack and space in the inventory
                         let maybe_stack = inv
                             .get_slot(slot)
@@ -127,7 +205,9 @@ impl EntityBase for ItemEntity {
                             *stack_size -= amount_to_add;
 
                             // Therefore this is safe
-                            let item_stack = ItemStack::new(amount_to_add as u8, self.item.clone());
+                            let mut item_stack =
+                                ItemStack::new(amount_to_add as u8, self.item.clone());
+                            item_stack.patch = self.patch.clone();
 
                             // Update referenced stack so next call to `get_pickup_item_slot` is
                             // correct

@@ -15,6 +15,8 @@ struct SavedFurnace {
     block: String,
     slots: Vec<Option<(String, u8)>>,
     #[serde(default)]
+    brew: (i16, i16, u16),
+    #[serde(default)]
     patches: Vec<pumpkin_world::item::ComponentPatch>,
 }
 
@@ -67,7 +69,15 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
                 }
             }
             drop(slots);
-            Ok(OpenContainer::restored(storage, pos, block))
+            let mut view = OpenContainer::restored(storage, pos, block);
+            let (fuel, ticks, ingredient) = record.brew;
+            view.brew =
+                std::sync::Arc::new(tokio::sync::Mutex::new(pumpkin_inventory::BrewState {
+                    fuel,
+                    ticks,
+                    ingredient,
+                }));
+            Ok(view)
         }
         let pos = BlockPos::new(x, y, z);
         let second = record.second.map(|[x, y, z]| BlockPos::new(x, y, z));
@@ -110,13 +120,16 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
             continue;
         }
         let items = container.snapshot_slots().await;
-        if items.iter().all(Option::is_none)
+        let state = *container.brew.lock().await;
+        if state.fuel == 0
+            && items.iter().all(Option::is_none)
             && !matches!(block.name, "chest" | "trapped_chest" | "hopper")
         {
             continue;
         }
         records.push(SavedFurnace {
             second: container.second.map(|p| [p.0.x, p.0.y, p.0.z]),
+            brew: (state.fuel, state.ticks, state.ingredient),
             pos: [pos.0.x, pos.0.y, pos.0.z],
             block: block.name.to_owned(),
             patches: items

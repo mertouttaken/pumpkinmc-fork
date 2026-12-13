@@ -188,6 +188,31 @@ impl PumpkinBlock for StorageBlock {
                 )
                 .await;
             }
+            "smithing_table" | "cartography_table" => {
+                let id = u64::from(server.new_container_id());
+                let (view, kind) = if self.0 == "smithing_table" {
+                    (
+                        OpenContainer::new_empty_container::<pumpkin_inventory::Smithing>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::Smithing,
+                    )
+                } else {
+                    (
+                        OpenContainer::new_empty_container::<pumpkin_inventory::Cartography>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::CartographyTable,
+                    )
+                };
+                server.open_containers.write().await.insert(id, view);
+                player.open_container.store(Some(id));
+                return player.open_container(server, kind).await;
+            }
             "enchanting_table" | "beacon" => {
                 let id = u64::from(server.new_container_id());
                 let (view, kind) = if self.0 == "beacon" {
