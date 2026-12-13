@@ -83,20 +83,52 @@ impl EntityBase for ItemEntity {
         if age % 8 == 0 {
             let world = self.entity.world.read().await.clone();
             let pos = self.entity.block_pos.load();
-            for p in [pos, pos.down()] {
-                if !world.get_block(&p).await.is_ok_and(|b| b.name == "hopper") {
-                    continue;
-                }
-                if crate::block::blocks::redstone::block_receives_redstone_power(&world, &p).await {
+            let carts: Vec<_> = world
+                .entities
+                .read()
+                .await
+                .values()
+                .filter(|e| {
+                    e.get_entity().entity_type.resource_name == "hopper_minecart"
+                        && e.get_entity()
+                            .pos
+                            .load()
+                            .squared_distance_to_vec(self.entity.pos.load())
+                            < 1.5
+                })
+                .cloned()
+                .collect();
+            let mut cart_menu = None;
+            for cart in carts {
+                if let Some(m) = cart.mob()
+                    && let Some(storage) = m.ride.lock().await.storage.clone()
+                {
+                    cart_menu = Some((storage, Vec::new()));
                     break;
                 }
-                let menu = world
-                    .open_containers
-                    .read()
-                    .await
-                    .values()
-                    .find(|v| v.is_location(p) && v.get_block().is_some_and(|b| b.name == "hopper"))
-                    .map(|v| (v.contents(), v.all_player_ids()));
+            }
+            for p in [pos, pos.down()] {
+                let menu = if cart_menu.is_some() {
+                    cart_menu.take()
+                } else {
+                    if !world.get_block(&p).await.is_ok_and(|b| b.name == "hopper") {
+                        continue;
+                    }
+                    if crate::block::blocks::redstone::block_receives_redstone_power(&world, &p)
+                        .await
+                    {
+                        break;
+                    }
+                    world
+                        .open_containers
+                        .read()
+                        .await
+                        .values()
+                        .find(|v| {
+                            v.is_location(p) && v.get_block().is_some_and(|b| b.name == "hopper")
+                        })
+                        .map(|v| (v.contents(), v.all_player_ids()))
+                };
                 if let Some((storage, players)) = menu {
                     let mut menu = storage.lock().await;
                     let mut count = self.item_count.lock().await;

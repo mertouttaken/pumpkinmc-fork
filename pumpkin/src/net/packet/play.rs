@@ -606,7 +606,7 @@ impl Player {
             .await;
     }
 
-    pub async fn handle_player_command(&self, command: SPlayerCommand) {
+    pub async fn handle_player_command(&self, server: &Server, command: SPlayerCommand) {
         if command.entity_id != self.entity_id().into() {
             return;
         }
@@ -618,6 +618,7 @@ impl Player {
             let entity = &self.living_entity.entity;
             match action {
                 pumpkin_protocol::server::play::Action::StartSneaking => {
+                    self.dismount().await;
                     if !entity.sneaking.load(std::sync::atomic::Ordering::Relaxed) {
                         entity.set_sneaking(true).await;
                     }
@@ -639,9 +640,9 @@ impl Player {
                 }
                 pumpkin_protocol::server::play::Action::LeaveBed => self.wake().await,
                 pumpkin_protocol::server::play::Action::StartHorseJump
-                | pumpkin_protocol::server::play::Action::StopHorseJump
-                | pumpkin_protocol::server::play::Action::OpenVehicleInventory => {
-                    log::debug!("todo");
+                | pumpkin_protocol::server::play::Action::StopHorseJump => {}
+                pumpkin_protocol::server::play::Action::OpenVehicleInventory => {
+                    self.cargo_menu(server).await
                 }
                 pumpkin_protocol::server::play::Action::StartFlyingElytra => {
                     let fall_flying = entity.check_fall_flying() && self.can_glide().await;
@@ -865,7 +866,7 @@ impl Player {
         };
     }
 
-    pub async fn handle_interact(&self, interact: SInteract) {
+    pub async fn handle_interact(&self, server: &Server, interact: SInteract) {
         if !self.has_client_loaded() {
             return;
         }
@@ -939,6 +940,7 @@ impl Player {
             }
             ActionType::Interact | ActionType::InteractAt => {
                 self.interact_mob(
+                    server,
                     interact.entity_id.0,
                     interact.hand.map_or(0, |h| h.0),
                     interact.target_position.map(|p| p.y),
@@ -1316,6 +1318,10 @@ impl Player {
             self.launch_firework(use_item_on.hand.0, Some(p)).await;
             return Ok(());
         }
+        if crate::entity::riding::vehicle(stack.item.registry_key) {
+            self.place_vehicle(slot_id, &stack, Some(location)).await;
+            return Ok(());
+        }
         if stack.item.id == Item::ARMOR_STAND.id {
             let pos = location.offset(face.to_offset());
             for p in [pos, pos.up()] {
@@ -1406,6 +1412,10 @@ impl Player {
             return;
         }
         if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
+            if crate::entity::riding::boat(held.item.registry_key) {
+                self.place_vehicle(slot, &held, None).await;
+                return;
+            }
             if held.item.id == Item::FISHING_ROD.id {
                 self.fish(slot, &held).await;
                 return;
@@ -1526,16 +1536,17 @@ impl Player {
                 .get(&id)
                 .filter(|v| v.get_block().is_some_and(|b| b.name == "trapped_chest"))
                 .and_then(|v| v.get_location());
-            let temporary = block.is_some_and(|b| {
-                matches!(
-                    b.name,
-                    "ender_chest"
-                        | "enchanting_table"
-                        | "beacon"
-                        | "smithing_table"
-                        | "cartography_table"
-                )
-            });
+            let temporary = block.is_none()
+                || block.is_some_and(|b| {
+                    matches!(
+                        b.name,
+                        "ender_chest"
+                            | "enchanting_table"
+                            | "beacon"
+                            | "smithing_table"
+                            | "cartography_table"
+                    )
+                });
             let view = if temporary {
                 open_containers.remove(&id)
             } else {

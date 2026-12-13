@@ -1,0 +1,580 @@
+use super::{
+    Entity,
+    animals::{Animal, horse},
+    mob::{self, MobEntity},
+    player::Player,
+};
+use crate::{block::fixtures::prop, server::Server};
+use pumpkin_data::{
+    entity::{EntityStatus, EntityType},
+    item::Item,
+    screen::WindowType,
+};
+use pumpkin_inventory::{Chest, Container, Hopper, OpenContainer};
+use pumpkin_protocol::client::play::{CPassengers, EquipmentSlot, MetaDataType, Metadata};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector3::Vector3},
+};
+use pumpkin_world::item::ItemStack;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
+use tokio::sync::Mutex;
+type Storage = Arc<Mutex<Box<dyn Container>>>;
+#[derive(Default)]
+pub struct Ride {
+    pub seats: Vec<i32>,
+    pub storage: Option<Storage>,
+    pub velocity: (f64, f64),
+    pub ticks: u32,
+    pub last_move: Option<(i32, Vector3<f64>)>,
+    pub fuel: u32,
+}
+pub fn boat(n: &str) -> bool {
+    n.ends_with("_boat") || n.ends_with("_raft")
+}
+pub fn vehicle(n: &str) -> bool {
+    boat(n) || n.ends_with("minecart")
+}
+fn cargo(n: &str) -> bool {
+    n.contains("chest") || n == "hopper_minecart"
+}
+impl Ride {
+    pub fn packet(&self, id: i32) -> CPassengers {
+        CPassengers {
+            vehicle: id.into(),
+            count: (self.seats.len() as i32).into(),
+            ids: self.seats.iter().copied().map(Into::into).collect(),
+        }
+    }
+    async fn sync(&self, e: &Entity) {
+        e.world
+            .read()
+            .await
+            .broadcast_packet_all(&self.packet(e.entity_id))
+            .await;
+    }
+    async fn open(&mut self, p: &Player, server: &Server, name: &str) {
+        if p.open_container.load().is_some() {
+            return;
+        }
+        let hopper = name == "hopper_minecart";
+        let storage = self.storage.get_or_insert_with(|| {
+            let menu: Box<dyn Container> = if hopper {
+                Box::<Hopper>::default()
+            } else {
+                Box::<Chest>::default()
+            };
+            Arc::new(Mutex::new(menu))
+        });
+        let id = u64::from(server.new_container_id());
+        server
+            .open_containers
+            .write()
+            .await
+            .insert(id, OpenContainer::vehicle(p.entity_id(), storage.clone()));
+        p.open_container.store(Some(id));
+        p.open_container(
+            server,
+            if hopper {
+                WindowType::Hopper
+            } else {
+                WindowType::Generic9x3
+            },
+        )
+        .await;
+    }
+}
+impl Player {
+    pub async fn place_vehicle(&self, slot: usize, s: &ItemStack, clicked: Option<BlockPos>) {
+        if matches!(
+            self.gamemode.load(),
+            GameMode::Adventure | GameMode::Spectator
+        ) {
+            return;
+        }
+        let n = s.item.registry_key;
+        let Some(kind) = EntityType::from_name(n) else {
+            return;
+        };
+        let w = self.world().await;
+        let e = &self.living_entity.entity;
+        let mut pos = None;
+        if boat(n) {
+            let yaw = f64::from(e.yaw.load()).to_radians();
+            let pitch = f64::from(e.pitch.load()).to_radians();
+            for step in 1..=50 {
+                let d = step as f64 / 10.;
+                let p = self.position().add_raw(
+                    -yaw.sin() * pitch.cos() * d,
+                    1.62 - pitch.sin() * d,
+                    yaw.cos() * pitch.cos() * d,
+                );
+                let at = BlockPos::floored(p.x, p.y, p.z);
+                let Ok((b, state)) = w.get_block_and_block_state(&at).await else {
+                    return;
+                };
+                if b.name == "water" || !state.collision_shapes.is_empty() {
+                    pos = Some(Vector3::new(
+                        p.x,
+                        at.0.y as f64 + if b.name == "water" { 0.9 } else { 1. },
+                        p.z,
+                    ));
+                    break;
+                }
+            }
+        } else if let Some(at) = clicked {
+            if let Ok((b, state)) = w.get_block_and_block_state(&at).await
+                && b.name.ends_with("rail")
+            {
+                pos = Some(at.0.to_f64().add_raw(
+                    0.5,
+                    if prop(&b, state.id, "shape").starts_with("ascending") {
+                        0.5625
+                    } else {
+                        0.0625
+                    },
+                    0.5,
+                ));
+            }
+        }
+        let Some(pos) = pos else {
+            return;
+        };
+        if !w
+            .get_block_state(&BlockPos::floored(pos.x, pos.y + 0.2, pos.z))
+            .await
+            .is_ok_and(|s| s.collision_shapes.is_empty())
+        {
+            return;
+        }
+        if w.entities.read().await.values().any(|t| {
+            vehicle(t.get_entity().entity_type.resource_name)
+                && t.get_entity().pos.load().squared_distance_to_vec(pos) < 0.81
+        }) {
+            return;
+        }
+        if !self.consume_one(slot, s, None).await {
+            return;
+        }
+        let v = mob::from_type(kind, pos, &w).await;
+        v.get_entity().set_rotation(e.yaw.load(), 0.);
+        if let Some(m) = v.mob() {
+            m.living_entity.health.store(4.);
+            if n == "hopper_minecart" {
+                m.ride.lock().await.storage = Some(Arc::new(Mutex::new(Box::<Hopper>::default())));
+            }
+        }
+        w.spawn_entity(v).await;
+    }
+    pub async fn dismount(&self) {
+        let id = self.riding.swap(-1, Relaxed);
+        if id < 0 {
+            return;
+        }
+        let world = self.world().await;
+        if let Some(t) = world.get_entity_by_id(id).await
+            && let Some(m) = t.mob()
+        {
+            let mut ride = m.ride.lock().await;
+            ride.seats.retain(|v| *v != self.entity_id());
+            ride.sync(t.get_entity()).await;
+        }
+    }
+    pub async fn cargo_menu(&self, server: &Server) {
+        let id = self.riding.load(Relaxed);
+        if id < 0 {
+            return;
+        }
+        if let Some(t) = self.world().await.get_entity_by_id(id).await
+            && let Some(m) = t.mob()
+        {
+            let name = t.get_entity().entity_type.resource_name;
+            if cargo(name) || m.animal.lock().await.chest {
+                m.ride.lock().await.open(self, server, name).await;
+            }
+        }
+    }
+    pub async fn mount_or_equip(
+        &self,
+        server: &Server,
+        m: &MobEntity,
+        a: &mut Animal,
+        held: Option<(usize, ItemStack)>,
+    ) {
+        let e = &m.living_entity.entity;
+        let n = e.entity_type.resource_name;
+        if a.age < 0 || m.living_entity.health.load() <= 0. {
+            return;
+        }
+        let mut ride = m.ride.lock().await;
+        let sneak = self.living_entity.entity.sneaking.load(Relaxed);
+        if horse(n) {
+            if let Some((slot, s)) = held {
+                let k = s.item.registry_key;
+                if matches!(k, "sugar" | "wheat" | "apple" | "hay_block") {
+                    if self.consume_one(slot, &s, None).await {
+                        a.temper = a.temper.saturating_add(5).min(100);
+                        m.living_entity.heal(3.).await;
+                    }
+                    return;
+                }
+                if a.owner.is_none() {
+                    return;
+                }
+                if k == "saddle" && !a.saddle && self.consume_one(slot, &s, None).await {
+                    a.saddle = true;
+                    a.gear[0] = Some(ItemStack { item_count: 1, ..s });
+                    horse_flags(e, a).await;
+                    return;
+                }
+                if n == "horse"
+                    && k.ends_with("_horse_armor")
+                    && self.consume_one(slot, &s, None).await
+                {
+                    let armor = ItemStack { item_count: 1, ..s };
+                    if let Some(old) = a.gear[4].replace(armor.clone()) {
+                        self.return_stack(old).await;
+                    }
+                    m.living_entity
+                        .send_equipment_changes(&[(EquipmentSlot::Body, armor)])
+                        .await;
+                    return;
+                }
+                if matches!(n, "donkey" | "mule")
+                    && k == "chest"
+                    && !a.chest
+                    && self.consume_one(slot, &s, None).await
+                {
+                    a.chest = true;
+                    a.gear[1] = Some(ItemStack::new(1, Item::CHEST));
+                    e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
+                        .await;
+                    return;
+                }
+            }
+            if sneak && !a.chest && ride.seats.is_empty() {
+                if let Some(gear) = a.gear[4].take() {
+                    self.return_stack(gear).await;
+                    m.living_entity
+                        .send_equipment_changes(&[(
+                            EquipmentSlot::Body,
+                            ItemStack::new(0, Item::AIR),
+                        )])
+                        .await;
+                } else if let Some(saddle) = a.gear[0].take() {
+                    a.saddle = false;
+                    horse_flags(e, a).await;
+                    self.return_stack(saddle).await;
+                }
+                return;
+            }
+        } else if n == "furnace_minecart" {
+            if let Some((slot, s)) = held
+                && matches!(s.item.registry_key, "coal" | "charcoal")
+                && ride.fuel < 28800
+                && self.consume_one(slot, &s, None).await
+            {
+                ride.fuel += 3600;
+                let pos = e.pos.load();
+                let p = self.position();
+                ride.velocity = ((pos.x - p.x) * 0.1, (pos.z - p.z) * 0.1);
+            }
+            return;
+        }
+        if (cargo(n) || a.chest) && (sneak || n.ends_with("minecart") || !ride.seats.is_empty()) {
+            ride.open(self, server, n).await;
+            return;
+        }
+        if n.ends_with("minecart") && n != "minecart" {
+            return;
+        }
+        if ride.seats.len() >= if boat(n) && !cargo(n) { 2 } else { 1 } {
+            return;
+        }
+        if self
+            .riding
+            .compare_exchange(-1, e.entity_id, Relaxed, Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        ride.seats.push(self.entity_id());
+        ride.ticks = 0;
+        ride.last_move = None;
+        ride.sync(e).await;
+    }
+}
+async fn horse_flags(e: &Entity, a: &Animal) {
+    e.send_meta_data(&[Metadata::new(
+        17,
+        MetaDataType::Byte,
+        (if a.owner.is_some() { 2i8 } else { 0 }) | if a.saddle { 4 } else { 0 },
+    )])
+    .await;
+}
+
+impl Player {
+    pub async fn move_vehicle(&self, p: pumpkin_protocol::server::play::SVehicleMove) {
+        let id = self.riding.load(Relaxed);
+        if id < 0
+            || !p.yaw.is_finite()
+            || !p.pitch.is_finite()
+            || !(p.x.abs() < 3e7 && p.z.abs() < 3e7 && p.y.abs() < 2048.)
+        {
+            return;
+        }
+        let world = self.world().await;
+        let Some(target) = world.get_entity_by_id(id).await else {
+            return;
+        };
+        let Some(m) = target.mob() else {
+            return;
+        };
+        let e = target.get_entity();
+        let name = e.entity_type.resource_name;
+        if !boat(name) && !(horse(name) && m.animal.lock().await.saddle) {
+            return;
+        }
+        let mut ride = m.ride.lock().await;
+        if ride.seats.first() != Some(&self.entity_id()) {
+            return;
+        }
+        let pos = Vector3::new(p.x, p.y, p.z);
+        let now = self.tick_counter.load(Relaxed);
+        let start = e.pos.load();
+        let (_, origin) = *ride.last_move.get_or_insert((now, start));
+        if ride.last_move.unwrap().0 != now {
+            ride.last_move = Some((now, start));
+        }
+        let base = ride.last_move.map_or(origin, |v| v.1);
+        if (base.x - p.x).hypot(base.z - p.z) > 1.5 || p.y - base.y > 1.3 || base.y - p.y > 4.0 {
+            return;
+        }
+        for f in [0.5, 1.] {
+            let at = BlockPos::floored(
+                start.x + (p.x - start.x) * f,
+                start.y + (p.y - start.y) * f + 0.55,
+                start.z + (p.z - start.z) * f,
+            );
+            if !world
+                .get_block_state(&at)
+                .await
+                .is_ok_and(|s| s.collision_shapes.is_empty())
+            {
+                return;
+            }
+        }
+        e.on_ground.store(p.ground, Relaxed);
+        e.teleport(pos, p.yaw, p.pitch).await;
+    }
+}
+impl MobEntity {
+    pub async fn end_ride(&self) {
+        let e = &self.living_entity.entity;
+        let w = e.world.read().await.clone();
+        let mut r = self.ride.lock().await;
+        for id in r.seats.drain(..) {
+            if let Some(p) = w.get_player_by_id(id).await {
+                let _ = p.riding.compare_exchange(e.entity_id, -1, Relaxed, Relaxed);
+            }
+        }
+        r.sync(e).await;
+        let n = e.entity_type.resource_name;
+        if vehicle(n)
+            && let Some(item) = Item::from_registry_key(n)
+        {
+            crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, item)).await;
+        }
+        if let Some(menu) = r.storage.take() {
+            let mut views = w.open_containers.write().await;
+            views.retain(|_, v| !Arc::ptr_eq(&v.contents(), &menu));
+            drop(views);
+            let mut menu = menu.lock().await;
+            for slot in menu.all_slots() {
+                if let Some(s) = slot.take() {
+                    crate::block::drop_stack(&w, &e.block_pos.load(), s).await;
+                }
+            }
+        }
+    }
+    pub async fn ride_tick(&self) -> bool {
+        let e = &self.living_entity.entity;
+        let n = e.entity_type.resource_name;
+        if !vehicle(n) && !horse(n) {
+            return false;
+        }
+        let w = e.world.read().await.clone();
+        let mut a = self.animal.lock().await;
+        let mut r = self.ride.lock().await;
+        r.ticks = r.ticks.wrapping_add(1);
+        let mut passengers = vec![];
+        for id in r.seats.clone() {
+            if let Some(p) = w.get_player_by_id(id).await
+                && p.riding.load(Relaxed) == e.entity_id
+                && p.living_entity.health.load() > 0.
+            {
+                passengers.push(p);
+            } else {
+                r.seats.retain(|x| *x != id);
+                r.sync(e).await;
+            }
+        }
+        if horse(n) {
+            let Some(p) = passengers.first() else {
+                return false;
+            };
+            if a.owner.is_none() && r.ticks % 60 == 0 {
+                let ok = rand::random::<u8>() % 100 < a.temper;
+                if ok {
+                    a.owner = Some(p.gameprofile.id);
+                    horse_flags(e, &a).await;
+                } else {
+                    a.temper = (a.temper + 10).min(100);
+                    r.seats.clear();
+                    r.sync(e).await;
+                    p.riding.store(-1, Relaxed);
+                }
+                w.send_entity_status(
+                    e,
+                    if ok {
+                        EntityStatus::TameOcelotSuccess
+                    } else {
+                        EntityStatus::TameOcelotFailed
+                    },
+                )
+                .await;
+            }
+        } else if n.ends_with("minecart") {
+            cart(e, &mut r, passengers.first()).await;
+        } else if passengers.is_empty() {
+            let at = e.block_pos.load();
+            if w.get_block(&at).await.is_ok_and(|b| b.name == "water") {
+                let p = e.pos.load();
+                let y = at.0.y as f64 + 0.9;
+                if (p.y - y).abs() > 0.01 {
+                    e.teleport(Vector3::new(p.x, y, p.z), e.yaw.load(), 0.)
+                        .await;
+                }
+            } else {
+                self.navigator.lock().await.move_body(e, 0.04, false).await;
+            }
+        }
+        drop(r);
+        drop(a);
+        for p in passengers {
+            let old = p.living_entity.entity.chunk_pos.load();
+            p.living_entity.entity.set_pos(e.pos.load().add_raw(
+                0.,
+                if horse(n) { 1.2 } else { 0.35 },
+                0.,
+            ));
+            if p.living_entity.entity.chunk_pos.load() != old {
+                crate::world::chunker::update_position(&p).await;
+            }
+        }
+        true
+    }
+}
+async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
+    let world = e.world.read().await.clone();
+    let mut at = e.block_pos.load();
+    let mut rail = None;
+    for pos in [at, at.down(), at.up()] {
+        if let Ok((b, s)) = world.get_block_and_block_state(&pos).await
+            && b.name.ends_with("rail")
+        {
+            at = pos;
+            rail = Some((b, s));
+            break;
+        }
+    }
+    let Some((b, s)) = rail else {
+        r.velocity = (0., 0.);
+        return;
+    };
+    let shape = prop(&b, s.id, "shape");
+    let (mut vx, mut vz) = r.velocity;
+    let knock = e.velocity.swap(Vector3::new(0., 0., 0.));
+    vx += knock.x;
+    vz += knock.z;
+    if let Some(player) = p
+        && player.controls.load(Relaxed) & 1 != 0
+        && vx.hypot(vz) < 0.1
+    {
+        let yaw = f64::from(player.living_entity.entity.yaw.load()).to_radians();
+        vx -= yaw.sin() * 0.05;
+        vz += yaw.cos() * 0.05;
+    }
+    let ((ax, az), (bx, bz)): ((f64, f64), (f64, f64)) = match shape.as_str() {
+        "east_west" | "ascending_east" | "ascending_west" => ((0., 0.5), (1., 0.5)),
+        "south_east" => ((0.5, 1.), (1., 0.5)),
+        "south_west" => ((0.5, 1.), (0., 0.5)),
+        "north_east" => ((0.5, 0.), (1., 0.5)),
+        "north_west" => ((0.5, 0.), (0., 0.5)),
+        _ => ((0.5, 0.), (0.5, 1.)),
+    };
+    let len = (bx - ax).hypot(bz - az);
+    let (dx, dz) = ((bx - ax) / len, (bz - az) / len);
+    let slope = match shape.as_str() {
+        "ascending_east" | "ascending_south" => 1.,
+        "ascending_west" | "ascending_north" => -1.,
+        _ => 0.,
+    };
+    let mut speed = vx.hypot(vz) * if vx * dx + vz * dz < 0. { -1. } else { 1. } - slope * 0.008;
+    if b.name == "powered_rail" {
+        if prop(&b, s.id, "powered") == "true"
+            || crate::block::blocks::redstone::block_receives_redstone_power(&world, &at).await
+        {
+            if speed.abs() > 0.001 {
+                speed += speed.signum() * 0.06;
+            } else {
+                for dir in [-1., 1.] {
+                    let block = BlockPos::floored(
+                        at.0.x as f64 + 0.5 + dx * dir,
+                        at.0.y as f64,
+                        at.0.z as f64 + 0.5 + dz * dir,
+                    );
+                    if world
+                        .get_block_state(&block)
+                        .await
+                        .is_ok_and(|s| !s.collision_shapes.is_empty())
+                    {
+                        speed = -dir * 0.02;
+                        break;
+                    }
+                }
+            }
+        } else {
+            speed *= 0.5;
+        }
+    }
+    if r.fuel > 0 {
+        r.fuel -= 1;
+        speed = speed.signum() * 0.2;
+    }
+    speed = speed.clamp(-0.4, 0.4);
+    if speed.abs() < 0.001 {
+        r.velocity = (0., 0.);
+        return;
+    }
+    let origin = at.0.to_f64();
+    let pos = e.pos.load();
+    let d = (pos.x - origin.x - ax) * dx + (pos.z - origin.z - az) * dz + speed;
+    let next = origin.add_raw(
+        ax + d * dx,
+        0.0625 + if slope < 0. { 1. - d } else { slope * d },
+        az + d * dz,
+    );
+    if !world
+        .get_block_state(&BlockPos::floored(next.x, next.y + 0.5, next.z))
+        .await
+        .is_ok_and(|s| s.collision_shapes.is_empty())
+    {
+        r.velocity = (0., 0.);
+        return;
+    }
+    speed *= if p.is_some() { 0.997 } else { 0.96 };
+    r.velocity = (speed * dx, speed * dz);
+    e.teleport(next, (-dx).atan2(dz).to_degrees() as f32, 0.)
+        .await;
+}

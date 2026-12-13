@@ -11,7 +11,7 @@
 
 - The player list sends game mode before the listed flag. The Turkish `/tps` command reports completed ticks over the available portion of each time window.
 - Fixed tick deadlines prevent late wakes from accumulating. A long stall resets the schedule to avoid a burst of catch-up ticks.
-- Normal furnaces and smokers save their three inventory slots to `pumpkin-furnaces-v1.json` in the world folder on graceful shutdown. Include it in backups. Chest persistence, smelting progress and crash recovery remain open.
+- Normal furnaces and smokers save their three inventory slots to `pumpkin-furnaces-v1.json` in the world folder on graceful shutdown. Include it in backups. Smelting progress and crash recovery remain open. See Phase 1 for chest persistence.
 - Soul sand creates upward bubble columns through water sources. Removing support restores the water.
 - Chunk read failures leave unreadable data on disk. Missing and unfinished chunks can still generate. This does not repair damaged files.
 - Joining clients receive the current world border diameter and remaining transition time. Spawn selection respects an explicit height when the player fits. The default placeholder uses the surface.
@@ -41,7 +41,11 @@
 ## Gameplay update
 - Added baseline mob drops and XP, food use, rocket and fishing interactions, selected Java 769 item components, block menus, pressure plates and piston movement.
 - The release built and answered the 1.21.4 status request. The user handles gameplay testing. Avoid running gameplay tests unless necessary or requested.
-- Menu support is partial. Enchanting, beacon effects, brewing, automated processing, fishing rewards, potion effects, complex piston behavior and full loot conditions still need work. Verify the reported gameplay behavior before claiming vanilla parity.
+- Check phase notes for menu and entity support. Beacon effects, automated processing, advanced piston behavior and full loot conditions still need work. Verify gameplay before claiming vanilla parity.
 - Phase 1 deployed. Sign text is stored in pumpkin-signs.json. Chest pairs and hoppers use the storage sidecar. Gameplay verification remains with the user.
 - Phase 2 adds enchanting, brewing, item effects, bundles, smithing and cartography outputs. Map rendering and scale persistence remain incomplete.
 - Phase 3 adds fishing, arrows, tridents, animal interaction and armor stands. Animal state lives in memory.
+
+- Treat mounts, pets, armor stands and vehicle inventories as temporary. Empty vehicle storage and remove equipment before shutting down. Animal ownership, equipment and vehicle cargo are not saved to the world.
+- Horse interaction uses an empty hand to mount, an equipped saddle item to saddle a tamed horse and sneak interaction to retrieve gear. Chest boats and pack animals use generic storage screens. Full horse inventory UI and special minecart behaviors are incomplete.
+- Phase 4 release built and answered the Java 1.21.4 status request. Gameplay remains unverified.

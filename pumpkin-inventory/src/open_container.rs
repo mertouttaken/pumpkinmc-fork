@@ -25,6 +25,16 @@ pub struct OpenContainer {
 }
 
 impl OpenContainer {
+    pub fn vehicle(id: i32, container: Arc<Mutex<Box<dyn Container>>>) -> Self {
+        Self {
+            second: None,
+            brew: Default::default(),
+            players: vec![id],
+            container,
+            location: None,
+            block: None,
+        }
+    }
     pub fn personal(
         player_id: i32,
         container: Arc<Mutex<Box<dyn Container>>>,

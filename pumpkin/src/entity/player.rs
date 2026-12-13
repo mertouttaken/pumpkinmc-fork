@@ -202,6 +202,8 @@ pub struct Player {
     /// Indicates if the player is currently mining a block.
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
+    pub riding: AtomicI32,
+    pub controls: AtomicI32,
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
     pub bed: AtomicCell<Option<BlockPos>>,
@@ -285,6 +287,8 @@ impl Player {
             current_block_destroy_stage: AtomicI32::new(-1),
             ender_chest: Arc::new(Mutex::new(Box::new(pumpkin_inventory::Chest::default()))),
             open_container: AtomicCell::new(None),
+            riding: AtomicI32::new(-1),
+            controls: AtomicI32::new(0),
             tick_counter: AtomicI32::new(0),
             packet_sequence: AtomicI32::new(-1),
             start_mining_time: AtomicI32::new(0),
@@ -357,6 +361,7 @@ impl Player {
     /// Removes the [`Player`] out of the current [`World`].
     #[allow(unused_variables)]
     pub async fn remove(self: &Arc<Self>) {
+        self.dismount().await;
         if let Some(hook) = self.hook.lock().await.take() {
             hook.entity.remove().await;
         }
@@ -828,6 +833,14 @@ impl Player {
                 self.client
                     .enqueue_packet(&entity.get_entity().create_spawn_packet())
                     .await;
+                if let Some(m) = entity.mob() {
+                    let r = m.ride.lock().await;
+                    if !r.seats.is_empty() {
+                        self.client
+                            .enqueue_packet(&r.packet(entity.get_entity().entity_id))
+                            .await;
+                    }
+                }
             }
         }
     }
@@ -1715,11 +1728,20 @@ impl Player {
                 self.handle_client_status(SClientCommand::read(payload)?)
                     .await;
             }
+            pumpkin_protocol::server::play::SVehicleMove::PACKET_ID => {
+                self.move_vehicle(pumpkin_protocol::server::play::SVehicleMove::read(payload)?)
+                    .await
+            }
             SPlayerInput::PACKET_ID => {
-                // TODO
+                let input = SPlayerInput::read(payload)?.input;
+                self.controls.store(i32::from(input), Ordering::Relaxed);
+                if input & 32 != 0 {
+                    self.dismount().await;
+                }
             }
             SInteract::PACKET_ID => {
-                self.handle_interact(SInteract::read(payload)?).await;
+                self.handle_interact(server, SInteract::read(payload)?)
+                    .await;
             }
             SKeepAlive::PACKET_ID => {
                 self.handle_keep_alive(SKeepAlive::read(payload)?).await;
@@ -1758,7 +1780,7 @@ impl Player {
                     .await;
             }
             SPlayerCommand::PACKET_ID => {
-                self.handle_player_command(SPlayerCommand::read(payload)?)
+                self.handle_player_command(server, SPlayerCommand::read(payload)?)
                     .await;
             }
             SPlayerLoaded::PACKET_ID => self.handle_player_loaded(),

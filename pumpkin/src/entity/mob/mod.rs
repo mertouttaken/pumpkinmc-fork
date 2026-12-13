@@ -65,6 +65,7 @@ fn ground_physics_excludes_fliers_fish_and_players() {
 }
 
 pub struct MobEntity {
+    pub ride: Mutex<super::riding::Ride>,
     pub animal: Mutex<super::animals::Animal>,
     pub living_entity: LivingEntity,
     pub goals: Mutex<Vec<(Arc<dyn Goal>, bool)>>,
@@ -83,6 +84,11 @@ impl EntityBase for MobEntity {
         if living.health.load() <= 0.0 {
             // LivingEntity increments death_time once per tick until removal.
             if living.death_time.load(Relaxed) == 1 {
+                if super::riding::vehicle(living.entity.entity_type.resource_name)
+                    || super::animals::horse(living.entity.entity_type.resource_name)
+                {
+                    self.end_ride().await;
+                }
                 let mut a = self.animal.lock().await;
                 let world = living.entity.world.read().await.clone();
                 let pos = living.entity.block_pos.load();
@@ -142,6 +148,9 @@ impl EntityBase for MobEntity {
             living.player_hit_ticks.fetch_sub(1, Relaxed);
         }
         self.animal_tick().await;
+        if self.ride_tick().await {
+            return;
+        }
         let mut goals = self.goals.lock().await;
         for (goal, running) in goals.iter_mut() {
             if *running {
@@ -174,6 +183,7 @@ pub async fn from_type(
 ) -> Arc<dyn EntityBase> {
     let entity = world.create_entity(position, entity_type);
     let mob = MobEntity {
+        ride: Default::default(),
         animal: Default::default(),
         living_entity: LivingEntity::new(entity),
         goals: Mutex::new(vec![]),

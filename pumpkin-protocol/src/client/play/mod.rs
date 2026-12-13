@@ -163,3 +163,12 @@ pub use update_mob_effect::*;
 pub use update_objectives::*;
 pub use update_score::*;
 pub use worldevent::*;
+
+use pumpkin_data::packet::clientbound::PLAY_SET_PASSENGERS;
+#[derive(serde::Serialize)]
+#[pumpkin_macros::packet(PLAY_SET_PASSENGERS)]
+pub struct CPassengers {
+    pub vehicle: crate::VarInt,
+    pub count: crate::VarInt,
+    pub ids: Vec<crate::VarInt>,
+}

@@ -72,7 +72,13 @@ fn food(name: &str, key: &str) -> bool {
     }
 }
 impl Player {
-    pub async fn interact_mob(&self, id: i32, hand: i32, height: Option<f32>) {
+    pub async fn interact_mob(
+        &self,
+        server: &crate::server::Server,
+        id: i32,
+        hand: i32,
+        height: Option<f32>,
+    ) {
         if self.gamemode.load() == GameMode::Spectator {
             return;
         }
@@ -239,6 +245,10 @@ impl Player {
                 if animal.sit { 5i8 } else { 4i8 },
             )])
             .await;
+            return;
+        }
+        if horse(name) || super::riding::vehicle(name) {
+            self.mount_or_equip(server, m, &mut animal, held).await;
             return;
         }
         animal.last = None;

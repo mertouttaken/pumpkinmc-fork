@@ -5,5 +5,5 @@ use pumpkin_macros::packet;
 #[packet(PLAY_PLAYER_INPUT)]
 pub struct SPlayerInput {
     // Yep, exactly how it looks like
-    _input: i8,
+    pub input: u8,
 }

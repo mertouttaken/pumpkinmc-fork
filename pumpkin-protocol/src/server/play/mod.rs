@@ -67,3 +67,15 @@ pub struct SMenuButton {
     pub window: crate::VarInt,
     pub button: crate::VarInt,
 }
+
+use pumpkin_data::packet::serverbound::PLAY_MOVE_VEHICLE;
+#[derive(serde::Deserialize)]
+#[pumpkin_macros::packet(PLAY_MOVE_VEHICLE)]
+pub struct SVehicleMove {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub ground: bool,
+}

@@ -57,6 +57,7 @@ pub type EntityId = i32;
 
 pub mod animals;
 pub mod fishing;
+pub mod riding;
 pub mod shots;
 #[async_trait]
 pub trait EntityBase: Send + Sync {
