@@ -1,5 +1,15 @@
 # Protokol 769 uygulama planı
 
+| Faz | Kapsam                                 | Paket |
+| --- | -------------------------------------- | ----- |
+| ✅ 1 | Bağlantı, hareket ve dünya bilgileri   | 16    |
+| 2   | Oturum, eklentiler ve kaynak paketleri | 21    |
+| 3   | Envanter, menüler ve tarifler          | 26    |
+| 4   | Entity, araçlar ve kamera              | 17    |
+| 5   | Sohbet, TAB ve scoreboard              | 13    |
+| 6   | Dünya, yönetim ve tanılama             | 22    |
+| 7   | İstatistikler ve ilerlemeler           | 7     |
+
 Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 kısmi kayıttır. Paketler yön ve aşamaya göre ayrı sayılır. Bir kaydı kapatmak için kodlama veya çözümleme, gerçek gönderim veya işleme yolu ve gerekli durum kontrolleri bulunmalıdır. Derleme, oyun içi doğrulama yerine geçmez.
 
 ## Devralacak geliştirici için
