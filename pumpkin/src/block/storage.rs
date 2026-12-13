@@ -246,7 +246,8 @@ impl World {
             super::drop_stack(self, &pos, item).await;
         }
     }
-    pub async fn tick_hoppers(self: &Arc<Self>, server: &Server) {
+    pub async fn tick_hoppers(self: &Arc<Self>, server: &Server, limit: usize) {
+        let mut edges = std::collections::HashSet::new();
         let positions: Vec<_> = self
             .open_containers
             .read()
@@ -291,16 +292,65 @@ impl World {
                 let (Some((&a, src)), Some((&b, dst))) = (find(from), find(to)) else {
                     continue;
                 };
-                if a == b {
+                if a == b || !edges.insert((a, b)) {
                     continue;
                 }
                 let left = src.contents();
                 let right = dst.contents();
+                let mut count = limit;
+                if !pumpkin_config::advanced_config().hopper.disable_move_event
+                    && crate::plugin::listening::<crate::plugin::gameplay::InventoryMoveItemEvent>()
+                        .await
+                {
+                    let first = left
+                        .try_lock()
+                        .ok()
+                        .and_then(|menu| menu.all_slots_ref().iter().find_map(|s| s.cloned()));
+                    let Some(item) = first else {
+                        continue;
+                    };
+                    drop(all);
+                    let ev = crate::plugin::emit(crate::plugin::gameplay::InventoryMoveItemEvent {
+                        source: from,
+                        destination: to,
+                        item: item.clone(),
+                        amount: limit.min(usize::from(item.item_count)),
+                        pushing: from == pos,
+                        cancelled: false,
+                    })
+                    .await;
+                    if ev.cancelled {
+                        continue;
+                    }
+                    count = ev.amount.min(limit).min(usize::from(item.item_count));
+                    let Some(guard) = left.try_lock().ok() else {
+                        continue;
+                    };
+                    if guard.all_slots_ref().iter().find_map(|s| *s) != Some(&item) {
+                        continue;
+                    }
+                } else {
+                    drop(all);
+                }
+                let all = self.open_containers.read().await;
+                let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
+                    continue;
+                };
+                if !Arc::ptr_eq(&src.contents(), &left) || !Arc::ptr_eq(&dst.contents(), &right) {
+                    continue;
+                }
                 let (Ok(mut source), Ok(mut destination)) = (left.try_lock(), right.try_lock())
                 else {
                     continue;
                 };
-                if !transfer(&mut **source, &mut **destination) {
+                let mut moved = false;
+                for _ in 0..count {
+                    if !transfer(&mut **source, &mut **destination) {
+                        break;
+                    }
+                    moved = true;
+                }
+                if !moved {
                     continue;
                 }
                 let updates = [

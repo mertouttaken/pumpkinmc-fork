@@ -48,7 +48,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
 
 use crate::server::CURRENT_MC_VERSION;
-use pumpkin::{PumpkinServer, SHOULD_STOP, STOP_INTERRUPT, init_log, stop_server};
+use pumpkin::{PumpkinServer, RESTART, SHOULD_STOP, STOP_INTERRUPT, init_log, stop_server};
 use pumpkin_protocol::CURRENT_MC_PROTOCOL;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use std::time::Instant;
@@ -94,7 +94,7 @@ async fn main() {
         .expect("Rayon thread pool can only be initialized once");
 
     log::info!(
-        "Starting Pumpkin {CARGO_PKG_VERSION} ({GIT_VERSION}) for Minecraft {CURRENT_MC_VERSION} (Protocol {CURRENT_MC_PROTOCOL})",
+        "Starting Pumpkin {CARGO_PKG_VERSION} ({GIT_VERSION}) for Minecraft {CURRENT_MC_VERSION} (Protocol {CURRENT_MC_PROTOCOL}) - forked by mert.out",
     );
 
     log::debug!(
@@ -130,6 +130,15 @@ async fn main() {
 
     pumpkin_server.start().await;
     log::info!("The server has stopped.");
+    if pumpkin::RESTART.load(std::sync::atomic::Ordering::Acquire) {
+        if let Err(e) = std::env::current_exe().and_then(|path| {
+            std::process::Command::new(path)
+                .args(std::env::args_os().skip(1))
+                .spawn()
+        }) {
+            log::error!("Cannot restart: {e}");
+        }
+    }
 }
 
 fn handle_interrupt() {

@@ -93,9 +93,11 @@ impl Client {
         // TODO: If client is an operator or has otherwise suitable elevated permissions, allow the client to bypass this requirement.
         let max_players = BASIC_CONFIG.max_players;
         if max_players > 0 && server.get_player_count().await >= max_players as usize {
-            self.kick(TextComponent::translate(
-                "multiplayer.disconnect.server_full",
-                [],
+            self.kick(TextComponent::text(
+                pumpkin_config::advanced_config()
+                    .messages
+                    .server_full
+                    .clone(),
             ))
             .await;
             return;

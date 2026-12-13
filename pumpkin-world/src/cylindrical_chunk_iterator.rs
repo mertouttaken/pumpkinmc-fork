@@ -61,7 +61,7 @@ impl Cylindrical {
         let min_leg = rel_x.min(rel_z) as i64;
 
         let hyp_sqr = max_leg * max_leg + min_leg * min_leg;
-        hyp_sqr < (self.view_distance.saturating_mul(self.view_distance).get() as i64)
+        hyp_sqr < (i64::from(self.view_distance.get()).pow(2))
     }
 
     /// Returns an iterator of all chunks within this cylinder

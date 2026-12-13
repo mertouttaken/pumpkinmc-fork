@@ -132,6 +132,7 @@ impl PumpkinError for GetBlockError {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 pub struct World {
+    pub spawners: Mutex<crate::block::spawner::Spawners>,
     pub maps: Mutex<Vec<crate::entity::maps::Chart>>,
     pub signs: Mutex<crate::block::fixtures::Signs>,
     pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
@@ -175,6 +176,9 @@ impl World {
         Self {
             level: Arc::new(level),
             maps: Mutex::new(crate::entity::maps::load().expect("Cannot restore maps safely")),
+            spawners: Mutex::new(
+                crate::block::spawner::load().expect("Cannot load spawners safely"),
+            ),
             signs: Default::default(),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
@@ -191,6 +195,9 @@ impl World {
     }
 
     pub async fn shutdown(&self) {
+        if let Err(err) = self.save_spawners().await {
+            log::error!("Cannot save spawners: {err}");
+        }
         if let Err(err) = self.save_maps().await {
             log::error!("Cannot save maps: {err}");
         }
@@ -206,8 +213,8 @@ impl World {
     }
 
     pub async fn send_entity_status(&self, entity: &Entity, status: EntityStatus) {
-        // TODO: only nearby
-        self.broadcast_packet_all(&CEntityStatus::new(entity.entity_id, status as i8))
+        entity
+            .tracked(self, &CEntityStatus::new(entity.entity_id, status as i8))
             .await;
     }
 
@@ -355,18 +362,51 @@ impl World {
 
         self.tick_scheduled_block_ticks().await;
         self.tick_sleep().await;
-        if self.level_time.lock().await.world_age % 8 == 0 {
-            self.tick_hoppers(server).await;
+        let tick = self.level_time.lock().await.world_age;
+        let cfg = pumpkin_config::advanced_config();
+        let rate = cfg.performance.mob_spawner_tick_rate;
+        if rate > 0 && tick % i64::from(rate) == 0 {
+            self.tick_spawners().await;
+        }
+        let gc = cfg.chunk_gc.period_in_ticks;
+        if gc > 0 && tick % i64::from(gc) == 0 {
+            let stale: Vec<_> = self
+                .level
+                .loaded_chunks
+                .iter()
+                .map(|e| *e.key())
+                .filter(|k| !self.level.is_chunk_watched(k))
+                .take(cfg.performance.chunk_tasks_per_tick as usize)
+                .collect();
+            if !stale.is_empty() {
+                self.level.clean_chunks(&stale).await;
+            }
+        }
+        let limit = pumpkin_config::advanced_config()
+            .hopper
+            .budget(tick, pumpkin_config::BASIC_CONFIG.tps);
+        if limit > 0 {
+            self.tick_hoppers(server, limit).await;
         }
 
         self.tick_brewing(server).await;
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
-        for player in ticking_players {
+        for player in &ticking_players {
             player.tick(server).await;
         }
 
         let entities_to_tick: Vec<_> = self.entities.read().await.values().cloned().collect();
+        if tick
+            % i64::from(
+                pumpkin_config::advanced_config()
+                    .entity_tracking_range
+                    .update_interval_ticks,
+            )
+            == 0
+        {
+            self.refresh_viewers(&entities_to_tick).await;
+        }
 
         let mut contacts = std::collections::HashSet::new();
         for player in self.players.read().await.values() {
@@ -387,7 +427,12 @@ impl World {
             crate::block::blocks::redstone::plates::touch(self, pos).await;
         }
         // Entity ticks
+        self.natural_spawns(tick, &ticking_players, &entities_to_tick)
+            .await;
         for entity in entities_to_tick {
+            if !crate::entity::tracker::active(entity.as_ref(), tick, &ticking_players).await {
+                continue;
+            }
             entity.tick(server).await;
             // This boolean thing prevents deadlocks. Since we lock players, we can't broadcast packets.
             let mut collied_player = None;
@@ -582,6 +627,31 @@ impl World {
         player.living_entity.last_pos.store(position);
 
         let gameprofile = &player.gameprofile;
+        if !pumpkin_config::advanced_config()
+            .entity_tracking_range
+            .player_collisions
+        {
+            use pumpkin_protocol::client::play::CPlayerCollisionTeam;
+            let players = self
+                .players
+                .read()
+                .await
+                .values()
+                .map(|p| p.gameprofile.name.clone())
+                .collect();
+            player
+                .client
+                .enqueue_packet(&CPlayerCollisionTeam { mode: 0, players })
+                .await;
+            self.broadcast_packet_except(
+                &[gameprofile.id],
+                &CPlayerCollisionTeam {
+                    mode: 3,
+                    players: vec![gameprofile.name.clone()],
+                },
+            )
+            .await;
+        }
         // Firstly, send an info update to our new player, so they can see their skin
         // and also send their info to everyone else.
         log::debug!("Broadcasting player info for {}", player.gameprofile.name);
@@ -980,7 +1050,7 @@ impl World {
 
                         'after: {
                             let mut chunk_manager = player.chunk_manager.lock().await;
-                            chunk_manager.push_chunk(position, chunk);
+                            if player.watched_section.load().is_within_distance(position.x,position.z)&&!chunk_manager.is_chunk_pending(&position){chunk_manager.push_chunk(position,chunk);}
                         }
                     }};
                 }
@@ -1179,6 +1249,19 @@ impl World {
             .remove(&player.gameprofile.id)
             .unwrap();
         let uuid = player.gameprofile.id;
+        if !pumpkin_config::advanced_config()
+            .entity_tracking_range
+            .player_collisions
+        {
+            self.broadcast_packet_except(
+                &[uuid],
+                &pumpkin_protocol::client::play::CPlayerCollisionTeam {
+                    mode: 4,
+                    players: vec![player.gameprofile.name.clone()],
+                },
+            )
+            .await;
+        }
         self.broadcast_packet_except(
             &[player.gameprofile.id],
             &CRemovePlayerInfo::new(1.into(), &[uuid]),
@@ -1221,22 +1304,51 @@ impl World {
     }
 
     /// Adds an entity to the world.
-    pub async fn spawn_entity(&self, entity: Arc<dyn EntityBase>) {
-        let base_entity = entity.get_entity();
-        if let Some(packet) = entity.orb_packet() {
-            self.broadcast_packet_all(&packet).await;
-        } else {
-            self.broadcast_packet_all(&base_entity.create_spawn_packet())
-                .await;
-        }
-        let mut current_living_entities = self.entities.write().await;
-        current_living_entities.insert(base_entity.entity_uuid, entity);
+    pub async fn spawn_entity(&self, entity: Arc<dyn EntityBase>) -> bool {
+        self.insert_entity(entity, false).await
     }
-
+    pub(crate) async fn insert_entity(&self, entity: Arc<dyn EntityBase>, restoring: bool) -> bool {
+        let base = entity.get_entity();
+        if self.merge_drop(entity.as_ref()).await {
+            return true;
+        }
+        {
+            let mut entities = self.entities.write().await;
+            if !restoring && entity.mob().is_some() {
+                let name = base.entity_type.resource_name;
+                if let Some((_, limit)) = pumpkin_config::advanced_config()
+                    .chunk_mob_limits
+                    .0
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                {
+                    let chunk = base.chunk_pos.load();
+                    if *limit == 0
+                        || entities
+                            .values()
+                            .filter(|other| {
+                                let e = other.get_entity();
+                                e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
+                            })
+                            .take(*limit)
+                            .count()
+                            >= *limit
+                    {
+                        return false;
+                    }
+                }
+            }
+            entities.insert(base.entity_uuid, entity.clone());
+        }
+        let players: Vec<_> = self.players.read().await.values().cloned().collect();
+        for p in players {
+            crate::entity::tracker::watch(entity.as_ref(), &p, false).await;
+        }
+        true
+    }
     pub async fn remove_entity(&self, entity: &Entity) {
         self.entities.write().await.remove(&entity.entity_uuid);
-        self.broadcast_packet_all(&CRemoveEntities::new(&[entity.entity_id.into()]))
-            .await;
+        entity.forget_all().await;
     }
 
     pub async fn set_block_breaking(&self, from: &Entity, location: BlockPos, progress: i32) {
@@ -1292,6 +1404,9 @@ impl World {
         let new_block = Block::from_state_id(block_state_id).unwrap();
 
         if old_block != new_block {
+            if old_block.name == "spawner" {
+                self.spawners.lock().await.remove(position);
+            }
             if old_block.name.ends_with("_sign") {
                 self.signs.lock().await.remove(position);
             }

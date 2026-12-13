@@ -49,6 +49,7 @@ pub mod mob;
 pub mod player;
 pub mod projectile;
 pub mod tnt;
+pub mod tracker;
 pub mod use_item;
 
 mod combat;
@@ -64,6 +65,13 @@ pub mod shots;
 mod shulker;
 #[async_trait]
 pub trait EntityBase: Send + Sync {
+    fn dropped_item(&self) -> Option<&item::ItemEntity> {
+        None
+    }
+    fn exp_orb(&self) -> Option<&experience_orb::ExperienceOrbEntity> {
+        None
+    }
+
     fn mob(&self) -> Option<&mob::MobEntity> {
         None
     }
@@ -99,6 +107,7 @@ static CURRENT_ID: AtomicI32 = AtomicI32::new(0);
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 pub struct Entity {
+    tracker: tracker::Tracker,
     /// A unique identifier for the entity
     pub spawn_data: AtomicI32,
     pub entity_id: EntityId,
@@ -162,6 +171,7 @@ impl Entity {
         };
 
         Self {
+            tracker: Default::default(),
             spawn_data: AtomicI32::new(0),
             entity_id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entity_uuid,
@@ -169,7 +179,7 @@ impl Entity {
             on_ground: AtomicBool::new(false),
             pos: AtomicCell::new(position),
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
-            chunk_pos: AtomicCell::new(Vector2::new(floor_x, floor_z)),
+            chunk_pos: AtomicCell::new(Vector2::new(floor_x >> 4, floor_z >> 4)),
             sneaking: AtomicBool::new(false),
             world: Arc::new(RwLock::new(world)),
             sprinting: AtomicBool::new(false),
@@ -194,11 +204,11 @@ impl Entity {
 
     pub async fn set_velocity(&self, velocity: Vector3<f64>) {
         self.velocity.store(velocity);
-        self.world
-            .read()
-            .await
-            .broadcast_packet_all(&CEntityVelocity::new(self.entity_id.into(), velocity))
-            .await;
+        self.tracked(
+            &**self.world.read().await,
+            &CEntityVelocity::new(self.entity_id.into(), velocity),
+        )
+        .await;
     }
 
     /// Updates the entity's position, block position, and chunk position.
@@ -269,21 +279,21 @@ impl Entity {
         // TODO: Do caching to only send the packet when needed.
         let yaw = (yaw * 256.0 / 360.0).rem_euclid(256.0);
         let pitch = (pitch * 256.0 / 360.0).rem_euclid(256.0);
-        self.world
-            .read()
-            .await
-            .broadcast_packet_all(&CUpdateEntityRot::new(
+        self.tracked(
+            &**self.world.read().await,
+            &CUpdateEntityRot::new(
                 self.entity_id.into(),
                 yaw as u8,
                 pitch as u8,
                 self.on_ground.load(std::sync::atomic::Ordering::Relaxed),
-            ))
-            .await;
-        self.world
-            .read()
-            .await
-            .broadcast_packet_all(&CHeadRot::new(self.entity_id.into(), yaw as u8))
-            .await;
+            ),
+        )
+        .await;
+        self.tracked(
+            &**self.world.read().await,
+            &CHeadRot::new(self.entity_id.into(), yaw as u8),
+        )
+        .await;
     }
 
     pub async fn teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
@@ -297,10 +307,9 @@ impl Entity {
         yaw: f32,
         pitch: f32,
     ) {
-        self.world
-            .read()
-            .await
-            .broadcast_packet_all(&CTeleportEntity::new(
+        self.tracked(
+            &**self.world.read().await,
+            &CTeleportEntity::new(
                 self.entity_id.into(),
                 position,
                 delta,
@@ -309,8 +318,9 @@ impl Entity {
                 // TODO
                 &[],
                 self.on_ground.load(std::sync::atomic::Ordering::SeqCst),
-            ))
-            .await;
+            ),
+        )
+        .await;
         self.set_pos(position);
         self.set_rotation(yaw, pitch);
     }
@@ -436,14 +446,15 @@ impl Entity {
             let mut serializer_buf = Vec::new();
             let mut serializer = Serializer::new(&mut serializer_buf);
             meta.serialize(&mut serializer).unwrap();
+            self.remember(&serializer_buf);
             buf.extend(serializer_buf);
         }
         buf.put_u8(255);
-        self.world
-            .read()
-            .await
-            .broadcast_packet_all(&CSetEntityMetadata::new(self.entity_id.into(), buf))
-            .await;
+        self.tracked(
+            &**self.world.read().await,
+            &CSetEntityMetadata::new(self.entity_id.into(), buf),
+        )
+        .await;
     }
 
     pub async fn set_pose(&self, pose: EntityPose) {

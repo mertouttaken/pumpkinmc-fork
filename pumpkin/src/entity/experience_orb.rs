@@ -11,17 +11,36 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player};
 pub struct ExperienceOrbEntity {
     entity: Entity,
     physics: tokio::sync::Mutex<super::ai::path::Navigator>,
-    amount: u32,
+    amount: AtomicU32,
     orb_age: AtomicU32,
 }
 
 impl ExperienceOrbEntity {
+    pub(crate) fn absorb(&self, other: &Self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let n = other.amount.load(Relaxed);
+        let mut old = self.amount.load(Relaxed);
+        while old > 0 && old.saturating_add(n) <= 32767 {
+            match self
+                .amount
+                .compare_exchange_weak(old, old + n, Relaxed, Relaxed)
+            {
+                Ok(_) => {
+                    self.orb_age.store(0, Relaxed);
+                    return true;
+                }
+                Err(now) => old = now,
+            }
+        }
+        false
+    }
+
     pub fn new(entity: Entity, amount: u32) -> Self {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
             physics: Default::default(),
-            amount,
+            amount: AtomicU32::new(amount),
             orb_age: AtomicU32::new(0),
         }
     }
@@ -66,11 +85,14 @@ impl ExperienceOrbEntity {
 
 #[async_trait]
 impl EntityBase for ExperienceOrbEntity {
+    fn exp_orb(&self) -> Option<&Self> {
+        Some(self)
+    }
     fn orb_packet(&self) -> Option<pumpkin_protocol::client::play::CSpawnExperienceOrb> {
         Some(pumpkin_protocol::client::play::CSpawnExperienceOrb {
             entity_id: self.entity.entity_id.into(),
             position: self.entity.pos.load(),
-            value: self.amount as i16,
+            value: self.amount.load(std::sync::atomic::Ordering::Relaxed) as i16,
         })
     }
 
@@ -116,7 +138,11 @@ impl EntityBase for ExperienceOrbEntity {
         if *delay == 0 {
             *delay = 2;
             player.living_entity.pickup(&self.entity, 1).await;
-            player.add_experience_points(self.amount as i32).await;
+            player
+                .add_experience_points(
+                    self.amount.swap(0, std::sync::atomic::Ordering::Relaxed) as i32
+                )
+                .await;
             // TODO: pickingCount for merging
             self.entity.remove().await;
         }

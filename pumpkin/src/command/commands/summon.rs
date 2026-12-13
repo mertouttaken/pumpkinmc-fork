@@ -38,7 +38,12 @@ impl CommandExecutor for Executor {
         if let Some(player) = sender.as_player() {
             let pos = pos.unwrap_or(player.living_entity.entity.pos.load());
             let mob = mob::from_type(entity, pos, &player.world().await).await;
-            player.world().await.spawn_entity(mob).await;
+            if !player.world().await.spawn_entity(mob).await {
+                sender
+                    .send_message(TextComponent::text("Bu chunk için mob sınırına ulaşıldı."))
+                    .await;
+                return Ok(());
+            }
             sender
                 .send_message(TextComponent::translate(
                     "commands.summon.success",

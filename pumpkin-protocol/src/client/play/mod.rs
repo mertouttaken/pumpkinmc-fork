@@ -214,3 +214,30 @@ impl crate::ClientPacket for CMapPixels {
         write.write_slice(&self.pixels)
     }
 }
+
+use pumpkin_data::packet::clientbound::PLAY_SET_PLAYER_TEAM;
+#[pumpkin_macros::packet(PLAY_SET_PLAYER_TEAM)]
+pub struct CPlayerCollisionTeam {
+    pub mode: u8,
+    pub players: Vec<String>,
+}
+impl crate::ClientPacket for CPlayerCollisionTeam {
+    fn write_packet_data(
+        &self,
+        mut write: impl std::io::Write,
+    ) -> Result<(), crate::ser::WritingError> {
+        use crate::ser::NetworkWriteExt;
+        write.write_string("pumpkin_nopush")?;
+        write.write_u8_be(self.mode)?;
+        if self.mode == 0 {
+            // Empty network NBT strings for display name, prefix and suffix.
+            write.write_slice(&[8, 0, 0])?;
+            write.write_u8_be(1)?;
+            write.write_string("always")?;
+            write.write_string("pushOwnTeam")?;
+            write.write_var_int(&crate::VarInt(21))?;
+            write.write_slice(&[8, 0, 0, 8, 0, 0])?;
+        }
+        write.write_list(&self.players, |w, s| w.write_string(s))
+    }
+}

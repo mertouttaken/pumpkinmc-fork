@@ -12,6 +12,12 @@ use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Default)]
 pub struct Animal {
+    pub(crate) ai_ticks: u32,
+    pub(crate) panic: u8,
+    pub(crate) roam: Option<(pumpkin_util::math::vector3::Vector3<f64>, u8)>,
+    pub(crate) interest: Option<pumpkin_util::math::vector3::Vector3<f64>>,
+    pub(crate) parent: Option<pumpkin_util::math::vector3::Vector3<f64>>,
+    pub(crate) mate: Option<pumpkin_util::math::vector3::Vector3<f64>>,
     pub owner: Option<uuid::Uuid>,
     pub sit: bool,
     pub sheared: u32,
@@ -329,7 +335,40 @@ impl MobEntity {
             }
         }
         let pos = e.pos.load();
+        let name = e.entity_type.resource_name;
+        if !animal_kind(name)
+            && !matches!(
+                name,
+                "villager"
+                    | "wandering_trader"
+                    | "iron_golem"
+                    | "snow_golem"
+                    | "bat"
+                    | "cod"
+                    | "salmon"
+                    | "squid"
+                    | "glow_squid"
+                    | "tropical_fish"
+                    | "allay"
+                    | "dolphin"
+                    | "tadpole"
+                    | "pufferfish"
+                    | "enderman"
+                    | "zombified_piglin"
+                    | "piglin"
+            )
+            && super::ai::goal::target_goal::TargetGoal::range_for(name).is_none()
+        {
+            return;
+        }
+        a.ai_ticks = a.ai_ticks.wrapping_add(1);
         let mut goal = None;
+        let mut speed = 0.18;
+        if self.living_entity.time_until_regen.load(Relaxed) >= 19 && animal_kind(name) {
+            a.panic = 80;
+            a.love = 0;
+            a.roam = None;
+        }
         if let Some(owner) = a.owner
             && !a.sit
             && !horse(e.entity_type.resource_name)
@@ -342,7 +381,9 @@ impl MobEntity {
         }
         if a.love > 0 {
             a.love -= 1;
+            goal = a.mate.or(goal);
             if a.love % 10 == 0 {
+                a.mate = None;
                 let nearby: Vec<_> = world
                     .entities
                     .read()
@@ -367,20 +408,25 @@ impl MobEntity {
                     }
                     let target = other.get_entity().pos.load();
                     if pos.squared_distance_to_vec(target) > 6.25 {
+                        a.mate = Some(target);
                         goal = Some(target);
                         break;
                     }
                     a.love = 0;
                     b.love = 0;
-                    a.age = 6000;
-                    b.age = 6000;
+                    a.age = pumpkin_config::advanced_config()
+                        .performance
+                        .breeding_delay_ticks;
+                    b.age = a.age;
                     let child = mob::from_type(e.entity_type, pos, &world).await;
                     if let Some(baby) = child.mob() {
                         let mut data = baby.animal.lock().await;
                         data.age = -24000;
                         data.owner = a.owner;
                     }
-                    world.spawn_entity(child.clone()).await;
+                    if !world.spawn_entity(child.clone()).await {
+                        return;
+                    }
                     child
                         .get_entity()
                         .send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, true)])
@@ -395,11 +441,128 @@ impl MobEntity {
                 }
             }
         }
+        if a.love == 0 {
+            a.mate = None;
+        }
+        if a.sit {
+            self.navigator.lock().await.cancel();
+            return;
+        }
+        if a.ai_ticks % 10 == 1 && animal_kind(name) {
+            a.interest = None;
+            let mut players: Vec<_> = world
+                .get_nearby_players(pos, 10.)
+                .await
+                .into_values()
+                .filter(|p| {
+                    p.gamemode.load() != GameMode::Spectator && p.living_entity.health.load() > 0.
+                })
+                .collect();
+            players.sort_by(|p, q| {
+                pos.squared_distance_to_vec(p.position())
+                    .total_cmp(&pos.squared_distance_to_vec(q.position()))
+            });
+            for player in &players {
+                for hand in [0, 1] {
+                    if let Some((_, stack)) = player.hand_stack(hand).await {
+                        let key = stack.item.registry_key;
+                        if food(name, key)
+                            || name == "pig" && key == "carrot_on_a_stick"
+                            || name == "strider"
+                                && matches!(key, "warped_fungus" | "warped_fungus_on_a_stick")
+                        {
+                            a.interest = Some(player.position());
+                            break;
+                        }
+                    }
+                }
+                if a.interest.is_some() {
+                    break;
+                }
+            }
+            if a.panic > 0
+                && let Some(p) = players.first()
+            {
+                let away = pos.sub(&p.position());
+                let scale = 9. / away.length().max(0.1);
+                a.roam = Some((pos.add(&away.multiply(scale, 0., scale)), 20));
+            }
+            if a.age < 0 {
+                let entities = world.entities.read().await;
+                a.parent = entities
+                    .values()
+                    .filter_map(|t| {
+                        let other = t.get_entity();
+                        if other.entity_type != e.entity_type || other.entity_id == e.entity_id {
+                            return None;
+                        }
+                        let p = other.pos.load();
+                        if pos.squared_distance_to_vec(p) > 256. {
+                            return None;
+                        }
+                        let adult = t.mob()?;
+                        (adult.living_entity.health.load() > 0.
+                            && adult.animal.try_lock().ok()?.age >= 0)
+                            .then_some(p)
+                    })
+                    .min_by(|p, q| {
+                        pos.squared_distance_to_vec(*p)
+                            .total_cmp(&pos.squared_distance_to_vec(*q))
+                    });
+            }
+        }
+        if a.age < 0 && goal.is_none() {
+            goal = a.parent.filter(|p| pos.squared_distance_to_vec(*p) > 9.);
+        }
+        if a.love == 0
+            && let Some(p) = a.interest
+        {
+            goal = Some(p);
+            speed = 0.21;
+        }
+        if a.panic > 0 {
+            goal = None;
+            a.panic -= 1;
+        }
+        if goal.is_none() {
+            if a.roam.is_none() && (a.panic > 0 || rand::random::<u8>() < 3) {
+                let angle = rand::random::<f64>() * std::f64::consts::TAU;
+                let dy = if mob::walks(e.entity_type) {
+                    0.
+                } else {
+                    rand::random::<f64>() * 4. - 2.
+                };
+                a.roam = Some((pos.add_raw(7. * angle.cos(), dy, 7. * angle.sin()), 75));
+            }
+            if let Some((p, t)) = a.roam {
+                if t == 0 || pos.squared_distance_to_vec(p) < 1.21 {
+                    a.roam = None;
+                } else {
+                    goal = Some(p);
+                    a.roam = Some((p, t - 1));
+                }
+            }
+            speed = if a.panic > 0 {
+                0.31
+            } else {
+                match name {
+                    "turtle" => 0.055,
+                    "rabbit" | "wolf" | "cat" | "fox" => 0.16,
+                    _ => 0.11,
+                }
+            };
+        }
         if let Some(destination) = goal {
+            if a.ai_ticks % 10 == 1 {
+                e.look_at(destination).await;
+            }
+            if a.interest == Some(destination) && pos.squared_distance_to_vec(destination) < 6.25 {
+                return;
+            }
             self.navigator.lock().await.set_progress(NavigatorGoal {
                 current_progress: pos,
                 destination,
-                speed: 0.18,
+                speed,
             });
         }
     }

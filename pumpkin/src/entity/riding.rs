@@ -335,7 +335,7 @@ async fn horse_flags(e: &Entity, a: &Animal) {
 }
 
 impl Player {
-    pub async fn move_vehicle(&self, p: pumpkin_protocol::server::play::SVehicleMove) {
+    pub async fn move_vehicle(self: &Arc<Self>, p: pumpkin_protocol::server::play::SVehicleMove) {
         let id = self.riding.load(Relaxed);
         if id < 0
             || !p.yaw.is_finite()
@@ -360,22 +360,46 @@ impl Player {
         if ride.seats.first() != Some(&self.entity_id()) {
             return;
         }
-        let pos = Vector3::new(p.x, p.y, p.z);
+        let mut pos = Vector3::new(p.x, p.y, p.z);
         let now = self.tick_counter.load(Relaxed);
         let start = e.pos.load();
+        drop(ride);
+        let ev = crate::plugin::emit(crate::plugin::gameplay::RidableMoveEvent {
+            player: self.clone(),
+            vehicle: id,
+            from: start,
+            to: pos,
+            cancelled: false,
+        })
+        .await;
+        if ev.cancelled {
+            e.teleport(start, e.yaw.load(), e.pitch.load()).await;
+            return;
+        }
+        pos = ev.to;
+        if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+            return;
+        }
+        let mut ride = m.ride.lock().await;
+        if ride.seats.first() != Some(&self.entity_id()) {
+            return;
+        }
         let (_, origin) = *ride.last_move.get_or_insert((now, start));
         if ride.last_move.unwrap().0 != now {
             ride.last_move = Some((now, start));
         }
         let base = ride.last_move.map_or(origin, |v| v.1);
-        if (base.x - p.x).hypot(base.z - p.z) > 1.5 || p.y - base.y > 1.3 || base.y - p.y > 4.0 {
+        if (base.x - pos.x).hypot(base.z - pos.z) > 1.5
+            || pos.y - base.y > 1.3
+            || base.y - pos.y > 4.0
+        {
             return;
         }
         for f in [0.5, 1.] {
             let at = BlockPos::floored(
-                start.x + (p.x - start.x) * f,
-                start.y + (p.y - start.y) * f + 0.55,
-                start.z + (p.z - start.z) * f,
+                start.x + (pos.x - start.x) * f,
+                start.y + (pos.y - start.y) * f + 0.55,
+                start.z + (pos.z - start.z) * f,
             );
             if !world
                 .get_block_state(&at)

@@ -91,15 +91,17 @@ async fn ban_player(sender: &CommandSender, player: &Player, reason: Option<Stri
             "commands.ban.success",
             [
                 TextComponent::text(player.gameprofile.name.clone()),
-                TextComponent::text(reason),
+                TextComponent::text(reason.clone()),
             ],
         ))
         .await;
 
     player
-        .kick(TextComponent::translate(
-            "multiplayer.disconnect.banned",
-            [],
+        .kick(TextComponent::text(
+            pumpkin_config::advanced_config()
+                .messages
+                .banned
+                .replace("{reason}", &reason),
         ))
         .await;
 }

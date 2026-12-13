@@ -15,4 +15,5 @@ pub struct SClientInformationPlay {
     pub main_hand: VarInt,
     pub text_filtering: bool,
     pub server_listing: bool,
+    pub particle_status: VarInt,
 }

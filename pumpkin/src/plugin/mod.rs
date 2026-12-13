@@ -121,7 +121,7 @@ where
 
 /// A type alias for a map of event handlers, where the key is a static string
 /// and the value is a vector of dynamic event handlers.
-pub type HandlerMap = HashMap<&'static str, Vec<Box<dyn DynEventHandler>>>;
+pub type HandlerMap = HashMap<&'static str, Vec<Arc<dyn DynEventHandler>>>;
 
 /// A struct for managing plugins.
 pub struct PluginManager {
@@ -354,36 +354,52 @@ impl PluginManager {
     ///
     /// # Returns
     /// The event after all handlers have processed it.
-    pub async fn fire<E: Event + Send + Sync + 'static>(&self, mut event: E) -> E {
-        // Take a snapshot of handlers to avoid lifetime issues
-        let handlers = self.handlers.read().await;
+    pub async fn fire<E: Event + 'static>(&self, event: E) -> E {
+        dispatch(&self.handlers, event).await
+    }
+    pub(crate) fn bind_event_bus(&self) {
+        let _ = BUS.set(self.handlers.clone());
+    }
+}
 
-        log::trace!("Firing event: {}", E::get_name_static());
+static BUS: std::sync::OnceLock<Arc<RwLock<HandlerMap>>> = std::sync::OnceLock::new();
+static HAS_LISTENERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-        if let Some(handlers_vec) = handlers.get(&E::get_name_static()) {
-            log::trace!(
-                "Found {} handlers for event: {}",
-                handlers_vec.len(),
-                E::get_name_static()
-            );
-
-            let (blocking_handlers, non_blocking_handlers): (Vec<_>, Vec<_>) = handlers_vec
-                .iter()
-                .partition(|handler| handler.is_blocking());
-
-            // Handle blocking handlers first
-            for handler in blocking_handlers {
-                handler.handle_blocking_dyn(&mut event).await;
-            }
-
-            // TODO: Run non-blocking handlers in parallel
-            for handler in non_blocking_handlers {
-                handler.handle_dyn(&event).await;
-            }
-        }
-
+pub(crate) async fn listening<E: Event>() -> bool {
+    if !HAS_LISTENERS.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    if let Some(bus) = BUS.get() {
+        bus.read().await.contains_key(E::get_name_static())
+    } else {
+        false
+    }
+}
+pub(crate) async fn emit<E: Event + 'static>(event: E) -> E {
+    if !HAS_LISTENERS.load(std::sync::atomic::Ordering::Acquire) {
+        return event;
+    }
+    if let Some(bus) = BUS.get() {
+        dispatch(bus, event).await
+    } else {
         event
     }
+}
+async fn dispatch<E: Event + 'static>(bus: &RwLock<HandlerMap>, mut event: E) -> E {
+    // Release the registry lock before calling plugins, including nested events.
+    let listeners = bus
+        .read()
+        .await
+        .get(E::get_name_static())
+        .cloned()
+        .unwrap_or_default();
+    for h in listeners.iter().filter(|h| h.is_blocking()) {
+        h.handle_blocking_dyn(&mut event).await;
+    }
+    for h in listeners.iter().filter(|h| !h.is_blocking()) {
+        h.handle_dyn(&event).await;
+    }
+    event
 }
 
 /// Error when failed to load the entire Plugin directory
@@ -415,12 +431,14 @@ async fn register_handler<E: Event + 'static, H: EventHandler<E> + 'static>(
     blocking: bool,
 ) {
     let mut handlers = handlers.write().await;
+    HAS_LISTENERS.store(true, std::sync::atomic::Ordering::Release);
+    api::events::network::enable(E::get_name_static());
     let list = handlers.entry(E::get_name_static()).or_default();
     // The enum declares Highest first. Run Lowest first and keep ties in registration order.
     let index = list.partition_point(|entry| entry.get_priority() >= priority);
     list.insert(
         index,
-        Box::new(TypedEventHandler {
+        Arc::new(TypedEventHandler {
             handler,
             priority,
             blocking,

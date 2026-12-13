@@ -75,20 +75,20 @@ pub async fn update_position(player: &Arc<Player>) {
         {
             // After marking the chunks as watched, remove chunks that we are already in the process
             // of sending.
-            let chunk_manager = player.chunk_manager.lock().await;
+            let mut chunk_manager = player.chunk_manager.lock().await;
+            player.watched_section.store(new_cylindrical);
+            chunk_manager.retain_visible(&new_cylindrical);
             loading_chunks.retain(|pos| !chunk_manager.is_chunk_pending(pos));
         };
 
-        player.watched_section.store(new_cylindrical);
-
         if !chunks_to_clean.is_empty() {
             level.clean_chunks(&chunks_to_clean).await;
-            for chunk in unloading_chunks {
-                player
-                    .client
-                    .enqueue_packet(&CUnloadChunk::new(chunk.x, chunk.z))
-                    .await;
-            }
+        }
+        for chunk in unloading_chunks {
+            player
+                .client
+                .enqueue_packet(&CUnloadChunk::new(chunk.x, chunk.z))
+                .await;
         }
 
         if !loading_chunks.is_empty() {

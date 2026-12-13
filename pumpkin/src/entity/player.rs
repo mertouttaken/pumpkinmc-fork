@@ -104,8 +104,6 @@ pub struct ChunkManager {
 }
 
 impl ChunkManager {
-    pub const NOTCHIAN_BATCHES_WITHOUT_ACK_UNTIL_PAUSE: u8 = 10;
-
     #[must_use]
     pub fn new(chunks_per_tick: usize) -> Self {
         Self {
@@ -117,9 +115,15 @@ impl ChunkManager {
 
     pub fn handle_acknowledge(&mut self, chunks_per_tick: f32) {
         self.batches_sent_since_ack = BatchState::Count(0);
-        self.chunks_per_tick = chunks_per_tick.ceil() as usize;
+        if chunks_per_tick.is_finite() {
+            self.chunks_per_tick = chunks_per_tick.ceil().clamp(1., 64.) as usize;
+        }
     }
 
+    pub fn retain_visible(&mut self, area: &Cylindrical) {
+        self.chunk_queue
+            .retain(|(p, _)| area.is_within_distance(p.x, p.z));
+    }
     pub fn push_chunk(&mut self, position: Vector2<i32>, chunk: SyncChunk) {
         self.chunk_queue.push_back((position, chunk));
     }
@@ -127,7 +131,12 @@ impl ChunkManager {
     #[must_use]
     pub fn can_send_chunk(&self) -> bool {
         let state_available = match self.batches_sent_since_ack {
-            BatchState::Count(count) => count < Self::NOTCHIAN_BATCHES_WITHOUT_ACK_UNTIL_PAUSE,
+            BatchState::Count(count) => {
+                count
+                    < pumpkin_config::advanced_config()
+                        .performance
+                        .max_unacked_chunk_batches
+            }
             BatchState::Initial => true,
             BatchState::Waiting => false,
         };
@@ -136,7 +145,11 @@ impl ChunkManager {
     }
 
     pub fn next_chunk(&mut self) -> Box<[SyncChunk]> {
-        let chunk_size = self.chunk_queue.len().min(self.chunks_per_tick);
+        let chunk_size = self.chunk_queue.len().min(self.chunks_per_tick).min(
+            pumpkin_config::advanced_config()
+                .performance
+                .chunk_tasks_per_tick as usize,
+        );
         let mut chunks = Vec::with_capacity(chunk_size);
         chunks.extend(
             self.chunk_queue
@@ -203,7 +216,9 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub riding: AtomicI32,
+    pub bundle_selection: std::sync::Mutex<Option<(usize, usize)>>,
     pub controls: AtomicI32,
+    pub recipe_settings: Mutex<[(bool, bool); 4]>,
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
     pub bed: AtomicCell<Option<BlockPos>>,
@@ -288,7 +303,9 @@ impl Player {
             ender_chest: Arc::new(Mutex::new(Box::new(pumpkin_inventory::Chest::default()))),
             open_container: AtomicCell::new(None),
             riding: AtomicI32::new(-1),
+            bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
+            recipe_settings: Default::default(),
             tick_counter: AtomicI32::new(0),
             packet_sequence: AtomicI32::new(-1),
             start_mining_time: AtomicI32::new(0),
@@ -610,6 +627,7 @@ impl Player {
                 let pos = chunk.position;
                 drop(chunk);
                 self.send_signs(pos.x, pos.z).await;
+                self.send_spawners(pos.x, pos.z).await;
             }
             self.client
                 .send_packet_now(&CChunkBatchEnd::new(chunk_count))
@@ -825,28 +843,12 @@ impl Player {
 
     /// Sends a world's mobs to only this player.
     // TODO: This should be optimized for larger servers based on the player's current chunk.
-    pub async fn send_mobs(&self, world: &World) {
-        let entities = world.entities.read().await.clone();
-        for entity in entities.values() {
-            if let Some(packet) = entity.orb_packet() {
-                self.client.enqueue_packet(&packet).await;
-            } else {
-                self.client
-                    .enqueue_packet(&entity.get_entity().create_spawn_packet())
-                    .await;
-                if let Some(m) = entity.mob() {
-                    m.send_state(self).await;
-                    let r = m.ride.lock().await;
-                    if !r.seats.is_empty() {
-                        self.client
-                            .enqueue_packet(&r.packet(entity.get_entity().entity_id))
-                            .await;
-                    }
-                }
-            }
+    pub async fn send_mobs(self: &Arc<Self>, world: &World) {
+        let entities: Vec<_> = world.entities.read().await.values().cloned().collect();
+        for entity in entities {
+            super::tracker::watch(entity.as_ref(), self, true).await;
         }
     }
-
     async fn unload_watched_chunks(&self, world: &World) {
         let radial_chunks = self.watched_section.load().all_chunks_within();
         let level = &world.level;
@@ -1710,22 +1712,156 @@ impl Player {
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<(), Box<dyn PumpkinError>> {
-        let payload = &packet.payload[..];
+        use crate::plugin::{emit, gameplay::*};
+        use pumpkin_data::packet::serverbound as ids;
+        use pumpkin_protocol::ser::NetworkReadExt;
+        if !crate::plugin::network::receive(self, packet).await {
+            return Ok(());
+        }
+        let mut payload = &packet.payload[..];
         match packet.id {
+            ids::PLAY_BUNDLE_ITEM_SELECTED => self.handle_bundle_selection(payload).await?,
+            ids::PLAY_CHAT_COMMAND_SIGNED => self.handle_signed_command(server, payload).await?,
+            ids::PLAY_PONG => {
+                emit(PlayerPongEvent {
+                    player: self.clone(),
+                    id: payload.get_i32_be()?,
+                })
+                .await;
+            }
+            ids::PLAY_RESOURCE_PACK => {
+                let pack = payload.get_uuid()?;
+                let status = payload.get_var_int()?.0;
+                if (0..=7).contains(&status) {
+                    emit(PlayerResourcePackStatusEvent {
+                        player: self.clone(),
+                        pack,
+                        status,
+                    })
+                    .await;
+                }
+            }
+            ids::PLAY_CUSTOM_PAYLOAD => {
+                let channel = payload.get_string_bounded(32767)?;
+                if payload.len() <= 32767 {
+                    if matches!(
+                        channel.as_str(),
+                        "minecraft:register" | "minecraft:unregister"
+                    ) && let Ok(names) = std::str::from_utf8(payload)
+                    {
+                        for name in names
+                            .split(char::from(0))
+                            .filter(|s| !s.is_empty() && s.len() <= 256)
+                            .take(128)
+                        {
+                            if channel == "minecraft:register" {
+                                emit(PlayerRegisterChannelEvent {
+                                    player: self.clone(),
+                                    channel: name.to_string(),
+                                })
+                                .await;
+                            } else {
+                                emit(PlayerUnregisterChannelEvent {
+                                    player: self.clone(),
+                                    channel: name.to_string(),
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                    emit(PlayerPluginMessageEvent {
+                        player: self.clone(),
+                        channel,
+                        data: packet.payload.slice(packet.payload.len() - payload.len()..),
+                    })
+                    .await;
+                }
+            }
+            ids::PLAY_PADDLE_BOAT => {
+                let left = payload.get_bool()?;
+                let right = payload.get_bool()?;
+                let id = self.riding.load(Ordering::Relaxed);
+                if id >= 0
+                    && let Some(t) = self.world().await.get_entity_by_id(id).await
+                    && let Some(m) = t.mob()
+                    && super::riding::boat(t.get_entity().entity_type.resource_name)
+                    && m.ride.lock().await.seats.first() == Some(&self.entity_id())
+                {
+                    use pumpkin_protocol::client::play::{MetaDataType, Metadata};
+                    t.get_entity()
+                        .send_meta_data(&[
+                            Metadata::new(11, MetaDataType::Boolean, left),
+                            Metadata::new(12, MetaDataType::Boolean, right),
+                        ])
+                        .await;
+                    emit(PlayerBoatPaddleEvent {
+                        player: self.clone(),
+                        left,
+                        right,
+                    })
+                    .await;
+                }
+            }
+            ids::PLAY_RECIPE_BOOK_CHANGE_SETTINGS => {
+                let book = payload.get_var_int()?.0;
+                let open = payload.get_bool()?;
+                let filter = payload.get_bool()?;
+                if (0..4).contains(&book) {
+                    let ev = emit(PlayerRecipeBookSettingsChangeEvent {
+                        player: self.clone(),
+                        book,
+                        open,
+                        filter,
+                        cancelled: false,
+                    })
+                    .await;
+                    if !ev.cancelled {
+                        self.recipe_settings.lock().await[book as usize] = (ev.open, ev.filter);
+                    }
+                }
+            }
+            ids::PLAY_RECIPE_BOOK_SEEN_RECIPE => {
+                let id = payload.get_var_int()?.0;
+                if id >= 0 {
+                    emit(RecipeBookSeenEvent {
+                        player: self.clone(),
+                        recipe: id,
+                    })
+                    .await;
+                }
+            }
             SConfirmTeleport::PACKET_ID => {
                 self.handle_confirm_teleport(SConfirmTeleport::read(payload)?)
                     .await;
             }
             SChatCommand::PACKET_ID => {
-                self.handle_chat_command(server, &(SChatCommand::read(payload)?))
-                    .await;
+                let mut msg = SChatCommand::read(payload)?;
+                let ev = emit(PlayerCommandPreprocessEvent {
+                    player: self.clone(),
+                    command: msg.command,
+                    cancelled: false,
+                })
+                .await;
+                if ev.cancelled {
+                    return Ok(());
+                }
+                msg.command = ev.command;
+                self.handle_chat_command(server, &msg).await;
             }
             SChatMessage::PACKET_ID => {
                 self.handle_chat_message(SChatMessage::read(payload)?).await;
             }
             SClientInformationPlay::PACKET_ID => {
-                self.handle_client_information(SClientInformationPlay::read(payload)?)
+                let msg = SClientInformationPlay::read(payload)?;
+                let changed = self.config.lock().await.locale != msg.locale;
+                if changed {
+                    emit(PlayerLocaleChangeEvent {
+                        player: self.clone(),
+                        locale: msg.locale.clone(),
+                    })
                     .await;
+                }
+                self.handle_client_information(msg).await;
             }
             SClientCommand::PACKET_ID => {
                 self.handle_client_status(SClientCommand::read(payload)?)
@@ -1736,21 +1872,72 @@ impl Player {
                     .await
             }
             SPlayerInput::PACKET_ID => {
-                let input = SPlayerInput::read(payload)?.input;
+                let mut input = SPlayerInput::read(payload)?.input;
+                let previous = self.controls.load(Ordering::Relaxed) as u8;
+                let vehicle = self.riding.load(Ordering::Relaxed);
+                if vehicle >= 0
+                    && previous & 16 == 0
+                    && input & 16 != 0
+                    && emit(RidableSpacebarEvent {
+                        player: self.clone(),
+                        vehicle,
+                        cancelled: false,
+                    })
+                    .await
+                    .cancelled
+                {
+                    input &= !16;
+                }
+                if input != previous {
+                    emit(PlayerInputEvent {
+                        player: self.clone(),
+                        previous,
+                        input,
+                    })
+                    .await;
+                }
                 self.controls.store(i32::from(input), Ordering::Relaxed);
                 if input & 32 != 0 {
                     self.dismount().await;
                 }
             }
             SInteract::PACKET_ID => {
-                self.handle_interact(server, SInteract::read(payload)?)
-                    .await;
+                let msg = SInteract::read(payload)?;
+                if let Some(hand) = msg.hand {
+                    let cancelled = if let Some(point) = msg.target_position {
+                        emit(PlayerInteractAtEntityEvent {
+                            player: self.clone(),
+                            entity_id: msg.entity_id.0,
+                            point,
+                            hand: hand.0,
+                            cancelled: false,
+                        })
+                        .await
+                        .cancelled
+                    } else {
+                        emit(PlayerInteractEntityEvent {
+                            player: self.clone(),
+                            entity_id: msg.entity_id.0,
+                            hand: hand.0,
+                            cancelled: false,
+                        })
+                        .await
+                        .cancelled
+                    };
+                    if cancelled {
+                        return Ok(());
+                    }
+                }
+                self.handle_interact(server, msg).await;
             }
             SKeepAlive::PACKET_ID => {
                 self.handle_keep_alive(SKeepAlive::read(payload)?).await;
             }
             SClientTickEnd::PACKET_ID => {
-                // TODO
+                emit(PlayerClientTickEndEvent {
+                    player: self.clone(),
+                })
+                .await;
             }
             SPlayerPosition::PACKET_ID => {
                 self.handle_position(SPlayerPosition::read(payload)?).await;
@@ -1774,8 +1961,22 @@ impl Player {
                     .await;
             }
             SPlayerAbilities::PACKET_ID => {
-                self.handle_player_abilities(SPlayerAbilities::read(payload)?)
-                    .await;
+                let msg = SPlayerAbilities::read(payload)?;
+                let flying = msg.flags & 2 != 0;
+                let changed = self.abilities.lock().await.flying != flying;
+                if changed
+                    && emit(PlayerToggleFlightEvent {
+                        player: self.clone(),
+                        flying,
+                        cancelled: false,
+                    })
+                    .await
+                    .cancelled
+                {
+                    self.send_abilities_update().await;
+                    return Ok(());
+                }
+                self.handle_player_abilities(msg).await;
             }
             SPlayerAction::PACKET_ID => {
                 self.clone()
@@ -1783,8 +1984,35 @@ impl Player {
                     .await;
             }
             SPlayerCommand::PACKET_ID => {
-                self.handle_player_command(server, SPlayerCommand::read(payload)?)
-                    .await;
+                let msg = SPlayerCommand::read(payload)?;
+                if msg.entity_id.0 != self.entity_id() {
+                    return Ok(());
+                }
+                let cancelled = match msg.action.0 {
+                    0 | 1 => {
+                        emit(PlayerToggleSneakEvent {
+                            player: self.clone(),
+                            sneaking: msg.action.0 == 0,
+                            cancelled: false,
+                        })
+                        .await
+                        .cancelled
+                    }
+                    3 | 4 => {
+                        emit(PlayerToggleSprintEvent {
+                            player: self.clone(),
+                            sprinting: msg.action.0 == 3,
+                            cancelled: false,
+                        })
+                        .await
+                        .cancelled
+                    }
+                    _ => false,
+                };
+                if cancelled {
+                    return Ok(());
+                }
+                self.handle_player_command(server, msg).await;
             }
             SPlayerLoaded::PACKET_ID => self.handle_player_loaded(),
             SPlayPingRequest::PACKET_ID => {
@@ -1797,31 +2025,114 @@ impl Player {
                     .await;
             }
             SClickContainer::PACKET_ID => {
-                self.handle_click_container(server, SClickContainer::read(payload)?)
-                    .await?;
+                let msg = SClickContainer::read(payload)?;
+                if emit(InventoryClickEvent {
+                    player: self.clone(),
+                    window: msg.window_id.0,
+                    slot: msg.slot,
+                    button: msg.button,
+                    cancelled: false,
+                })
+                .await
+                .cancelled
+                {
+                    self.send_whole_container_change(server).await?;
+                    return Ok(());
+                }
+                self.handle_click_container(server, msg).await?;
                 self.enchant_menu(server, None).await;
             }
             SSetHeldItem::PACKET_ID => {
-                self.handle_set_held_item(SSetHeldItem::read(payload)?)
-                    .await;
+                let msg = SSetHeldItem::read(payload)?;
+                let previous = self.inventory.lock().await.selected;
+                if (0..=8).contains(&msg.slot)
+                    && previous != msg.slot as usize
+                    && emit(PlayerItemHeldEvent {
+                        player: self.clone(),
+                        previous,
+                        next: msg.slot as usize,
+                        cancelled: false,
+                    })
+                    .await
+                    .cancelled
+                {
+                    self.client
+                        .enqueue_packet(&pumpkin_protocol::client::play::CSetHeldItem::new(
+                            previous as i8,
+                        ))
+                        .await;
+                    return Ok(());
+                }
+                self.handle_set_held_item(msg).await;
             }
             SSetCreativeSlot::PACKET_ID => {
                 self.handle_set_creative_slot(SSetCreativeSlot::read(payload)?)
                     .await?;
             }
             SSwingArm::PACKET_ID => {
-                self.handle_swing_arm(SSwingArm::read(payload)?).await;
+                let msg = SSwingArm::read(payload)?;
+                if !emit(PlayerAnimationEvent {
+                    player: self.clone(),
+                    hand: msg.hand.0,
+                    cancelled: false,
+                })
+                .await
+                .cancelled
+                {
+                    self.handle_swing_arm(msg).await;
+                }
             }
             SUpdateSign::PACKET_ID => {
-                self.handle_sign_update(SUpdateSign::read(payload)?).await;
+                let mut msg = SUpdateSign::read(payload)?;
+                let ev = emit(SignChangeEvent {
+                    player: self.clone(),
+                    location: msg.location,
+                    front: msg.is_front_text,
+                    lines: [msg.line_1, msg.line_2, msg.line_3, msg.line_4],
+                    cancelled: false,
+                })
+                .await;
+                if ev.cancelled {
+                    return Ok(());
+                }
+                [msg.line_1, msg.line_2, msg.line_3, msg.line_4] = ev.lines;
+                self.handle_sign_update(msg).await;
             }
             SUseItemOn::PACKET_ID => {
-                self.handle_use_item_on(SUseItemOn::read(payload)?, server)
-                    .await?;
+                let msg = SUseItemOn::read(payload)?;
+                if emit(PlayerInteractEvent {
+                    player: self.clone(),
+                    hand: msg.hand.0,
+                    block: Some(msg.location),
+                    face: Some(msg.face.0),
+                    cancelled: false,
+                })
+                .await
+                .cancelled
+                {
+                    self.update_sequence(msg.sequence.0);
+                    self.send_inventory().await;
+                    return Ok(());
+                }
+                self.handle_use_item_on(msg, server).await?;
             }
             SUseItem::PACKET_ID => {
-                self.handle_use_item(&SUseItem::read(payload)?, server)
-                    .await;
+                let msg = SUseItem::read(payload)?;
+                if emit(PlayerInteractEvent {
+                    player: self.clone(),
+                    hand: msg.hand.0,
+                    block: None,
+                    face: None,
+                    cancelled: false,
+                })
+                .await
+                .cancelled
+                {
+                    self.update_sequence(msg.sequence.0);
+                    self.send_inventory().await;
+                    return Ok(());
+                }
+                self.handle_use_item(&msg, server).await;
             }
             SCommandSuggestion::PACKET_ID => {
                 self.handle_command_suggestion(SCommandSuggestion::read(payload)?, server)
@@ -1831,8 +2142,13 @@ impl Player {
                 self.handle_cookie_response(&SPCookieResponse::read(payload)?);
             }
             SCloseContainer::PACKET_ID => {
-                self.handle_close_container(server, SCloseContainer::read(payload)?)
-                    .await;
+                let msg = SCloseContainer::read(payload)?;
+                emit(InventoryCloseEvent {
+                    player: self.clone(),
+                    window: msg.window_id.0,
+                })
+                .await;
+                self.handle_close_container(server, msg).await;
             }
             SChunkBatch::PACKET_ID => {
                 self.handle_chunk_batch(SChunkBatch::read(payload)?).await;

@@ -32,6 +32,7 @@ mod pumpkin;
 mod say;
 mod seed;
 mod setblock;
+mod spawner;
 mod stop;
 mod stopsound;
 mod summon;
@@ -61,6 +62,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(effect::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(teleport::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(time::init_command_tree(), PermissionLvl::Two);
+    dispatcher.register(spawner::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(give::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(clear::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(setblock::init_command_tree(), PermissionLvl::Two);
@@ -90,6 +92,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(pardon::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(pardonip::init_command_tree(), PermissionLvl::Three);
     // Four
+    dispatcher.register(stop::restart_tree(), PermissionLvl::Four);
     dispatcher.register(stop::init_command_tree(), PermissionLvl::Four);
 
     dispatcher

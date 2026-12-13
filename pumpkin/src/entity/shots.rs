@@ -289,12 +289,12 @@ fn angles(v: Vector3<f64>) -> (f32, f32) {
         v.y.atan2(v.x.hypot(v.z)).to_degrees() as f32,
     )
 }
-struct Shot {
-    entity: Entity,
-    owner: i32,
-    pickup: Option<ItemStack>,
-    damage: f32,
-    age: AtomicU32,
+pub(super) struct Shot {
+    pub(super) entity: Entity,
+    pub(super) owner: i32,
+    pub(super) pickup: Option<ItemStack>,
+    pub(super) damage: f32,
+    pub(super) age: AtomicU32,
 }
 #[async_trait::async_trait]
 impl EntityBase for Shot {
@@ -318,7 +318,8 @@ impl EntityBase for Shot {
             .await
             .values()
             .filter(|e| {
-                e.get_living_entity().is_some()
+                e.get_entity().entity_id != self.owner
+                    && e.get_living_entity().is_some()
                     && e.get_entity().pos.load().squared_distance_to_vec(pos) < 64.
             })
             .cloned()
@@ -338,7 +339,17 @@ impl EntityBase for Shot {
         let steps = (v.length() * 5.).ceil().max(1.) as usize;
         let d = 1. / steps as f64;
         let mut hit = false;
-        let mut stop = age > 160;
+        let mut stop = if self.entity.entity_type == EntityType::ARROW {
+            age >= pumpkin_config::advanced_config()
+                .performance
+                .arrow_despawn_rate
+        } else if self.entity.entity_type == EntityType::TRIDENT {
+            age >= pumpkin_config::advanced_config()
+                .performance
+                .trident_despawn_rate
+        } else {
+            age > 160
+        };
         for _ in 0..steps {
             let next = pos.add(&v.multiply(d, d, d));
             if w.get_block_state(&BlockPos::floored(next.x, next.y, next.z))
@@ -353,17 +364,20 @@ impl EntityBase for Shot {
                 .iter()
                 .find(|e| e.get_entity().bounding_box.load().squared_magnitude(pos) < 0.04)
             {
-                if let Some(l) = target.get_living_entity() {
+                if w.get_player_by_id(self.owner).await.is_some()
+                    && let Some(l) = target.get_living_entity()
+                {
                     l.player_hit_ticks.store(100, Relaxed);
                 }
                 target.damage(self.damage, kind).await;
                 hit = true;
                 break;
             }
-            if pumpkin_config::advanced_config().pvp.enabled
+            if (pumpkin_config::advanced_config().pvp.enabled
+                || w.get_entity_by_id(self.owner).await.is_some())
                 && let Some(target) = players.values().find(|p| {
                     p.entity_id() != self.owner
-                        && p.gamemode.load() == GameMode::Survival
+                        && matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
                         && p.living_entity
                             .entity
                             .bounding_box

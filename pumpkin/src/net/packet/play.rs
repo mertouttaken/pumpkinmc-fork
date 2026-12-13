@@ -1130,18 +1130,65 @@ impl Player {
                     }
                     self.update_sequence(player_action.sequence.0);
                 }
-                Status::DropItem => {
-                    self.drop_held_item(false).await;
-                }
-                Status::DropItemStack => {
-                    self.drop_held_item(true).await;
+                Status::DropItem | Status::DropItemStack => {
+                    let whole_stack = player_action.status.0 == 3;
+                    if crate::plugin::emit(crate::plugin::gameplay::PlayerDropItemEvent {
+                        player: self.clone(),
+                        whole_stack,
+                        cancelled: false,
+                    })
+                    .await
+                    .cancelled
+                    {
+                        self.send_inventory().await;
+                    } else {
+                        self.drop_held_item(whole_stack).await;
+                    }
                 }
                 Status::ShootArrowOrFinishEating => {
                     self.stop_eating().await;
                     self.release_draw().await;
                 }
                 Status::SwapItem => {
-                    log::debug!("todo");
+                    if self.gamemode.load() == GameMode::Spectator {
+                        return;
+                    }
+                    let (main, off) = {
+                        let inv = self.inventory.lock().await;
+                        (inv.held_item().cloned(), inv.offhand_slot().cloned())
+                    };
+                    let ev =
+                        crate::plugin::emit(crate::plugin::gameplay::PlayerSwapHandItemsEvent {
+                            player: self.clone(),
+                            main: off.clone(),
+                            off: main.clone(),
+                            cancelled: false,
+                        })
+                        .await;
+                    if !ev.cancelled {
+                        let mut inv = self.inventory.lock().await;
+                        if inv.held_item() == main.as_ref()
+                            && inv.offhand_slot() == off.as_ref()
+                            && inv.held_item().map(|v| v.item_count)
+                                == main.as_ref().map(|v| v.item_count)
+                            && inv.offhand_slot().map(|v| v.item_count)
+                                == off.as_ref().map(|v| v.item_count)
+                        {
+                            *inv.held_item_mut() = ev.main.clone();
+                            *inv.get_slot(SLOT_OFFHAND).unwrap() = ev.off.clone();
+                            drop(inv);
+                            self.stop_eating().await;
+                            self.draw.lock().await.take();
+                            let empty = ItemStack::new(0, Item::AIR);
+                            self.living_entity
+                                .send_equipment_changes(&[
+                                    (EquipmentSlot::MainHand, ev.main.unwrap_or(empty.clone())),
+                                    (EquipmentSlot::OffHand, ev.off.unwrap_or(empty)),
+                                ])
+                                .await;
+                        }
+                    }
+                    self.send_inventory().await;
                 }
             },
             Err(_) => self.kick(TextComponent::text("Invalid status")).await,
@@ -1230,6 +1277,27 @@ impl Player {
             .entity
             .sneaking
             .load(std::sync::atomic::Ordering::Relaxed);
+        if block.name == "spawner"
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+            && let Some(s) = held_item.as_ref()
+            && let Some(kind) = entity_from_egg(s.item.id)
+        {
+            let ev =
+                crate::plugin::emit(crate::plugin::gameplay::PlayerSetSpawnerTypeWithEggEvent {
+                    player_id: self.gameprofile.id,
+                    position: location,
+                    kind: kind.resource_name,
+                    cancelled: false,
+                })
+                .await;
+            if !ev.cancelled && self.consume_one(slot_id, s, None).await {
+                world.configure_spawner(location, kind).await;
+            }
+            return Ok(());
+        }
         if !sneaking || held_item.is_none() {
             if self
                 .use_fixture(world, server, &block, location, held_item.as_ref(), slot_id)
@@ -1364,15 +1432,18 @@ impl Player {
         // Check if the item is a block, because not every item can be placed :D
         if let Some(block) = get_block_by_item(stack.item.id) {
             should_try_decrement = self
-                .run_is_block_place(block.clone(), server, use_item_on, location, &face)
+                .run_is_block_place(block.clone(), server, use_item_on, location, &face, &stack)
                 .await?;
         }
         // Check if the item is a spawn egg
         if let Some(entity) = entity_from_egg(stack.item.id) {
-            self.spawn_entity_from_egg(entity, location, &face).await;
-            should_try_decrement = true;
+            should_try_decrement = self.spawn_entity_from_egg(entity, location, &face).await;
         };
 
+        if should_try_decrement && stack.item.id == pumpkin_data::item::Item::SPAWNER.id {
+            self.consume_one(slot_id, &stack, None).await;
+            return Ok(());
+        }
         if should_try_decrement {
             // TODO: Config
             // Decrease block count
@@ -1666,7 +1737,7 @@ impl Player {
         entity_type: EntityType,
         location: BlockPos,
         face: &BlockDirection,
-    ) {
+    ) -> bool {
         let world_pos = BlockPos(location.0 + face.to_offset());
         // Align the position like Vanilla does
         let pos = Vector3::new(
@@ -1685,7 +1756,7 @@ impl Player {
         mob.get_entity().set_rotation(yaw, 0.0);
 
         // Broadcast the new mob to all players
-        world.spawn_entity(mob).await;
+        world.spawn_entity(mob).await
 
         // TODO: send/configure additional commands/data based on the type of entity (horse, slime, etc)
     }
@@ -1713,6 +1784,7 @@ impl Player {
         use_item_on: SUseItemOn,
         location: BlockPos,
         face: &BlockDirection,
+        stack: &ItemStack,
     ) -> Result<bool, Box<dyn PumpkinError>> {
         let entity = &self.living_entity.entity;
         let world = &entity.world.read().await;
@@ -1850,6 +1922,11 @@ impl Player {
             let _replaced_id = world
                 .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
                 .await;
+            if block.name == "spawner"
+                && let Some(kind) = crate::block::spawner::placed_kind(stack)
+            {
+                world.configure_spawner(final_block_pos, kind).await;
+            }
 
             if block.name == "daylight_detector" {
                 crate::block::blocks::redstone::plates::daylight(

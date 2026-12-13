@@ -201,7 +201,7 @@ impl World {
             }
             drop(r);
             *m.animal.lock().await = a;
-            self.spawn_entity(target).await;
+            self.insert_entity(target, true).await;
         }
         log::info!("Restored {} animals, stands and vehicles", seen.len());
         Ok(())

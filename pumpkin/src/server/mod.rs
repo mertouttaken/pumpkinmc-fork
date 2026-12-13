@@ -130,7 +130,13 @@ impl Server {
                 DimensionType::OverworldCaves,
                 DimensionType::TheNether,
                 DimensionType::TheEnd,
-            ],
+            ]
+            .into_iter()
+            .filter(|d| {
+                pumpkin_config::advanced_config().performance.allow_end
+                    || !matches!(d, DimensionType::TheEnd)
+            })
+            .collect(),
             command_dispatcher,
             block_registry,
             item_registry: super::item::items::default_registry(),
@@ -154,11 +160,11 @@ impl Server {
     const SPAWN_CHUNK_RADIUS: i32 = 1;
 
     #[must_use]
-    pub fn spawn_chunks() -> Box<[Vector2<i32>]> {
+    pub fn spawn_chunks(x0: i32, z0: i32) -> Box<[Vector2<i32>]> {
         (-Self::SPAWN_CHUNK_RADIUS..=Self::SPAWN_CHUNK_RADIUS)
             .flat_map(|x| {
                 (-Self::SPAWN_CHUNK_RADIUS..=Self::SPAWN_CHUNK_RADIUS)
-                    .map(move |z| Vector2::new(x, z))
+                    .map(move |z| Vector2::new(x + x0, z + z0))
             })
             .collect()
     }

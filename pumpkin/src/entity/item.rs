@@ -27,6 +27,27 @@ pub struct ItemEntity {
 }
 
 impl ItemEntity {
+    pub(crate) async fn absorb(&self, other: &Self) -> bool {
+        if self.item.id != other.item.id || self.patch != other.patch {
+            return false;
+        }
+        {
+            let mut count = self.item_count.lock().await;
+            let mut incoming = other.item_count.lock().await;
+            if *count == 0
+                || *incoming == 0
+                || count.saturating_add(*incoming) > u32::from(self.item.components.max_stack_size)
+            {
+                return false;
+            }
+            *count += *incoming;
+            *incoming = 0;
+            self.item_age.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.send_meta_packet().await;
+        true
+    }
+
     pub async fn new(entity: Entity, item_id: u16, count: u32) -> Self {
         entity
             .set_velocity(Vector3::new(
@@ -66,6 +87,9 @@ impl ItemEntity {
 
 #[async_trait]
 impl EntityBase for ItemEntity {
+    fn dropped_item(&self) -> Option<&Self> {
+        Some(self)
+    }
     async fn tick(&self, _server: &Server) {
         self.physics
             .lock()
@@ -80,7 +104,11 @@ impl EntityBase for ItemEntity {
         let age = self
             .item_age
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if age % 8 == 0 {
+        let hopper = &pumpkin_config::advanced_config().hopper;
+        if hopper.enabled
+            && hopper.pickup_interval_ticks != 0
+            && age % u32::from(hopper.pickup_interval_ticks) == 0
+        {
             let world = self.entity.world.read().await.clone();
             let pos = self.entity.block_pos.load();
             let carts: Vec<_> = world
@@ -174,7 +202,11 @@ impl EntityBase for ItemEntity {
                 break;
             }
         }
-        if age >= 6000 {
+        if age
+            >= pumpkin_config::advanced_config()
+                .performance
+                .item_despawn_rate
+        {
             self.entity.remove().await;
         }
     }

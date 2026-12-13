@@ -6,5 +6,6 @@ use pumpkin_util::math::vector3::Vector3;
 #[packet(PLAY_MOVE_PLAYER_POS)]
 pub struct SPlayerPosition {
     pub position: Vector3<f64>,
+    #[serde(deserialize_with = "super::read_ground")]
     pub ground: bool,
 }

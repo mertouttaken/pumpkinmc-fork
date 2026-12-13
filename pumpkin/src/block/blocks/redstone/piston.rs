@@ -111,7 +111,11 @@ async fn movement(
             continue;
         }
         seen.insert(pos);
-        if seen.len() > 12 {
+        if seen.len()
+            > pumpkin_config::advanced_config()
+                .performance
+                .piston_push_limit
+        {
             return None;
         }
         group.push((pos, s.id));

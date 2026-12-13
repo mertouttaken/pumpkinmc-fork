@@ -168,7 +168,12 @@ impl CommandDispatcher {
         let raw_args: Vec<&str> = parts.rev().collect();
 
         if !self.commands.contains_key(key) {
-            return Err(GeneralCommandIssue(format!("Command {key} does not exist")));
+            return Err(GeneralCommandIssue(
+                pumpkin_config::advanced_config()
+                    .messages
+                    .unknown_command
+                    .replace("{command}", key.as_ref()),
+            ));
         }
 
         let Some(permission) = self.permissions.get(key) else {

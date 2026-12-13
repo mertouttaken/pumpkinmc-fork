@@ -470,7 +470,7 @@ impl Player {
                 if mouse_click == MouseClick::Right && !taking_crafted {
                     let mut slots = container.all_slots();
                     if let Some(target) = slots.get_mut(slot)
-                        && crate::net::workstations::bundle(&mut carried_item, target)
+                        && self.bundle_click(slot, &mut carried_item, target)
                     {
                         return Ok(());
                     }

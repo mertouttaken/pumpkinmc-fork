@@ -40,6 +40,7 @@ pub(crate) mod blocks;
 pub(crate) mod fixtures;
 pub mod pumpkin_block;
 pub mod registry;
+pub mod spawner;
 pub(crate) mod storage;
 
 #[must_use]

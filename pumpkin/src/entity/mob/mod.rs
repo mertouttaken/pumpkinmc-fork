@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
+use super::ai::goal::target_goal::TargetGoal;
 use async_trait::async_trait;
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::vector3::Vector3;
 use tokio::sync::Mutex;
-use zombie::Zombie;
 
 use crate::{server::Server, world::World};
 
@@ -65,6 +65,7 @@ fn ground_physics_excludes_fliers_fish_and_players() {
 }
 
 pub struct MobEntity {
+    pub(crate) fuse: std::sync::atomic::AtomicU8,
     pub shell: super::shulker::Shell,
     pub ride: Mutex<super::riding::Ride>,
     pub animal: Mutex<super::animals::Animal>,
@@ -198,6 +199,11 @@ impl EntityBase for MobEntity {
                 *running = goal.can_start(self).await;
             }
         }
+        drop(goals);
+        if self.fuse.load(Relaxed) >= 30 {
+            super::ai::goal::target_goal::detonate(self, server).await;
+            return;
+        }
         let mut navigator = self.navigator.lock().await;
         navigator.tick(&self.living_entity).await;
     }
@@ -243,6 +249,7 @@ pub async fn from_type(
 pub(super) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
     let mob = MobEntity {
+        fuse: Default::default(),
         shell: Default::default(),
         ride: Default::default(),
         animal: Default::default(),
@@ -250,13 +257,8 @@ pub(super) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
         goals: Mutex::new(vec![]),
         navigator: Mutex::new(Navigator::default()),
     };
-    match entity_type {
-        EntityType::ZOMBIE
-        | EntityType::HUSK
-        | EntityType::ZOMBIE_VILLAGER
-        | EntityType::DROWNED => Zombie::make(&mob).await,
-        // TODO
-        _ => (),
+    if let Some(range) = TargetGoal::range_for(entity_type.resource_name) {
+        mob.goal(TargetGoal::new(range)).await;
     }
     Arc::new(mob)
 }

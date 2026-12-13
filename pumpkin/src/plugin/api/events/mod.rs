@@ -1,6 +1,8 @@
 use std::any::Any;
 
 pub mod block;
+pub mod gameplay;
+pub mod network;
 pub mod player;
 pub mod server;
 pub mod world;

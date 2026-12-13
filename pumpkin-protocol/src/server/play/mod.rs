@@ -79,3 +79,24 @@ pub struct SVehicleMove {
     pub pitch: f32,
     pub ground: bool,
 }
+
+/// Protocol 769 packs onGround in bit 0 and horizontal collision in bit 1.
+/// Existing movement handlers only consume the ground flag.
+fn read_ground<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    let flags: u8 = serde::Deserialize::deserialize(input)?;
+    Ok(flags & 1 != 0)
+}
+
+#[cfg(test)]
+mod movement_tests {
+    use super::SSetPlayerGround;
+    use crate::ServerPacket;
+
+    #[test]
+    fn horizontal_collision_is_independent_of_ground_contact() {
+        for (flags, expected) in [(0_u8, false), (1, true), (2, false), (3, true)] {
+            let packet = SSetPlayerGround::read(&[flags][..]).unwrap();
+            assert_eq!(packet.on_ground, expected);
+        }
+    }
+}

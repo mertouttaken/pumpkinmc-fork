@@ -120,7 +120,7 @@ async fn ban_ip(sender: &CommandSender, server: &Server, target: &str, reason: O
             "commands.banip.success",
             [
                 TextComponent::text(target_ip.to_string()),
-                TextComponent::text(reason),
+                TextComponent::text(reason.clone()),
             ],
         ))
         .await;
@@ -137,9 +137,11 @@ async fn ban_ip(sender: &CommandSender, server: &Server, target: &str, reason: O
 
     for target in affected {
         target
-            .kick(TextComponent::translate(
-                "multiplayer.disconnect.ip_banned",
-                [],
+            .kick(TextComponent::text(
+                pumpkin_config::advanced_config()
+                    .messages
+                    .ip_banned
+                    .replace("{reason}", &reason),
             ))
             .await;
     }

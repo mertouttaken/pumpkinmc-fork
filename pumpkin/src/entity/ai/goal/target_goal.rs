@@ -14,27 +14,54 @@ use pumpkin_util::{
 use pumpkin_world::block::registry::get_block_collision_shapes;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use pumpkin_data::{entity::EntityType, sound::Sound};
+use pumpkin_protocol::client::play::{EquipmentSlot, MetaDataType, Metadata};
+use pumpkin_protocol::codec::var_int::VarInt;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+#[derive(Default)]
+struct Focus {
+    id: Option<uuid::Uuid>,
+    lost: u8,
+    ticks: u32,
+    last_seen: Option<Vector3<f64>>,
+}
+
 pub struct TargetGoal {
+    focus: tokio::sync::Mutex<Focus>,
     cooldown: AtomicU8,
     range: f64,
 }
 
 impl TargetGoal {
+    pub fn range_for(name: &str) -> Option<f64> {
+        Some(match name {
+            "zombie" | "husk" | "zombie_villager" | "drowned" => 35.,
+            "skeleton" | "stray" | "bogged" | "pillager" | "vindicator" | "ravager"
+            | "piglin_brute" | "blaze" => 32.,
+            "creeper" | "spider" | "cave_spider" | "wither_skeleton" | "silverfish"
+            | "endermite" | "zoglin" | "hoglin" | "vex" | "phantom" | "guardian"
+            | "elder_guardian" | "slime" | "magma_cube" => 16.,
+            _ => return None,
+        })
+    }
     #[must_use]
     pub fn new(range: f64) -> Self {
         Self {
+            focus: Default::default(),
             cooldown: AtomicU8::new(0),
             range,
         }
     }
 }
 
-fn attack_damage(difficulty: &Difficulty) -> f32 {
+fn scaled_damage(base: f32, difficulty: &Difficulty) -> f32 {
     match difficulty {
         Difficulty::Peaceful => 0.0,
-        Difficulty::Easy => 2.5,
-        Difficulty::Normal => 3.0,
-        Difficulty::Hard => 4.5,
+        Difficulty::Easy => (base * 0.5 + 1.).min(base),
+        Difficulty::Normal => base,
+        Difficulty::Hard => base * 1.5,
     }
 }
 
@@ -75,25 +102,54 @@ fn intersects(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingBox) -> bool {
 }
 
 async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bool {
-    for x in a.x.min(b.x).floor() as i32..=a.x.max(b.x).floor() as i32 {
-        for z in a.z.min(b.z).floor() as i32..=a.z.max(b.z).floor() as i32 {
-            for y in (a.y.min(b.y).floor() as i32 - 1).max(-64)..=a.y.max(b.y).floor() as i32 {
-                let pos = BlockPos::new(x, y, z);
-                let Ok(state) = world.get_block_state_id(&pos).await else {
+    // Traverse only voxels crossed by the sight line. Include fences below each voxel.
+    let d = b.sub(&a);
+    let mut cell = [a.x.floor() as i32, a.y.floor() as i32, a.z.floor() as i32];
+    let mut step = [0; 3];
+    let mut edge = [f64::INFINITY; 3];
+    let mut interval = edge;
+    for (i, (start, delta)) in [(a.x, d.x), (a.y, d.y), (a.z, d.z)].into_iter().enumerate() {
+        if delta.abs() < 1e-10 {
+            continue;
+        }
+        step[i] = if delta > 0. { 1 } else { -1 };
+        edge[i] = (f64::from(cell[i] + step[i].max(0)) - start) / delta;
+        interval[i] = 1. / delta.abs();
+    }
+    loop {
+        for y in [cell[1], cell[1] - 1] {
+            if y < -64 {
+                continue;
+            }
+            let pos = BlockPos::new(cell[0], y, cell[2]);
+            let Some(state) = crate::entity::ai::path::loaded_state(world, pos).await else {
+                return false;
+            };
+            if state == 0 {
+                continue;
+            }
+            let base = BoundingBox::from_block_raw(&pos);
+            for shape in get_block_collision_shapes(state).unwrap_or_default() {
+                if intersects(
+                    a,
+                    b,
+                    &base.offset(BoundingBox::new_array(shape.min, shape.max)),
+                ) {
                     return false;
-                };
-                let base = BoundingBox::from_block_raw(&pos);
-                for shape in get_block_collision_shapes(state).unwrap_or_default() {
-                    if intersects(
-                        a,
-                        b,
-                        &base.offset(BoundingBox::new_array(shape.min, shape.max)),
-                    ) {
-                        return false;
-                    }
                 }
             }
         }
+        let mut axis = 0;
+        for i in 1..3 {
+            if edge[i] < edge[axis] {
+                axis = i;
+            }
+        }
+        if edge[axis] > 1. {
+            break;
+        }
+        cell[axis] += step[axis];
+        edge[axis] += interval[axis];
     }
     true
 }
@@ -113,39 +169,180 @@ impl Goal for TargetGoal {
         let attacker = mob.get_entity();
         let pos = attacker.pos.load();
         let world = attacker.world.read().await.clone();
-        let Some(target) = world
+        let name = attacker.entity_type.resource_name;
+        let ranged = matches!(name, "skeleton" | "stray" | "bogged" | "pillager" | "blaze");
+        let mut focus = self.focus.lock().await;
+        if focus.ticks == 0 && ranged && name != "blaze" {
+            use pumpkin_data::item::Item;
+            mob.living_entity
+                .send_equipment_changes(&[(
+                    EquipmentSlot::MainHand,
+                    pumpkin_world::item::ItemStack::new(
+                        1,
+                        if name == "pillager" {
+                            Item::CROSSBOW
+                        } else {
+                            Item::BOW
+                        },
+                    ),
+                )])
+                .await;
+        }
+        focus.ticks = focus.ticks.wrapping_add(1);
+        if focus.id.is_none() && focus.ticks % 10 != 1 && mob.fuse.load(Relaxed) == 0 {
+            return;
+        }
+        let mut candidates: Vec<_> = world
             .get_nearby_players(pos, self.range)
             .await
             .into_values()
             .filter(|p| eligible(p))
-            .min_by(|a, b| {
-                pos.squared_distance_to_vec(a.position())
-                    .total_cmp(&pos.squared_distance_to_vec(b.position()))
-            })
-        else {
+            .collect();
+        candidates.sort_by(|a, b| {
+            pos.squared_distance_to_vec(a.position())
+                .total_cmp(&pos.squared_distance_to_vec(b.position()))
+        });
+        let eye = pos.add_raw(0., f64::from(attacker.standing_eye_height), 0.);
+        let mut selected = None;
+        for p in candidates {
+            let tracking = focus.id == Some(p.gameprofile.id);
+            if focus.id.is_some() && !tracking || p.abilities.lock().await.invulnerable {
+                continue;
+            }
+            let dest = p.position();
+            let dist = pos.squared_distance_to_vec(dest);
+            let check = !tracking
+                || dist < 9.
+                || name == "creeper"
+                || ranged && wait <= 1
+                || focus.ticks % 5 == 0;
+            let seen = if check {
+                visible(
+                    &world,
+                    eye,
+                    dest.add_raw(0., f64::from(p.get_entity().standing_eye_height), 0.),
+                )
+                .await
+            } else {
+                focus.lost == 0
+            };
+            if !seen && (!tracking || focus.lost >= 60) {
+                continue;
+            }
+            if seen {
+                focus.last_seen = Some(dest);
+                focus.lost = 0;
+            } else {
+                focus.lost += 1;
+            }
+            if !tracking && ranged {
+                self.cooldown.store(20, Relaxed);
+            }
+            focus.id = Some(p.gameprofile.id);
+            selected = Some((p, dist, seen));
+            break;
+        }
+        if name == "creeper" {
+            let fuse = mob.fuse.load(Relaxed);
+            let prime = selected
+                .as_ref()
+                .is_some_and(|(_, d, seen)| *seen && *d < if fuse > 0 { 49. } else { 9. });
+            if prime && fuse == 0 {
+                attacker.play_sound(Sound::EntityCreeperPrimed).await;
+            }
+            if prime || fuse > 0 {
+                let next = if prime { fuse + 1 } else { fuse - 1 };
+                mob.fuse.store(next, Relaxed);
+                if next == 1 || next == 0 || next == 2 || !prime {
+                    attacker
+                        .send_meta_data(&[Metadata::new(
+                            16,
+                            MetaDataType::Integer,
+                            VarInt(if prime { 1 } else { -1 }),
+                        )])
+                        .await;
+                }
+                if prime {
+                    mob.navigator.lock().await.cancel();
+                    return;
+                }
+            }
+        }
+        let Some((target, dist, seen)) = selected else {
+            focus.id = None;
+            focus.lost = 0;
+            focus.last_seen = None;
             return;
         };
-        if target.abilities.lock().await.invulnerable {
-            return;
-        }
-        let dest = target.position();
-        mob.navigator.lock().await.set_progress(NavigatorGoal {
-            current_progress: pos,
-            destination: dest,
-            speed: 0.1,
-        });
-        if wait > 1 || pos.squared_distance_to_vec(dest) > 1.65 * 1.65 {
-            return;
-        }
+        let dest = focus.last_seen.unwrap_or(pos);
         let victim = target.get_entity();
-        let mut a = pos;
-        let mut b = dest;
-        a.y += f64::from(attacker.standing_eye_height);
-        b.y += f64::from(victim.standing_eye_height);
-        if !visible(&world, a, b).await || !eligible(&target) {
+        if focus.ticks % 4 == 1 {
+            attacker
+                .look_at(dest.add_raw(
+                    0.,
+                    f64::from(victim.standing_eye_height) - f64::from(attacker.standing_eye_height),
+                    0.,
+                ))
+                .await;
+        }
+        let mut navigator = mob.navigator.lock().await;
+        navigator.cancel();
+        let speed = match name {
+            "spider" | "cave_spider" => 0.29,
+            "vindicator" | "endermite" | "piglin_brute" => 0.3,
+            "creeper" => 0.25,
+            "zombie" | "husk" | "drowned" | "zombie_villager" => 0.22,
+            _ => 0.23,
+        };
+        if !seen || !ranged || dist > 225. {
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: dest,
+                speed,
+            });
+        } else if dist < 36. {
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: pos.add(&pos.sub(&dest)),
+                speed: 0.13,
+            });
+        }
+        drop(navigator);
+        if !seen || self.cooldown.load(Relaxed) > 1 || !eligible(&target) || name == "creeper" {
             return;
         }
-        self.cooldown.store(20, Ordering::Relaxed);
+        if ranged {
+            if dist <= 225. {
+                self.cooldown.store(
+                    if name == "pillager" {
+                        50
+                    } else if BASIC_CONFIG.default_difficulty == Difficulty::Hard {
+                        20
+                    } else {
+                        40
+                    },
+                    Relaxed,
+                );
+                shoot(mob, eye, dest).await;
+            }
+            return;
+        }
+        let width = f64::from(attacker.bounding_box_size.load().width);
+        let reach = 1.1 + width * 0.5 + f64::from(victim.bounding_box_size.load().width) * 0.5;
+        if dist > reach * reach {
+            return;
+        }
+        self.cooldown.store(20, Relaxed);
+        let base = match name {
+            "spider" | "cave_spider" | "silverfish" | "endermite" | "phantom" => 2.,
+            "wither_skeleton" => 8.,
+            "ravager" => 12.,
+            "hoglin" | "zoglin" | "vex" | "guardian" => 6.,
+            "vindicator" | "piglin_brute" => 13.,
+            "elder_guardian" => 8.,
+            "slime" | "magma_cube" => 4.,
+            _ => 3.,
+        };
         world
             .broadcast_packet_all(&CEntityAnimation::new(
                 attacker.entity_id.into(),
@@ -154,7 +351,7 @@ impl Goal for TargetGoal {
             .await;
         if target
             .damage(
-                attack_damage(&BASIC_CONFIG.default_difficulty),
+                scaled_damage(base, &BASIC_CONFIG.default_difficulty),
                 DamageType::MOB_ATTACK,
             )
             .await
@@ -190,7 +387,98 @@ mod tests {
     }
     #[test]
     fn peaceful_disables_damage() {
-        assert_eq!(attack_damage(&Difficulty::Peaceful), 0.);
-        assert_eq!(attack_damage(&Difficulty::Normal), 3.);
+        assert_eq!(scaled_damage(3., &Difficulty::Peaceful), 0.);
+        assert_eq!(scaled_damage(3., &Difficulty::Normal), 3.);
+    }
+}
+
+async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>) {
+    let e = mob.get_entity();
+    let world = e.world.read().await.clone();
+    let fire = e.entity_type == EntityType::BLAZE;
+    let start = eye.add_raw(0., -0.1, 0.);
+    let mut aim = target.add_raw(0., 0.8, 0.).sub(&start);
+    let speed = if fire { 1. } else { 1.6 };
+    if !fire {
+        aim.y += 0.025 * (aim.x.hypot(aim.z) / speed).powi(2);
+    }
+    let scale = speed / aim.length().max(0.01);
+    let spread = match BASIC_CONFIG.default_difficulty {
+        Difficulty::Hard => 0.03,
+        Difficulty::Normal => 0.07,
+        _ => 0.11,
+    };
+    let jitter = || (rand::random::<f64>() - rand::random::<f64>()) * spread;
+    let v = aim
+        .multiply(scale, scale, scale)
+        .add_raw(jitter(), jitter(), jitter());
+    let entity = world.create_entity(
+        start,
+        if fire {
+            EntityType::SMALL_FIREBALL
+        } else {
+            EntityType::ARROW
+        },
+    );
+    entity
+        .spawn_data
+        .store(e.entity_id + i32::from(!fire), Relaxed);
+    entity.velocity.store(v);
+    entity.set_rotation(
+        v.x.atan2(v.z).to_degrees() as f32,
+        v.y.atan2(v.x.hypot(v.z)).to_degrees() as f32,
+    );
+    world
+        .spawn_entity(Arc::new(crate::entity::shots::Shot {
+            entity,
+            owner: e.entity_id,
+            pickup: None,
+            damage: if fire { 5. } else { 4. },
+            age: Default::default(),
+        }))
+        .await;
+    e.play_sound(if fire {
+        Sound::EntityBlazeShoot
+    } else {
+        Sound::EntityArrowShoot
+    })
+    .await;
+}
+
+pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
+    let e = mob.get_entity();
+    let world = e.world.read().await.clone();
+    let pos = e.pos.load();
+    e.remove().await;
+    e.play_sound(Sound::EntityGenericExplode).await;
+    for p in world.get_nearby_players(pos, 6.).await.into_values() {
+        if eligible(&p)
+            && visible(
+                &world,
+                pos.add_raw(0., 0.5, 0.),
+                p.position().add_raw(0., 1., 0.),
+            )
+            .await
+        {
+            let exposure = 1. - (pos.squared_distance_to_vec(p.position()).sqrt() / 6.) as f32;
+            let damage = (21. * (exposure * exposure + exposure) + 1.).floor();
+            p.damage(
+                scaled_damage(damage, &BASIC_CONFIG.default_difficulty),
+                DamageType::EXPLOSION,
+            )
+            .await;
+        }
+    }
+    // The block explosion routine assumes all sampled heights are in bounds.
+    if world
+        .get_block_state(&e.block_pos.load().offset(Vector3::new(0, -7, 0)))
+        .await
+        .is_ok()
+        && world
+            .get_block_state(&e.block_pos.load().offset(Vector3::new(0, 7, 0)))
+            .await
+            .is_ok()
+    {
+        world.explode(server, pos, 3.).await;
     }
 }

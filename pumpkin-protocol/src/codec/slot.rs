@@ -87,6 +87,19 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
         4 | 19 => {
             byte!();
         }
+        // Item name for typed spawners, encoded as an unnamed NBT string.
+        6 => {
+            if byte!() != 8 {
+                return Err(de::Error::custom("unsupported item name format"));
+            }
+            let len = u16::from_be_bytes([byte!(), byte!()]);
+            if len > 4096 {
+                return Err(de::Error::custom("item name too long"));
+            }
+            for _ in 0..len {
+                byte!();
+            }
+        }
         15 | 16 | 18 | 30 => {}
         10 | 33 => {
             for _ in 0..var!(256) {

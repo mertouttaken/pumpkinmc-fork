@@ -55,6 +55,17 @@ impl EntityBase for TNTEntity {
         let fuse = self.fuse.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         if fuse == 0 {
             self.entity.remove().await;
+            if crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
+                entity_id: self.entity.entity_id,
+                position: self.entity.pos.load(),
+                power: self.power,
+                cancelled: false,
+            })
+            .await
+            .cancelled
+            {
+                return;
+            }
             self.entity
                 .world
                 .read()

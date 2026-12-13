@@ -51,3 +51,7 @@
 - Graceful shutdown saves supported animals, stands and vehicles to pumpkin-mobs-v1.json. Back it up with the world. Use sneak-interact or mounted inventory for tamed horses. Horse menus support mouse clicks.
 - The storage round trip passed in an isolated world. Shulker box storage uses component 62 and the furnace sidecar. Bone meal and daylight calculations approximate vanilla. Gameplay is unverified.
 - Shulkers use shell protection, target tracking, homing projectiles, levitation and relocation. Maps sample loaded chunks with approximate colors. Back up pumpkin-maps-v1.json. Isolated save round trip passed for a shulker and locked map.
+- See docs/settings-1.21.4.md for runtime tuning and docs/protocol-1.21.4.md for the 234-entry protocol audit. Play packet hooks use the Rust event bus. Signed command verification and full Spigot compatibility remain incomplete.
+- Use the Java 1.21.4 BaseSpawner defaults. The initial delay is 20 ticks. Back up pumpkin-spawners-v1.json with the world. The level-two command /spawner give <player> <mob> <count> uses an item name component to preserve the mob on placement.
+- Keep player contact pushes disabled by default. Entity tracking uses non-player ranges. Chunk mob limits gate new spawns without deleting restored or migrating mobs. ZOMBIE defaults to 100 per chunk.
+- Prefer compile and status checks. The user handles gameplay testing unless a targeted check is necessary.

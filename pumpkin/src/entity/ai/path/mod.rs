@@ -16,12 +16,23 @@ pub struct Navigator {
     current_goal: Option<NavigatorGoal>,
     vertical_speed: f64,
     drift: [f64; 2],
+    detour: u8,
+    side: f64,
 }
 
 pub struct NavigatorGoal {
     pub current_progress: Vector3<f64>,
     pub destination: Vector3<f64>,
     pub speed: f64,
+}
+
+pub(crate) async fn loaded_state(world: &crate::world::World, at: BlockPos) -> Option<u16> {
+    let (key, relative) = at.chunk_and_chunk_relative_position();
+    let chunk = world.level.try_get_chunk(key)?.value().clone();
+    let guard = chunk.read().await;
+    guard
+        .blocks
+        .get_block(ChunkRelativeBlockCoordinates::from(relative))
 }
 
 impl Navigator {
@@ -36,6 +47,48 @@ impl Navigator {
     pub async fn tick(&mut self, living: &LivingEntity) {
         let entity = &living.entity;
         if !crate::entity::mob::walks(entity.entity_type) {
+            if let Some(goal) = self.current_goal.take() {
+                let world = entity.world.read().await.clone();
+                let pos = entity.pos.load();
+                let delta = goal.destination.sub(&pos);
+                let scale = goal.speed / delta.length().max(1.);
+                let next = pos.add(&delta.multiply(scale, scale, scale));
+                let aquatic = matches!(
+                    entity.entity_type.resource_name,
+                    "cod"
+                        | "salmon"
+                        | "squid"
+                        | "glow_squid"
+                        | "tropical_fish"
+                        | "axolotl"
+                        | "guardian"
+                        | "elder_guardian"
+                        | "dolphin"
+                        | "tadpole"
+                        | "pufferfish"
+                );
+                let height = f64::from(entity.bounding_box_size.load().height);
+                for y in [next.y, next.y + height * 0.95] {
+                    let Some(id) = loaded_state(&world, BlockPos::floored(next.x, y, next.z)).await
+                    else {
+                        return;
+                    };
+                    if aquatic
+                        && pumpkin_world::block::registry::get_block_by_state_id(id)
+                            .is_none_or(|b| b.name != "water")
+                        || !get_block_collision_shapes(id)
+                            .unwrap_or_default()
+                            .is_empty()
+                    {
+                        return;
+                    }
+                }
+                if delta.length() > 1. {
+                    entity
+                        .teleport(next, entity.yaw.load(), entity.pitch.load())
+                        .await;
+                }
+            }
             return;
         }
         living.last_pos.store(entity.pos.load());
@@ -56,6 +109,8 @@ impl Navigator {
         } else {
             ((self.vertical_speed + motion.y - gravity) * 0.98).max(-3.92)
         };
+        let world = entity.world.read().await.clone();
+        let mut steering_active = false;
         // TargetGoal renews the goal every tick. Apply gravity even without a target.
         if let Some(goal) = self.current_goal.take() {
             let x = goal.destination.x - start.x;
@@ -68,8 +123,60 @@ impl Navigator {
                     goal.speed * 0.2
                 };
                 let speed = steering.min(distance - 1.0) / distance;
-                motion.x += x * speed;
-                motion.z += z * speed;
+                let (dx, dz) = if self.detour > 0 {
+                    self.detour -= 1;
+                    (-z * self.side * speed, x * self.side * speed)
+                } else {
+                    (x * speed, z * speed)
+                };
+                let ahead = BlockPos::floored(
+                    start.x + dx * 0.9 / steering,
+                    start.y,
+                    start.z + dz * 0.9 / steering,
+                );
+                let mut safe = !started_grounded;
+                if started_grounded {
+                    for down in 0..=4 {
+                        let Some(id) =
+                            loaded_state(&world, ahead.offset(Vector3::new(0, -down, 0))).await
+                        else {
+                            break;
+                        };
+                        if id == 0 {
+                            continue;
+                        }
+                        if pumpkin_world::block::registry::get_block_by_state_id(id).is_some_and(
+                            |b| {
+                                matches!(
+                                    b.name,
+                                    "lava"
+                                        | "fire"
+                                        | "cactus"
+                                        | "magma_block"
+                                        | "sweet_berry_bush"
+                                        | "campfire"
+                                )
+                            },
+                        ) {
+                            break;
+                        }
+                        if !get_block_collision_shapes(id)
+                            .unwrap_or_default()
+                            .is_empty()
+                        {
+                            safe = true;
+                            break;
+                        }
+                    }
+                }
+                if safe {
+                    motion.x += dx;
+                    motion.z += dz;
+                    steering_active = true;
+                } else {
+                    self.detour = 10;
+                    self.side = if rand::random() { 1. } else { -1. };
+                }
             }
         }
         motion.x = motion.x.clamp(-1., 1.);
@@ -77,7 +184,6 @@ impl Navigator {
         let size = entity.bounding_box_size.load();
         let radius = f64::from(size.width) * 0.5;
         let end = start + motion;
-        let world = entity.world.read().await.clone();
         let mut shapes = Vec::new();
         // Include tall shapes below the feet and headroom for a one-block step.
         let bottom = (start.y.min(end.y).floor() as i32 - 1).max(-64);
@@ -110,6 +216,16 @@ impl Navigator {
             }
         }
         let (pos, grounded, vy) = resolve(start, motion, &size, &shapes, can_step);
+        if steering_active && grounded && (pos.x - start.x).hypot(pos.z - start.z) < 0.005 {
+            self.side = if self.detour > 0 {
+                -self.side
+            } else if rand::random() {
+                1.
+            } else {
+                -1.
+            };
+            self.detour = 14;
+        }
         self.vertical_speed = vy;
         // Friction applies from the surface the entity started this tick on.
         let drag = if can_step {
@@ -137,16 +253,19 @@ impl Navigator {
         entity.set_pos(pos);
         // Quantize endpoints separately to avoid accumulating rounding errors.
         let delta = |a: f64, b: f64| ((b * 4096.).round() - (a * 4096.).round()) as i16;
-        world
-            .broadcast_packet_all(&CUpdateEntityPos::new(
-                entity.entity_id.into(),
-                Vector3::new(
-                    delta(start.x, pos.x),
-                    delta(start.y, pos.y),
-                    delta(start.z, pos.z),
+        entity
+            .tracked(
+                &world,
+                &CUpdateEntityPos::new(
+                    entity.entity_id.into(),
+                    Vector3::new(
+                        delta(start.x, pos.x),
+                        delta(start.y, pos.y),
+                        delta(start.z, pos.z),
+                    ),
+                    grounded,
                 ),
-                grounded,
-            ))
+            )
             .await;
     }
 }

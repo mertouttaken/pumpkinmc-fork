@@ -162,6 +162,7 @@ macro_rules! init_log {
     };
 }
 
+pub static RESTART: AtomicBool = AtomicBool::new(false);
 pub static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
 pub static STOP_INTERRUPT: LazyLock<Notify> = LazyLock::new(Notify::new);
 
@@ -181,7 +182,11 @@ impl PumpkinServer {
         let server = Arc::new(Server::new());
 
         for world in &*server.worlds.read().await {
-            world.level.read_spawn_chunks(&Server::spawn_chunks()).await;
+            let info = &world.level.level_info;
+            world
+                .level
+                .read_spawn_chunks(&Server::spawn_chunks(info.spawn_x >> 4, info.spawn_z >> 4))
+                .await;
             world
                 .load_mobs()
                 .await
@@ -241,6 +246,7 @@ impl PumpkinServer {
 
     pub async fn init_plugins(&self) {
         let mut loader_lock = PLUGIN_MANAGER.lock().await;
+        loader_lock.bind_event_bus();
         loader_lock.set_server(self.server.clone());
         if let Err(err) = loader_lock.load_plugins().await {
             log::error!("{}", err);
@@ -273,17 +279,6 @@ impl PumpkinServer {
 
             let id = master_client_id;
             master_client_id = master_client_id.wrapping_add(1);
-
-            let formatted_address = if BASIC_CONFIG.scrub_ips {
-                scrub_address(&format!("{client_addr}"))
-            } else {
-                format!("{client_addr}")
-            };
-            log::info!(
-                "Accepted connection from: {} (id {})",
-                formatted_address,
-                id
-            );
 
             let mut client = Client::new(connection, client_addr, id);
             client.init();
@@ -336,16 +331,23 @@ impl PumpkinServer {
 
         log::info!("Stopped accepting incoming connections");
 
-        if let Err(e) = self
-            .server
-            .player_data_storage
-            .save_all_players(&self.server)
-            .await
+        let restarting = RESTART.load(std::sync::atomic::Ordering::Acquire);
+        let cfg = pumpkin_config::advanced_config();
+        if (!restarting || cfg.performance.save_on_restart)
+            && let Err(e) = self
+                .server
+                .player_data_storage
+                .save_all_players(&self.server)
+                .await
         {
             log::error!("Error saving all players during shutdown: {}", e);
         }
 
-        let kick_message = TextComponent::text("Server stopped");
+        let kick_message = TextComponent::text(if restarting {
+            cfg.messages.restart.clone()
+        } else {
+            cfg.messages.shutdown_message.clone()
+        });
         for player in self.server.get_all_players().await {
             player.kick(kick_message.clone()).await;
         }
@@ -417,10 +419,4 @@ fn setup_console(rl: Readline, server: Arc<Server>) {
 
         log::debug!("Stopped console commands task");
     });
-}
-
-fn scrub_address(ip: &str) -> String {
-    ip.chars()
-        .map(|ch| if ch == '.' || ch == ':' { ch } else { 'x' })
-        .collect()
 }

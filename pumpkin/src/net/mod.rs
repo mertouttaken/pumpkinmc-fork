@@ -360,6 +360,9 @@ impl Client {
     }
 
     pub async fn enqueue_packet_data(&self, packet_data: Bytes) {
+        if !crate::plugin::network::send(self, &packet_data).await {
+            return;
+        }
         if let Err(err) = self.outgoing_packet_queue_send.send(packet_data).await {
             // This is expected to fail if we are closed
             if !self.closed.load(std::sync::atomic::Ordering::Relaxed) {
@@ -394,6 +397,10 @@ impl Client {
             return;
         };
 
+        let packet_buf = Bytes::from(packet_buf);
+        if !crate::plugin::network::send(self, &packet_buf).await {
+            return;
+        }
         if let Err(err) = self
             .network_writer
             .lock()
@@ -651,9 +658,11 @@ impl Client {
 
         let mut banned_players = BANNED_PLAYER_LIST.write().await;
         if let Some(entry) = banned_players.get_entry(profile) {
-            let text = TextComponent::translate(
-                "multiplayer.disconnect.banned.reason",
-                [TextComponent::text(entry.reason.clone())],
+            let text = TextComponent::text(
+                pumpkin_config::advanced_config()
+                    .messages
+                    .banned
+                    .replace("{reason}", &entry.reason),
             );
             return Some(match entry.expires {
                 Some(expires) => text.add_child(TextComponent::translate(
@@ -670,9 +679,11 @@ impl Client {
         let mut banned_ips = BANNED_IP_LIST.write().await;
         let address = self.address.lock().await;
         if let Some(entry) = banned_ips.get_entry(&address.ip()) {
-            let text = TextComponent::translate(
-                "multiplayer.disconnect.banned_ip.reason",
-                [TextComponent::text(entry.reason.clone())],
+            let text = TextComponent::text(
+                pumpkin_config::advanced_config()
+                    .messages
+                    .ip_banned
+                    .replace("{reason}", &entry.reason),
             );
             return Some(match entry.expires {
                 Some(expires) => text.add_child(TextComponent::translate(
@@ -685,6 +696,17 @@ impl Client {
             });
         }
 
+        let cfg = pumpkin_config::advanced_config();
+        if cfg.whitelist.enabled
+            && !cfg.whitelist.players.iter().any(|value| {
+                value.eq_ignore_ascii_case(&profile.name)
+                    || uuid::Uuid::parse_str(value).ok() == Some(profile.id)
+            })
+        {
+            return Some(TextComponent::text(
+                cfg.messages.whitelist.replace("{player}", &profile.name),
+            ));
+        }
         None
     }
 
@@ -718,4 +740,5 @@ pub enum EncryptionError {
     SharedWrongLength,
 }
 
+pub(crate) mod extra_play;
 pub(crate) mod workstations;

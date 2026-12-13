@@ -88,6 +88,19 @@ pub fn advanced_config() -> &'static AdvancedConfiguration {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct AdvancedConfiguration {
+    pub spawn_limits: SpawnLimits,
+    pub spawner: SpawnerSettings,
+    pub chunk_mob_limits: ChunkMobLimits,
+    pub entity_tracking_range: EntityTrackingRange,
+    pub performance: Performance,
+    pub merge_radius: MergeRadius,
+    pub entity_activation_range: EntityActivationRange,
+    pub wake_up_inactive: WakeUpInactive,
+    pub chunk_gc: ChunkGc,
+    pub ticks_per: TicksPer,
+    pub messages: Messages,
+    pub whitelist: Whitelist,
+    pub hopper: HopperConfig,
     pub logging: LoggingConfig,
     pub resource_pack: ResourcePackConfig,
     pub chunk: ChunkConfig,
@@ -224,6 +237,50 @@ impl LoadConfiguration for AdvancedConfiguration {
     }
 
     fn validate(&self) {
+        let s = &self.spawner;
+        assert!(
+            s.min_spawn_delay >= 0
+                && s.max_spawn_delay >= s.min_spawn_delay
+                && (0..=128).contains(&s.required_player_range)
+                && (0..=32).contains(&s.spawn_range)
+                && (0..=128).contains(&s.spawn_count)
+                && s.max_nearby_entities >= 0,
+            "Invalid spawner configuration"
+        );
+        let t = &self.entity_tracking_range;
+        assert!(
+            (1..=1200).contains(&t.update_interval_ticks)
+                && (0..=64).contains(&t.hysteresis)
+                && [
+                    t.animals, t.monsters, t.items, t.vehicles, t.displays, t.other
+                ]
+                .iter()
+                .all(|v| (1..=512).contains(v))
+        );
+        let p = &self.performance;
+        assert!(
+            p.max_unacked_chunk_batches > 0
+                && p.trident_despawn_rate > 0
+                && p.mob_spawner_tick_rate <= 1000
+                && p.piston_push_limit <= 64
+                && p.breeding_delay_ticks >= 0
+        );
+        assert!(
+            p.chunk_tasks_per_tick > 0
+                && p.mob_spawn_range <= 32
+                && p.item_despawn_rate > 0
+                && p.arrow_despawn_rate > 0
+        );
+        assert!(
+            [self.merge_radius.item, self.merge_radius.exp]
+                .iter()
+                .all(|r| (0.0..=32.0).contains(r))
+        );
+        assert!(
+            self.hopper.items_per_second.is_finite()
+                && (0.0..=1280.0).contains(&self.hopper.items_per_second),
+            "hopper.items_per_second must be between 0 and 1280"
+        );
         self.resource_pack.validate()
     }
 }
@@ -250,6 +307,254 @@ impl LoadConfiguration for BasicConfiguration {
                 self.encryption,
                 "When online mode is enabled, encryption must be enabled"
             )
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub struct HopperConfig {
+    pub enabled: bool,
+    pub items_per_second: f64,
+    pub pickup_interval_ticks: u16,
+    pub disable_move_event: bool,
+}
+impl Default for HopperConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            items_per_second: 2.5,
+            pickup_interval_ticks: 8,
+            disable_move_event: false,
+        }
+    }
+}
+impl HopperConfig {
+    /// Fractional rates accumulate across ticks. Missed transfers do not build up a backlog.
+    pub fn budget(&self, tick: i64, tps: f32) -> usize {
+        if !self.enabled || self.items_per_second <= 0. || tick <= 0 {
+            return 0;
+        }
+        let rate = self.items_per_second / f64::from(tps.max(1.));
+        ((tick as f64 * rate).floor() - ((tick - 1) as f64 * rate).floor()) as usize
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Whitelist {
+    pub enabled: bool,
+    pub players: Vec<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Messages {
+    pub server_full: String,
+    pub restart: String,
+    pub unsupported_version: String,
+    pub shutdown_message: String,
+    pub unknown_command: String,
+    pub whitelist: String,
+    pub banned: String,
+    pub ip_banned: String,
+}
+impl Default for Messages {
+    fn default() -> Self {
+        Self {
+            server_full: "Sunucu dolu.".into(),
+            restart: "Sunucu yeniden başlatılıyor.".into(),
+            unsupported_version: "Desteklenmeyen sürüm. Gerekli sürüm: {version}".into(),
+            shutdown_message: "Sunucu kapatıldı.".into(),
+            unknown_command: "Bilinmeyen komut. /{command}".into(),
+            whitelist: "Sunucu whitelist modunda. İzin listesinde değilsin.".into(),
+            banned: "Sunucudan banlandın. Sebep: {reason}".into(),
+            ip_banned: "Sunucudan IP banı aldın. Sebep: {reason}".into(),
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntityTrackingRange {
+    pub enabled: bool,
+    pub player_collisions: bool,
+    pub animals: i32,
+    pub monsters: i32,
+    pub items: i32,
+    pub vehicles: i32,
+    pub displays: i32,
+    pub other: i32,
+    pub hysteresis: i32,
+    pub update_interval_ticks: u32,
+}
+impl Default for EntityTrackingRange {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            player_collisions: false,
+            animals: 48,
+            monsters: 48,
+            items: 32,
+            vehicles: 64,
+            displays: 64,
+            other: 64,
+            hysteresis: 4,
+            update_interval_ticks: 4,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Performance {
+    pub spawn_animals: bool,
+    pub spawn_monsters: bool,
+    pub trident_despawn_rate: u32,
+    pub max_unacked_chunk_batches: u8,
+    pub mob_spawner_tick_rate: u16,
+
+    pub piston_push_limit: usize,
+    pub breeding_delay_ticks: i32,
+    pub save_on_restart: bool,
+    pub mob_spawn_range: u32,
+    pub item_despawn_rate: u32,
+    pub arrow_despawn_rate: u32,
+    pub chunk_tasks_per_tick: u32,
+    pub allow_end: bool,
+}
+impl Default for Performance {
+    fn default() -> Self {
+        Self {
+            spawn_animals: true,
+            spawn_monsters: true,
+            trident_despawn_rate: 1200,
+            max_unacked_chunk_batches: 10,
+            mob_spawner_tick_rate: 1,
+
+            piston_push_limit: 12,
+            breeding_delay_ticks: 6000,
+            save_on_restart: true,
+            mob_spawn_range: 8,
+            item_despawn_rate: 6000,
+            arrow_despawn_rate: 1200,
+            chunk_tasks_per_tick: 64,
+            allow_end: true,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct MergeRadius {
+    pub item: f64,
+    pub exp: f64,
+}
+impl Default for MergeRadius {
+    fn default() -> Self {
+        Self {
+            item: 2.5,
+            exp: 3.0,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntityActivationRange {
+    pub animals: u32,
+    pub monsters: u32,
+}
+impl Default for EntityActivationRange {
+    fn default() -> Self {
+        Self {
+            animals: 32,
+            monsters: 32,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct WakeUpInactive {
+    pub animals_every: u32,
+    pub animals_for: u32,
+    pub monsters_every: u32,
+    pub monsters_for: u32,
+}
+impl Default for WakeUpInactive {
+    fn default() -> Self {
+        Self {
+            animals_every: 1200,
+            animals_for: 100,
+            monsters_every: 400,
+            monsters_for: 100,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChunkGc {
+    pub period_in_ticks: u32,
+}
+impl Default for ChunkGc {
+    fn default() -> Self {
+        Self {
+            period_in_ticks: 600,
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct TicksPer {
+    pub animal_spawns: u32,
+    pub monster_spawns: u32,
+}
+impl Default for TicksPer {
+    fn default() -> Self {
+        Self {
+            animal_spawns: 400,
+            monster_spawns: 1,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpawnLimits {
+    pub animals: usize,
+    pub monsters: usize,
+}
+impl Default for SpawnLimits {
+    fn default() -> Self {
+        Self {
+            animals: 10,
+            monsters: 70,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ChunkMobLimits(pub std::collections::BTreeMap<String, usize>);
+impl Default for ChunkMobLimits {
+    fn default() -> Self {
+        Self([("ZOMBIE".to_owned(), 100)].into())
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct SpawnerSettings {
+    pub min_spawn_delay: i16,
+    pub max_spawn_delay: i16,
+    pub spawn_count: i16,
+    pub max_nearby_entities: i16,
+    pub required_player_range: i16,
+    pub spawn_range: i16,
+}
+impl Default for SpawnerSettings {
+    fn default() -> Self {
+        Self {
+            min_spawn_delay: 200,
+            max_spawn_delay: 800,
+            spawn_count: 4,
+            max_nearby_entities: 6,
+            required_player_range: 16,
+            spawn_range: 4,
         }
     }
 }

@@ -8,5 +8,6 @@ pub struct SPlayerPositionRotation {
     pub position: Vector3<f64>,
     pub yaw: f32,
     pub pitch: f32,
+    #[serde(deserialize_with = "super::read_ground")]
     pub ground: bool,
 }

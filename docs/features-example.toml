@@ -1,0 +1,97 @@
+[hopper]
+enabled = true
+# Average items per second per hopper input and output at target TPS.
+# 2.5 = 1 item every 8 ticks at 20 TPS. Set 0 to stop transfers.
+items_per_second = 2.5
+# Ticks between ground item pickup checks. 0 disables pickup.
+pickup_interval_ticks = 8
+# Skip InventoryMoveItemEvent when true.
+disable_move_event = false
+
+[messages]
+server_full = "Sunucu dolu."
+restart = "Sunucu yeniden başlatılıyor."
+unsupported_version = "Desteklenmeyen sürüm. Gerekli sürüm: {version}"
+shutdown_message = "Sunucu kapatıldı."
+unknown_command = "Bilinmeyen komut. /{command}"
+whitelist = "Sunucu whitelist modunda. İzin listesinde değilsin."
+banned = "Sunucudan banlandın. Sebep: {reason}"
+ip_banned = "Sunucudan IP banı aldın. Sebep: {reason}"
+
+[whitelist]
+enabled = false
+# Add player names or UUIDs before enabling.
+players = []
+
+[entity_tracking_range]
+# Horizontal distances in blocks for non-player entities.
+enabled = true
+# Player contact only. Combat knockback stays enabled.
+player_collisions = false
+animals = 48
+monsters = 48
+items = 32
+vehicles = 64
+displays = 64
+other = 64
+hysteresis = 4
+update_interval_ticks = 4
+
+[performance]
+# Delays and lifetimes are in ticks. The chunk send cap applies per player.
+spawn_animals = true
+spawn_monsters = true
+trident_despawn_rate = 1200
+max_unacked_chunk_batches = 10
+mob_spawner_tick_rate = 1
+piston_push_limit = 12
+breeding_delay_ticks = 6000
+save_on_restart = true
+# Natural spawning radius in chunks, capped by simulation distance and 8.
+mob_spawn_range = 8
+item_despawn_rate = 6000
+arrow_despawn_rate = 1200
+chunk_tasks_per_tick = 64
+allow_end = true
+
+[merge_radius]
+# Blocks at drop time. Zero disables merging.
+item = 2.5
+exp = 3.0
+
+[entity_activation_range]
+animals = 32
+monsters = 32
+
+[wake_up_inactive]
+animals_every = 1200
+animals_for = 100
+monsters_every = 400
+monsters_for = 100
+
+[chunk_gc]
+period_in_ticks = 600
+
+[ticks_per]
+# Zero disables attempts for that group.
+animal_spawns = 400
+monster_spawns = 1
+
+[spawn_limits]
+# World totals for natural spawning only.
+animals = 10
+monsters = 70
+
+[chunk_mob_limits]
+# Per species, per 16x16 chunk. Zero blocks new spawns. Omit for no cap.
+ZOMBIE = 100
+# SKELETON = 50
+
+[spawner]
+# Java 1.21.4 BaseSpawner defaults. Delays in ticks, ranges in blocks.
+MinSpawnDelay = 200
+MaxSpawnDelay = 800
+SpawnCount = 4
+MaxNearbyEntities = 6
+RequiredPlayerRange = 16
+SpawnRange = 4
