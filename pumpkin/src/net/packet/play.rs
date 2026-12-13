@@ -1443,6 +1443,10 @@ impl Player {
                 self.place_vehicle(slot, &held, None).await;
                 return;
             }
+            if held.item.id == Item::MAP.id {
+                self.new_map(slot, &held).await;
+                return;
+            }
             if held.item.id == Item::FISHING_ROD.id {
                 self.fish(slot, &held).await;
                 return;

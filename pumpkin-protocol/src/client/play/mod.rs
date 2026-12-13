@@ -181,3 +181,36 @@ pub struct CHorseScreen {
     pub columns: crate::VarInt,
     pub entity: i32,
 }
+
+use pumpkin_data::packet::clientbound::PLAY_MAP_ITEM_DATA;
+#[pumpkin_macros::packet(PLAY_MAP_ITEM_DATA)]
+pub struct CMapPixels {
+    pub id: i32,
+    pub scale: u8,
+    pub locked: bool,
+    pub marker: Option<(i8, i8, u8)>,
+    pub pixels: Vec<u8>,
+}
+impl crate::ClientPacket for CMapPixels {
+    fn write_packet_data(
+        &self,
+        mut write: impl std::io::Write,
+    ) -> Result<(), crate::ser::WritingError> {
+        use crate::ser::NetworkWriteExt;
+        write.write_var_int(&crate::VarInt(self.id))?;
+        write.write_u8_be(self.scale)?;
+        write.write_bool(self.locked)?;
+        write.write_bool(true)?;
+        write.write_var_int(&crate::VarInt(i32::from(self.marker.is_some())))?;
+        if let Some((x, z, rotation)) = self.marker {
+            write.write_var_int(&crate::VarInt(0))?;
+            write.write_i8_be(x)?;
+            write.write_i8_be(z)?;
+            write.write_u8_be(rotation)?;
+            write.write_bool(false)?;
+        }
+        write.write_slice(&[128, 128, 0, 0])?;
+        write.write_var_int(&crate::VarInt(self.pixels.len() as i32))?;
+        write.write_slice(&self.pixels)
+    }
+}

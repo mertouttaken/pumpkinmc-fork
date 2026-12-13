@@ -65,6 +65,7 @@ fn ground_physics_excludes_fliers_fish_and_players() {
 }
 
 pub struct MobEntity {
+    pub shell: super::shulker::Shell,
     pub ride: Mutex<super::riding::Ride>,
     pub animal: Mutex<super::animals::Animal>,
     pub living_entity: LivingEntity,
@@ -177,6 +178,10 @@ impl EntityBase for MobEntity {
         if living.player_hit_ticks.load(Relaxed) > 0 {
             living.player_hit_ticks.fetch_sub(1, Relaxed);
         }
+        if living.entity.entity_type == EntityType::SHULKER {
+            self.shulker_tick().await;
+            return;
+        }
         self.animal_tick().await;
         if self.ride_tick().await {
             return;
@@ -197,6 +202,27 @@ impl EntityBase for MobEntity {
         navigator.tick(&self.living_entity).await;
     }
 
+    async fn damage(&self, amount: f32, kind: pumpkin_data::damage::DamageType) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let living = &self.living_entity;
+        if living.entity.entity_type != EntityType::SHULKER {
+            return living.damage(amount, kind).await;
+        }
+        let closed = !self.shell.open.load(Relaxed);
+        if closed && kind == pumpkin_data::damage::DamageType::ARROW {
+            return false;
+        }
+        let damage = if closed {
+            amount * (1. - (20. - amount * 0.5).clamp(4., 20.) / 25.)
+        } else {
+            amount
+        };
+        let hit = living.damage(damage, kind).await;
+        if hit && living.health.load() < 15. && rand::random::<u8>() % 4 == 0 {
+            self.shell.escape.store(true, Relaxed);
+        }
+        hit
+    }
     fn get_entity(&self) -> &Entity {
         &self.living_entity.entity
     }
@@ -217,6 +243,7 @@ pub async fn from_type(
 pub(super) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
     let mob = MobEntity {
+        shell: Default::default(),
         ride: Default::default(),
         animal: Default::default(),
         living_entity: LivingEntity::new(entity),

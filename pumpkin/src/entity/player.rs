@@ -647,6 +647,7 @@ impl Player {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         self.living_entity.tick(server).await;
+        self.tick_map().await;
         self.tick_fishing().await;
         self.tick_use().await;
         self.tick_potions().await;

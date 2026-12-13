@@ -43,10 +43,11 @@
 - The release built and answered the 1.21.4 status request. The user handles gameplay testing. Avoid running gameplay tests unless necessary or requested.
 - Check phase notes for menu and entity support. Beacon effects, automated processing, advanced piston behavior and full loot conditions still need work. Verify gameplay before claiming vanilla parity.
 - Phase 1 deployed. Sign text is stored in pumpkin-signs.json. Chest pairs and hoppers use the storage sidecar. Gameplay verification remains with the user.
-- Phase 2 adds enchanting, brewing, item effects, bundles, smithing and cartography outputs. Map rendering and scale persistence remain incomplete.
+- Phase 2 adds enchanting, brewing, item effects, bundles, smithing and cartography outputs. See the subsequent map update for scale and lock persistence.
 - Phase 3 adds fishing, arrows, tridents, animal interaction and armor stands. See the subsequent persistence change for supported animals.
 
 - Phase 4 release built and answered the Java 1.21.4 status request. Gameplay remains unverified.
 - Verify login configuration after registry changes. The 1.21.4 core pack needs item, entity type and enchantment tags as well as block tags. Status ping alone cannot detect missing tags.
 - Graceful shutdown saves supported animals, stands and vehicles to pumpkin-mobs-v1.json. Back it up with the world. Use sneak-interact or mounted inventory for tamed horses. Horse menus support mouse clicks.
 - The storage round trip passed in an isolated world. Shulker box storage uses component 62 and the furnace sidecar. Bone meal and daylight calculations approximate vanilla. Gameplay is unverified.
+- Shulkers use shell protection, target tracking, homing projectiles, levitation and relocation. Maps sample loaded chunks with approximate colors. Back up pumpkin-maps-v1.json. Isolated save round trip passed for a shulker and locked map.

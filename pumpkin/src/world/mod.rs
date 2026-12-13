@@ -132,6 +132,7 @@ impl PumpkinError for GetBlockError {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 pub struct World {
+    pub maps: Mutex<Vec<crate::entity::maps::Chart>>,
     pub signs: Mutex<crate::block::fixtures::Signs>,
     pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
     /// The underlying level, responsible for chunk management and terrain generation.
@@ -173,6 +174,7 @@ impl World {
         let border = Worldborder::from_level(&level.level_info);
         Self {
             level: Arc::new(level),
+            maps: Mutex::new(crate::entity::maps::load().expect("Cannot restore maps safely")),
             signs: Default::default(),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
@@ -189,6 +191,9 @@ impl World {
     }
 
     pub async fn shutdown(&self) {
+        if let Err(err) = self.save_maps().await {
+            log::error!("Cannot save maps: {err}");
+        }
         if let Err(err) = self.save_mobs().await {
             log::error!("Cannot save animals and vehicles: {err}");
         }

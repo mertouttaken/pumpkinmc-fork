@@ -238,7 +238,23 @@ impl Player {
                         let mut cursor = self.carried_item.lock().await;
                         if cursor.is_none() {
                             let mut slots = menu.all_slots();
-                            if let Some(out) = crate::net::workstations::output(&slots) {
+                            if let Some(mut out) = crate::net::workstations::output(&slots) {
+                                if size == 3
+                                    && !self
+                                        .world()
+                                        .await
+                                        .finish_map(
+                                            &mut out,
+                                            slots[1].as_ref().unwrap().item.registry_key,
+                                        )
+                                        .await
+                                {
+                                    drop(slots);
+                                    drop(cursor);
+                                    self.set_container_content(Some(menu)).await;
+                                    return Ok(());
+                                }
+
                                 *cursor = Some(out);
                                 for stack in slots[..size - 1].iter_mut() {
                                     if let Some(s) = stack.as_mut() {

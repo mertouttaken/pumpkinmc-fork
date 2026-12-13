@@ -75,7 +75,8 @@ impl World {
             };
             let e = target.get_entity();
             let kind = e.entity_type.resource_name;
-            if !super::animals::frame(kind)
+            if kind != "shulker"
+                && !super::animals::frame(kind)
                 && !vehicle(kind)
                 && kind != "armor_stand"
                 && !super::animals::animal_kind(kind)
@@ -146,7 +147,8 @@ impl World {
             let n = kind.resource_name;
             if !seen.insert(id)
                 || s.health <= 0.
-                || (!super::animals::frame(n)
+                || (n != "shulker"
+                    && !super::animals::frame(n)
                     && !vehicle(n)
                     && n != "armor_stand"
                     && !super::animals::animal_kind(n))
@@ -220,7 +222,25 @@ impl MobEntity {
         if a.age < 0 {
             meta(&mut buf, 16, MetaDataType::Boolean, true);
         }
-        if horse(n) {
+        if n == "shulker" {
+            use std::sync::atomic::Ordering::Relaxed;
+            meta(
+                &mut buf,
+                16,
+                MetaDataType::Facing,
+                pumpkin_protocol::codec::var_int::VarInt(self.shell.face.load(Relaxed) as i32),
+            );
+            meta(
+                &mut buf,
+                17,
+                MetaDataType::Byte,
+                if self.shell.open.load(Relaxed) {
+                    100i8
+                } else {
+                    0
+                },
+            );
+        } else if horse(n) {
             meta(
                 &mut buf,
                 17,

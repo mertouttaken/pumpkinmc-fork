@@ -57,9 +57,11 @@ pub type EntityId = i32;
 
 pub mod animals;
 pub mod fishing;
+pub mod maps;
 mod persistence;
 pub mod riding;
 pub mod shots;
+mod shulker;
 #[async_trait]
 pub trait EntityBase: Send + Sync {
     fn mob(&self) -> Option<&mob::MobEntity> {
@@ -477,7 +479,7 @@ impl Entity {
 
     fn tick_move(&self) {
         // Ground mob movement combines knockback and gravity in the collision solver.
-        if mob::walks(self.entity_type) {
+        if self.entity_type == EntityType::SHULKER || mob::walks(self.entity_type) {
             return;
         }
         let velo = self.velocity.load();
