@@ -55,8 +55,14 @@ mod combat;
 
 pub type EntityId = i32;
 
+pub mod animals;
+pub mod fishing;
+pub mod shots;
 #[async_trait]
 pub trait EntityBase: Send + Sync {
+    fn mob(&self) -> Option<&mob::MobEntity> {
+        None
+    }
     fn orb_packet(&self) -> Option<pumpkin_protocol::client::play::CSpawnExperienceOrb> {
         None
     }

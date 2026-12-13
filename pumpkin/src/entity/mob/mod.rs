@@ -65,6 +65,7 @@ fn ground_physics_excludes_fliers_fish_and_players() {
 }
 
 pub struct MobEntity {
+    pub animal: Mutex<super::animals::Animal>,
     pub living_entity: LivingEntity,
     pub goals: Mutex<Vec<(Arc<dyn Goal>, bool)>>,
     pub navigator: Mutex<Navigator>,
@@ -72,6 +73,9 @@ pub struct MobEntity {
 
 #[async_trait]
 impl EntityBase for MobEntity {
+    fn mob(&self) -> Option<&MobEntity> {
+        Some(self)
+    }
     async fn tick(&self, server: &Server) {
         self.living_entity.tick(server).await;
         use std::sync::atomic::Ordering::Relaxed;
@@ -79,6 +83,27 @@ impl EntityBase for MobEntity {
         if living.health.load() <= 0.0 {
             // LivingEntity increments death_time once per tick until removal.
             if living.death_time.load(Relaxed) == 1 {
+                let mut a = self.animal.lock().await;
+                let world = living.entity.world.read().await.clone();
+                let pos = living.entity.block_pos.load();
+                for stack in a.gear.iter_mut().filter_map(Option::take) {
+                    crate::block::drop_stack(&world, &pos, stack).await;
+                }
+                if a.age < 0 {
+                    return;
+                }
+                if living.entity.entity_type == EntityType::ARMOR_STAND {
+                    crate::block::drop_stack(
+                        &world,
+                        &pos,
+                        pumpkin_world::item::ItemStack::new(
+                            1,
+                            pumpkin_data::item::Item::ARMOR_STAND,
+                        ),
+                    )
+                    .await;
+                    return;
+                }
                 drops::spawn(&living.entity, living.player_hit_ticks.load(Relaxed) > 0).await;
             }
             return;
@@ -116,6 +141,7 @@ impl EntityBase for MobEntity {
         if living.player_hit_ticks.load(Relaxed) > 0 {
             living.player_hit_ticks.fetch_sub(1, Relaxed);
         }
+        self.animal_tick().await;
         let mut goals = self.goals.lock().await;
         for (goal, running) in goals.iter_mut() {
             if *running {
@@ -148,6 +174,7 @@ pub async fn from_type(
 ) -> Arc<dyn EntityBase> {
     let entity = world.create_entity(position, entity_type);
     let mob = MobEntity {
+        animal: Default::default(),
         living_entity: LivingEntity::new(entity),
         goals: Mutex::new(vec![]),
         navigator: Mutex::new(Navigator::default()),

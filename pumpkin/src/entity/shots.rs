@@ -1,0 +1,346 @@
+use super::{
+    Entity, EntityBase, enchanting::level, item::ItemEntity, living::LivingEntity, player::Player,
+};
+use crate::server::Server;
+use pumpkin_data::{damage::DamageType, entity::EntityType, item::Item, sound::Sound};
+use pumpkin_protocol::client::play::{MetaDataType, Metadata};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector3::Vector3},
+};
+use pumpkin_world::item::ItemStack;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering::Relaxed},
+};
+
+pub struct Draw {
+    slot: usize,
+    stack: ItemStack,
+    started: i32,
+}
+fn damage_data(stack: &mut ItemStack, max: u32) -> bool {
+    let old = stack.patch.added.iter().find(|v| v.0 == 3).map_or(0, |v| {
+        v.1.iter()
+            .take(5)
+            .enumerate()
+            .fold(0u32, |d, (i, b)| d | (u32::from(b & 127) << (i * 7)))
+    });
+    let mut n = old.saturating_add(1);
+    if n >= max {
+        return true;
+    }
+    let mut buf = vec![];
+    while n >= 128 {
+        buf.push((n as u8) | 128);
+        n >>= 7;
+    }
+    buf.push(n as u8);
+    stack.patch.added.retain(|v| v.0 != 3);
+    stack.patch.added.push((3, buf));
+    false
+}
+impl Player {
+    pub async fn wear(&self, slot: usize, stack: &ItemStack, max: u32) {
+        if self.gamemode.load() == GameMode::Creative
+            || rand::random::<u8>() % (1 + level(stack, "unbreaking")) != 0
+        {
+            return;
+        }
+        let mut inv = self.inventory.lock().await;
+        if let Ok(s) = inv.get_slot(slot)
+            && s.as_ref() == Some(stack)
+            && damage_data(s.as_mut().unwrap(), max)
+        {
+            *s = None;
+        }
+        drop(inv);
+        self.send_inventory().await;
+    }
+    async fn ammo(&self, consume: bool) -> bool {
+        if self.gamemode.load() == GameMode::Creative {
+            return true;
+        }
+        let mut inv = self.inventory.lock().await;
+        let Some(index) = inv.get_slot_with_item(Item::ARROW.id) else {
+            return false;
+        };
+        if consume
+            && let Ok(slot) = inv.get_slot(index)
+            && let Some(arrows) = slot
+        {
+            arrows.item_count -= 1;
+            if arrows.item_count == 0 {
+                *slot = None;
+            }
+        }
+        drop(inv);
+        if consume {
+            self.send_inventory().await;
+        }
+        true
+    }
+    pub async fn draw(&self, slot: usize, mut stack: ItemStack) {
+        let name = stack.item.registry_key;
+        if name == "crossbow"
+            && stack
+                .patch
+                .added
+                .iter()
+                .any(|v| v.0 == 39 && v.1.first().is_some_and(|n| *n > 0))
+        {
+            let mut inv = self.inventory.lock().await;
+            if inv.get_slot(slot).ok().and_then(|v| v.as_ref()) != Some(&stack) {
+                return;
+            }
+            stack.patch.added.retain(|v| v.0 != 39);
+            self.update_single_slot(&mut inv, slot, stack.clone()).await;
+            drop(inv);
+            self.shoot(stack.clone(), 1.).await;
+            self.wear(slot, &stack, 465).await;
+            return;
+        }
+        if name != "trident" && !self.ammo(false).await {
+            return;
+        }
+        *self.draw.lock().await = Some(Draw {
+            slot,
+            stack,
+            started: self.tick_counter.load(Relaxed),
+        });
+        self.hand_animation(if slot == 45 { 3 } else { 1 }).await;
+    }
+    pub async fn release_draw(&self) {
+        let Some(Draw {
+            slot,
+            mut stack,
+            started,
+        }) = self.draw.lock().await.take()
+        else {
+            return;
+        };
+        self.hand_animation(0).await;
+        let ticks = self.tick_counter.load(Relaxed).saturating_sub(started);
+        if self
+            .hand_stack(i32::from(slot == 45))
+            .await
+            .is_none_or(|(i, s)| i != slot || s != stack)
+        {
+            return;
+        }
+        match stack.item.registry_key {
+            "crossbow" => {
+                if ticks < 25 - 5 * i32::from(level(&stack, "quick_charge"))
+                    || !self.ammo(true).await
+                {
+                    return;
+                }
+                let n = Item::ARROW.id;
+                let mut bytes = vec![1, 1];
+                if n >= 128 {
+                    bytes.extend([n as u8 | 128, (n >> 7) as u8]);
+                } else {
+                    bytes.push(n as u8);
+                }
+                bytes.extend([0, 0]);
+                stack.patch.added.retain(|v| v.0 != 39);
+                stack.patch.added.push((39, bytes));
+                let mut inv = self.inventory.lock().await;
+                self.update_single_slot(&mut inv, slot, stack).await;
+            }
+            "trident" => {
+                if ticks < 10 || !self.consume_one(slot, &stack, None).await {
+                    return;
+                }
+                if self.gamemode.load() != GameMode::Creative && damage_data(&mut stack, 250) {
+                    return;
+                }
+                self.shoot(stack, 1.).await;
+            }
+            _ => {
+                let t = ticks as f64 / 20.;
+                let power = ((t * t + 2. * t) / 3.).min(1.);
+                if power < 0.1 || !self.ammo(level(&stack, "infinity") == 0).await {
+                    return;
+                }
+                self.shoot(stack.clone(), power).await;
+                self.wear(slot, &stack, 384).await;
+            }
+        }
+    }
+    async fn shoot(&self, stack: ItemStack, power: f64) {
+        let world = self.world().await;
+        let e = &self.living_entity.entity;
+        let trident = stack.item.id == Item::TRIDENT.id;
+        let crossbow = stack.item.id == Item::CROSSBOW.id;
+        let pitch = f64::from(e.pitch.load()).to_radians();
+        let yaw = f64::from(e.yaw.load()).to_radians();
+        let speed = if trident {
+            2.5
+        } else if crossbow {
+            3.15
+        } else {
+            power * 3.
+        };
+        let v = Vector3::new(
+            -yaw.sin() * pitch.cos() * speed,
+            -pitch.sin() * speed,
+            yaw.cos() * pitch.cos() * speed,
+        );
+        let entity = world.create_entity(
+            self.position().add_raw(0., 1.5, 0.),
+            if trident {
+                EntityType::TRIDENT
+            } else {
+                EntityType::ARROW
+            },
+        );
+        entity.spawn_data.store(self.entity_id() + 1, Relaxed);
+        entity.velocity.store(v);
+        let bonus = level(&stack, "power");
+        let damage = if trident {
+            8.
+        } else {
+            (speed
+                * (2.
+                    + if bonus > 0 {
+                        0.5 + f64::from(bonus) * 0.5
+                    } else {
+                        0.
+                    }))
+            .ceil() as f32
+        };
+        let pickup = if self.gamemode.load() == GameMode::Creative || level(&stack, "infinity") > 0
+        {
+            None
+        } else if trident {
+            Some(stack)
+        } else {
+            Some(ItemStack::new(1, Item::ARROW))
+        };
+        world
+            .spawn_entity(Arc::new(Shot {
+                entity,
+                owner: self.entity_id(),
+                pickup,
+                damage,
+                age: AtomicU32::new(0),
+            }))
+            .await;
+        e.play_sound(if trident {
+            Sound::ItemTridentThrow
+        } else if crossbow {
+            Sound::ItemCrossbowShoot
+        } else {
+            Sound::EntityArrowShoot
+        })
+        .await;
+    }
+}
+struct Shot {
+    entity: Entity,
+    owner: i32,
+    pickup: Option<ItemStack>,
+    damage: f32,
+    age: AtomicU32,
+}
+#[async_trait::async_trait]
+impl EntityBase for Shot {
+    fn get_entity(&self) -> &Entity {
+        &self.entity
+    }
+    fn get_living_entity(&self) -> Option<&LivingEntity> {
+        None
+    }
+    async fn damage(&self, _a: f32, _d: DamageType) -> bool {
+        false
+    }
+    async fn tick(&self, _server: &Server) {
+        let w = self.entity.world.read().await.clone();
+        let mut pos = self.entity.pos.load();
+        let v = self.entity.velocity.load();
+        let age = self.age.fetch_add(1, Relaxed);
+        let mobs: Vec<_> = w
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|e| {
+                e.get_living_entity().is_some()
+                    && e.get_entity().pos.load().squared_distance_to_vec(pos) < 64.
+            })
+            .cloned()
+            .collect();
+        let players = w.get_nearby_players(pos, 6.).await;
+        let kind = if self.entity.entity_type == EntityType::TRIDENT {
+            DamageType::TRIDENT
+        } else {
+            DamageType::ARROW
+        };
+        let steps = (v.length() * 5.).ceil().max(1.) as usize;
+        let d = 1. / steps as f64;
+        let mut hit = false;
+        let mut stop = age > 160;
+        for _ in 0..steps {
+            let next = pos.add(&v.multiply(d, d, d));
+            if w.get_block_state(&BlockPos::floored(next.x, next.y, next.z))
+                .await
+                .map_or(true, |s| !s.collision_shapes.is_empty())
+            {
+                stop = true;
+                break;
+            }
+            pos = next;
+            if let Some(target) = mobs
+                .iter()
+                .find(|e| e.get_entity().bounding_box.load().squared_magnitude(pos) < 0.04)
+            {
+                if let Some(l) = target.get_living_entity() {
+                    l.player_hit_ticks.store(100, Relaxed);
+                }
+                target.damage(self.damage, kind).await;
+                hit = true;
+                break;
+            }
+            if pumpkin_config::advanced_config().pvp.enabled
+                && let Some(target) = players.values().find(|p| {
+                    p.entity_id() != self.owner
+                        && p.gamemode.load() == GameMode::Survival
+                        && p.living_entity
+                            .entity
+                            .bounding_box
+                            .load()
+                            .squared_magnitude(pos)
+                            < 0.04
+                })
+            {
+                target.damage(self.damage, kind).await;
+                hit = true;
+                break;
+            }
+        }
+        if hit || stop {
+            self.entity.remove().await;
+            if let Some(stack) = self.pickup.clone()
+                && (!hit || stack.item.id == Item::TRIDENT.id)
+            {
+                if level(&stack, "loyalty") > 0
+                    && let Some(owner) = w.get_player_by_id(self.owner).await
+                {
+                    owner.return_stack(stack).await;
+                    return;
+                }
+                let item = Arc::new(
+                    ItemEntity::from_stack(w.create_entity(pos, EntityType::ITEM), stack).await,
+                );
+                w.spawn_entity(item.clone()).await;
+                item.send_meta_packet().await;
+            }
+        } else {
+            self.entity
+                .velocity
+                .store(v.multiply(0.99, 0.99, 0.99).add_raw(0., -0.05, 0.));
+            self.entity.teleport(pos, 0., 0.).await;
+        }
+    }
+}

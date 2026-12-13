@@ -182,7 +182,8 @@ pub struct Player {
     /// Manages the player's hunger level.
     pub absorption: AtomicCell<f32>,
     pub enchant_seed: AtomicI32,
-    pub hook: Mutex<Option<Arc<super::Entity>>>,
+    pub hook: Mutex<Option<super::fishing::Hook>>,
+    pub draw: Mutex<Option<super::shots::Draw>>,
     pub eating: Mutex<Option<super::use_item::Eating>>,
     pub hunger_manager: HungerManager,
     /// The ID of the currently open container (if any).
@@ -278,6 +279,7 @@ impl Player {
             absorption: AtomicCell::new(0.),
             enchant_seed: AtomicI32::new(rand::random()),
             hook: Mutex::new(None),
+            draw: Mutex::new(None),
             eating: Mutex::new(None),
             hunger_manager: HungerManager::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
@@ -356,7 +358,7 @@ impl Player {
     #[allow(unused_variables)]
     pub async fn remove(self: &Arc<Self>) {
         if let Some(hook) = self.hook.lock().await.take() {
-            hook.remove().await;
+            hook.entity.remove().await;
         }
         let world = self.world().await;
         world.remove_player(self, true).await;
@@ -640,6 +642,7 @@ impl Player {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         self.living_entity.tick(server).await;
+        self.tick_fishing().await;
         self.tick_use().await;
         self.tick_potions().await;
         self.hunger_manager.tick(self).await;

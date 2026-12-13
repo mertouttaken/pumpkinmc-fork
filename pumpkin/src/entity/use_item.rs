@@ -146,7 +146,7 @@ impl Player {
         true
     }
 
-    async fn hand_animation(&self, flags: i8) {
+    pub(super) async fn hand_animation(&self, flags: i8) {
         self.living_entity
             .entity
             .send_meta_data(&[Metadata::new(8, MetaDataType::Byte, flags)])

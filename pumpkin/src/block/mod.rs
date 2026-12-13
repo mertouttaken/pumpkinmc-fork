@@ -134,7 +134,7 @@ pub async fn drop_loot(
 }
 
 #[allow(dead_code)]
-async fn drop_stack(world: &Arc<World>, pos: &BlockPos, stack: ItemStack) {
+pub(crate) async fn drop_stack(world: &Arc<World>, pos: &BlockPos, stack: ItemStack) {
     let height = EntityType::ITEM.dimension[1] / 2.0;
     let pos = Vector3::new(
         f64::from(pos.0.x) + 0.5 + rand::thread_rng().gen_range(-0.25..0.25),

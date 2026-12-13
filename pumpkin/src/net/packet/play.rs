@@ -938,7 +938,12 @@ impl Player {
                 };
             }
             ActionType::Interact | ActionType::InteractAt => {
-                log::debug!("todo");
+                self.interact_mob(
+                    interact.entity_id.0,
+                    interact.hand.map_or(0, |h| h.0),
+                    interact.target_position.map(|p| p.y),
+                )
+                .await;
             }
         }
     }
@@ -1121,7 +1126,10 @@ impl Player {
                 Status::DropItemStack => {
                     self.drop_held_item(true).await;
                 }
-                Status::ShootArrowOrFinishEating => self.stop_eating().await,
+                Status::ShootArrowOrFinishEating => {
+                    self.stop_eating().await;
+                    self.release_draw().await;
+                }
                 Status::SwapItem => {
                     log::debug!("todo");
                 }
@@ -1308,6 +1316,33 @@ impl Player {
             self.launch_firework(use_item_on.hand.0, Some(p)).await;
             return Ok(());
         }
+        if stack.item.id == Item::ARMOR_STAND.id {
+            let pos = location.offset(face.to_offset());
+            for p in [pos, pos.up()] {
+                if !world
+                    .get_block_and_block_state(&p)
+                    .await
+                    .is_ok_and(|(_, s)| s.replaceable)
+                {
+                    return Ok(());
+                }
+            }
+            if self.gamemode.load() != GameMode::Adventure
+                && self.consume_one(slot_id, &stack, None).await
+            {
+                let stand = mob::from_type(
+                    EntityType::ARMOR_STAND,
+                    pos.0.to_f64().add_raw(0.5, 0., 0.5),
+                    world,
+                )
+                .await;
+                stand
+                    .get_entity()
+                    .set_rotation(entity.yaw.load() + 180., 0.);
+                world.spawn_entity(stand).await;
+            }
+            return Ok(());
+        }
         // Check if the item is a block, because not every item can be placed :D
         if let Some(block) = get_block_by_item(stack.item.id) {
             should_try_decrement = self
@@ -1372,26 +1407,11 @@ impl Player {
         }
         if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
             if held.item.id == Item::FISHING_ROD.id {
-                let mut current = self.hook.lock().await;
-                if let Some(hook) = current.take() {
-                    hook.remove().await;
-                } else {
-                    let world = self.world().await;
-                    let yaw = f64::from(_use_item.yaw).to_radians();
-                    let pitch = f64::from(_use_item.pitch).to_radians();
-                    let dir = Vector3::new(
-                        -yaw.sin() * pitch.cos(),
-                        -pitch.sin(),
-                        yaw.cos() * pitch.cos(),
-                    );
-                    let pos = self.position().add_raw(dir.x * 0.35, 1.52, dir.z * 0.35);
-                    let hook = Arc::new(world.create_entity(pos, EntityType::FISHING_BOBBER));
-                    hook.spawn_data
-                        .store(self.entity_id(), std::sync::atomic::Ordering::Relaxed);
-                    hook.velocity.store(dir.multiply(0.6, 0.6, 0.6));
-                    world.spawn_entity(hook.clone()).await;
-                    *current = Some(hook);
-                }
+                self.fish(slot, &held).await;
+                return;
+            }
+            if matches!(held.item.registry_key, "bow" | "crossbow" | "trident") {
+                self.draw(slot, held).await;
                 return;
             }
             if matches!(held.item.registry_key, "splash_potion" | "lingering_potion") {
