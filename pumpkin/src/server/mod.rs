@@ -112,6 +112,9 @@ impl Server {
         );
 
         let world_name = world_path.to_str().unwrap();
+        world.signs = Default::default();
+        *world.signs.get_mut() =
+            crate::block::fixtures::load_signs(&world_path).expect("Cannot load signs");
         let restored = furnaces::load(&world_path).expect("Cannot load furnace inventories safely");
         let container_count = restored.len() as u32;
         world.open_containers = Arc::new(RwLock::new(restored));

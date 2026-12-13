@@ -68,6 +68,74 @@ const MOVE: BlockFlags = BlockFlags::NOTIFY_LISTENERS
     .union(BlockFlags::FORCE_STATE)
     .union(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK);
 
+// Resolve the complete moving group before modifying any blocks. A solid
+// obstruction on any branch cancels the entire extension.
+async fn movement(
+    w: &World,
+    base: BlockPos,
+    first: BlockPos,
+    travel: BlockDirection,
+    pull: bool,
+) -> Option<Vec<(BlockPos, u16)>> {
+    let head = first.offset(travel.to_offset());
+    let mut todo = vec![(first, true, None)];
+    let mut group = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some((pos, required, adhesive)) = todo.pop() {
+        if pull && pos == head {
+            continue;
+        }
+        if pos == base {
+            if required {
+                return None;
+            }
+            continue;
+        }
+        if seen.contains(&pos) {
+            continue;
+        }
+        let (b, s) = w.get_block_and_block_state(&pos).await.ok()?;
+        if s.air || s.replaceable {
+            continue;
+        }
+        if matches!(
+            (adhesive, b.name),
+            (Some("slime_block"), "honey_block") | (Some("honey_block"), "slime_block")
+        ) {
+            continue;
+        }
+        if !movable(&b, &s) {
+            if required {
+                return None;
+            }
+            continue;
+        }
+        seen.insert(pos);
+        if seen.len() > 12 {
+            return None;
+        }
+        group.push((pos, s.id));
+        todo.push((pos.offset(travel.to_offset()), true, None));
+        if matches!(b.name, "slime_block" | "honey_block") {
+            for side in BlockDirection::all() {
+                if side != travel {
+                    todo.push((pos.offset(side.to_offset()), false, Some(b.name)));
+                }
+            }
+        }
+    }
+    let mut changes = Vec::new();
+    for &(p, _) in &group {
+        if !seen.contains(&p.offset(travel.opposite().to_offset())) {
+            changes.push((p, Block::AIR.default_state_id));
+        }
+    }
+    for (p, id) in group {
+        changes.push((p.offset(travel.to_offset()), id));
+    }
+    Some(changes)
+}
+
 async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     let Ok((base, state)) = world.get_block_and_block_state(pos).await else {
         return;
@@ -97,38 +165,29 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     let front = pos.offset(dir.to_offset());
     let mut changes = Vec::new();
     if powered {
-        let mut next = front;
-        let mut line = Vec::new();
-        loop {
-            let Ok((b, s)) = world.get_block_and_block_state(&next).await else {
-                return;
-            };
-            if s.air || s.replaceable {
-                break;
-            }
-            if line.len() == 12 || !movable(&b, &s) {
-                return;
-            }
-            next = next.offset(dir.to_offset());
-            line.push((next, s.id));
-        }
-        changes.extend(line.into_iter().rev());
+        let Some(line) = movement(world, *pos, front, dir, false).await else {
+            return;
+        };
+        changes.extend(line);
         changes.push((front, head_state(dir, sticky)));
     } else if world
         .get_block(&front)
         .await
         .is_ok_and(|b| b.id == Block::PISTON_HEAD.id)
     {
-        let beyond = front.offset(dir.to_offset());
-        let mut replacement = Block::AIR.default_state_id;
+        changes.push((front, Block::AIR.default_state_id));
         if sticky
-            && let Ok((b, s)) = world.get_block_and_block_state(&beyond).await
-            && movable(&b, &s)
+            && let Some(line) = movement(
+                world,
+                *pos,
+                front.offset(dir.to_offset()),
+                dir.opposite(),
+                true,
+            )
+            .await
         {
-            replacement = s.id;
-            changes.push((beyond, Block::AIR.default_state_id));
+            changes.extend(line);
         }
-        changes.push((front, replacement));
     }
     props.extended = Boolean::from_bool(powered);
     world
@@ -137,6 +196,18 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     for (at, id) in &changes {
         world.set_block_state(at, *id, MOVE).await;
     }
+    use pumpkin_data::sound::{Sound, SoundCategory};
+    world
+        .play_block_sound(
+            if powered {
+                Sound::BlockPistonExtend
+            } else {
+                Sound::BlockPistonContract
+            },
+            SoundCategory::Blocks,
+            *pos,
+        )
+        .await;
     for (at, _) in changes {
         world.update_neighbors(&at, None).await;
     }

@@ -29,8 +29,7 @@ use pumpkin_inventory::player::{
 };
 use pumpkin_macros::{block_entity, send_cancellable};
 use pumpkin_protocol::client::play::{
-    CBlockEntityData, CBlockUpdate, COpenSignEditor, CPlayerPosition, CSetContainerSlot,
-    CSetHeldItem, EquipmentSlot,
+    CBlockUpdate, COpenSignEditor, CPlayerPosition, CSetContainerSlot, CSetHeldItem, EquipmentSlot,
 };
 use pumpkin_protocol::codec::slot::Slot;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -58,7 +57,7 @@ use pumpkin_util::{
     math::{vector3::Vector3, wrap_degrees},
     text::TextComponent,
 };
-use pumpkin_world::block::interactive::sign::Sign;
+
 use pumpkin_world::block::registry::get_block_collision_shapes;
 use pumpkin_world::block::{BlockDirection, registry::get_block_by_item};
 use pumpkin_world::item::ItemStack;
@@ -638,8 +637,8 @@ impl Player {
                         entity.set_sprinting(false).await;
                     }
                 }
-                pumpkin_protocol::server::play::Action::LeaveBed
-                | pumpkin_protocol::server::play::Action::StartHorseJump
+                pumpkin_protocol::server::play::Action::LeaveBed => self.wake().await,
+                pumpkin_protocol::server::play::Action::StartHorseJump
                 | pumpkin_protocol::server::play::Action::StopHorseJump
                 | pumpkin_protocol::server::play::Action::OpenVehicleInventory => {
                     log::debug!("todo");
@@ -1213,6 +1212,14 @@ impl Player {
             .entity
             .sneaking
             .load(std::sync::atomic::Ordering::Relaxed);
+        if !sneaking || held_item.is_none() {
+            if self
+                .use_fixture(world, server, &block, location, held_item.as_ref(), slot_id)
+                .await
+            {
+                return Ok(());
+            }
+        }
         if held_item
             .as_ref()
             .is_some_and(|s| s.item.id == Item::FLINT_AND_STEEL.id)
@@ -1347,30 +1354,11 @@ impl Player {
         {
             return;
         }
-        let sign_type = if block.name.ends_with("_hanging_sign") {
-            block_entity!("hanging_sign")
-        } else {
-            block_entity!("sign")
-        };
-        let updated_sign = Sign::new(
-            sign_data.location,
-            sign_data.is_front_text,
-            [
-                sign_data.line_1,
-                sign_data.line_2,
-                sign_data.line_3,
-                sign_data.line_4,
-            ],
-        );
-
-        let mut sign_buf = Vec::new();
-        pumpkin_nbt::serializer::to_bytes_unnamed(&updated_sign, &mut sign_buf).unwrap();
+        if self.gamemode.load() == GameMode::Spectator {
+            return;
+        }
         world
-            .broadcast_packet_all(&CBlockEntityData::new(
-                sign_data.location,
-                VarInt(sign_type as i32),
-                sign_buf.into_boxed_slice(),
-            ))
+            .store_sign(sign_data, block.name.ends_with("_hanging_sign"))
             .await;
     }
 
@@ -1510,6 +1498,10 @@ impl Player {
                 }
             }
             let block = open_containers.get(&id).and_then(|c| c.get_block());
+            let trap = open_containers
+                .get(&id)
+                .filter(|v| v.get_block().is_some_and(|b| b.name == "trapped_chest"))
+                .and_then(|v| v.get_location());
             let temporary = block
                 .is_some_and(|b| matches!(b.name, "ender_chest" | "enchanting_table" | "beacon"));
             let view = if temporary {
@@ -1519,6 +1511,9 @@ impl Player {
             };
             drop(open_containers);
             self.open_container.store(None);
+            if let Some(pos) = trap {
+                self.world().await.update_neighbors(&pos, None).await;
+            }
             if let Some(view) = view
                 && view.get_block().is_some_and(|b| b.name != "ender_chest")
             {
@@ -1663,7 +1658,7 @@ impl Player {
             let previous_block_state = world.get_block_state(&block_pos).await?;
 
             if !previous_block_state.replaceable && !updateable {
-                return Ok(true);
+                return Ok(false);
             }
 
             (block_pos, &face.opposite())
@@ -1703,6 +1698,20 @@ impl Player {
         } else {
             new_state
         };
+        use pumpkin_world::block::HorizontalFacingExt;
+        let dir = self.get_player_direction().to_block_direction();
+        let Some((new_state, extra)) = crate::block::fixtures::placement(
+            world,
+            &block,
+            new_state,
+            final_block_pos,
+            dir,
+            *face,
+        )
+        .await
+        else {
+            return Ok(false);
+        };
         // At this point, we must have the new block state.
         let shapes = get_block_collision_shapes(new_state).unwrap_or_default();
         let mut intersects = false;
@@ -1727,6 +1736,14 @@ impl Player {
                 .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
                 .await;
 
+            if let Some((pos, id)) = extra {
+                world
+                    .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
+                    .await;
+            }
+            if matches!(block.name, "hopper" | "chest" | "trapped_chest") {
+                world.ensure_storage(server, final_block_pos, &block).await;
+            }
             self.send_sign_packet(block, final_block_pos, face).await;
             // The block was placed successfully, so decrement their inventory
             return Ok(true);

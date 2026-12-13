@@ -66,7 +66,7 @@ impl PumpkinBlock for ChestBlock {
         _world: Arc<World>,
         _state: BlockState,
     ) {
-        super::standard_on_broken_with_container(block, player, location, server).await;
+        let _ = (block, player, location, server); // The world splits the inventory when the state is removed.
     }
     async fn close(
         &self,

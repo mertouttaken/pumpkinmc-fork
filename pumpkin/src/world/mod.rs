@@ -132,6 +132,7 @@ impl PumpkinError for GetBlockError {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 pub struct World {
+    pub signs: Mutex<crate::block::fixtures::Signs>,
     pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
@@ -172,6 +173,7 @@ impl World {
         let border = Worldborder::from_level(&level.level_info);
         Self {
             level: Arc::new(level),
+            signs: Default::default(),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
@@ -187,6 +189,9 @@ impl World {
     }
 
     pub async fn shutdown(&self) {
+        if let Err(e) = self.save_signs().await {
+            log::error!("Cannot save signs: {e}");
+        }
         let mut info = self.level.level_info.clone();
         self.worldborder.lock().await.save(&mut info);
         self.level.shutdown_with_info(info).await;
@@ -341,6 +346,10 @@ impl World {
         };
 
         self.tick_scheduled_block_ticks().await;
+        self.tick_sleep().await;
+        if self.level_time.lock().await.world_age % 8 == 0 {
+            self.tick_hoppers(server).await;
+        }
 
         // player ticks
         for player in self.players.read().await.values() {
@@ -351,7 +360,12 @@ impl World {
 
         let mut contacts = std::collections::HashSet::new();
         for player in self.players.read().await.values() {
-            contacts.insert(player.living_entity.entity.block_pos.load());
+            let p = player.position();
+            for x in [-0.23, 0.23] {
+                for z in [-0.23, 0.23] {
+                    contacts.insert(BlockPos::floored(p.x + x, p.y, p.z + z));
+                }
+            }
         }
         for e in &entities_to_tick {
             let entity = e.get_entity();
@@ -825,7 +839,10 @@ impl World {
 
         // Teleport
         let info = &self.level.level_info;
-        let position = self.world_spawn_position().await;
+        let position = match player.bed_spawn(self).await {
+            Some(p) => p,
+            None => self.world_spawn_position().await,
+        };
         let yaw = info.spawn_angle;
         let pitch = 0.0;
 
@@ -1264,6 +1281,34 @@ impl World {
         let old_block = Block::from_state_id(replaced_block_state_id).unwrap();
         let new_block = Block::from_state_id(block_state_id).unwrap();
 
+        if old_block != new_block {
+            if old_block.name.ends_with("_sign") {
+                self.signs.lock().await.remove(position);
+            }
+            if old_block.name.ends_with("_bed") {
+                let other = crate::block::fixtures::other_half(
+                    &old_block,
+                    replaced_block_state_id,
+                    *position,
+                );
+                if let Some(other) = other
+                    && self
+                        .get_block(&other)
+                        .await
+                        .is_ok_and(|b| b.id == old_block.id)
+                {
+                    Box::pin(self.set_block_state(
+                        &other,
+                        Block::AIR.default_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                    ))
+                    .await;
+                }
+            }
+            if matches!(old_block.name, "chest" | "trapped_chest" | "hopper") {
+                self.remove_storage(*position, &old_block).await;
+            }
+        }
         // Commands and explosions can bypass the player break callback.
         if old_block != new_block
             && matches!(

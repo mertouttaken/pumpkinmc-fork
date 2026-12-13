@@ -37,8 +37,10 @@ use crate::{block::blocks::jukebox::JukeboxBlock, entity::experience_orb::Experi
 use std::sync::Arc;
 
 pub(crate) mod blocks;
+pub(crate) mod fixtures;
 pub mod pumpkin_block;
 pub mod registry;
+pub(crate) mod storage;
 
 #[must_use]
 pub fn default_registry() -> Arc<BlockRegistry> {

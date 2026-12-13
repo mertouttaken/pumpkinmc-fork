@@ -201,6 +201,9 @@ pub struct Player {
     pub start_mining_time: AtomicI32,
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
+    pub bed: AtomicCell<Option<BlockPos>>,
+    pub sleeping: AtomicCell<Option<BlockPos>>,
+    pub sleep_time: AtomicU32,
     pub mining_pos: Mutex<BlockPos>,
     /// A counter for teleport IDs used to track pending teleports.
     pub teleport_id_count: AtomicI32,
@@ -283,6 +286,9 @@ impl Player {
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
             mining: AtomicBool::new(false),
+            bed: AtomicCell::new(None),
+            sleeping: AtomicCell::new(None),
+            sleep_time: AtomicU32::new(0),
             mining_pos: Mutex::new(BlockPos(Vector3::new(0, 0, 0))),
             abilities: Mutex::new(Abilities::default()),
             gamemode: AtomicCell::new(gamemode),
@@ -580,6 +586,9 @@ impl Player {
                 // TODO: Can we check if we still need to send the chunk? Like if it's a fast moving
                 // player or something.
                 self.client.send_packet_now(&CChunkData(&chunk)).await;
+                let pos = chunk.position;
+                drop(chunk);
+                self.send_signs(pos.x, pos.z).await;
             }
             self.client
                 .send_packet_now(&CChunkBatchEnd::new(chunk_count))
@@ -1416,6 +1425,11 @@ impl Player {
 impl NBTStorage for Player {
     async fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.living_entity.write_nbt(nbt).await;
+        if let Some(pos) = self.bed.load() {
+            nbt.put_int("SpawnX", pos.0.x);
+            nbt.put_int("SpawnY", pos.0.y);
+            nbt.put_int("SpawnZ", pos.0.z);
+        }
         self.inventory.lock().await.write_nbt(nbt).await;
 
         self.abilities.lock().await.write_nbt(nbt).await;
@@ -1451,6 +1465,13 @@ impl NBTStorage for Player {
 
     async fn read_nbt(&mut self, nbt: &mut NbtCompound) {
         self.living_entity.read_nbt(nbt).await;
+        if let (Some(x), Some(y), Some(z)) = (
+            nbt.get_int("SpawnX"),
+            nbt.get_int("SpawnY"),
+            nbt.get_int("SpawnZ"),
+        ) {
+            self.bed.store(Some(BlockPos::new(x, y, z)));
+        }
         self.inventory.lock().await.read_nbt(nbt).await;
         self.abilities.lock().await.read_nbt(nbt).await;
         if let Some(items) = nbt.get_list("EnderItems") {

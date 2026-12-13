@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 pub struct OpenContainer {
+    pub second: Option<BlockPos>,
     // TODO: unique id should be here
     // TODO: should this be uuid?
     players: Vec<i32>,
@@ -24,6 +25,7 @@ impl OpenContainer {
         block: Block,
     ) -> Self {
         Self {
+            second: None,
             players: vec![player_id],
             container,
             location: Some(location),
@@ -33,6 +35,7 @@ impl OpenContainer {
 
     pub fn restored(container: impl Container + 'static, location: BlockPos, block: Block) -> Self {
         Self {
+            second: None,
             players: Vec::new(),
             container: Arc::new(Mutex::new(Box::new(container))),
             location: Some(location),
@@ -40,6 +43,9 @@ impl OpenContainer {
         }
     }
 
+    pub fn contents(&self) -> Arc<Mutex<Box<dyn Container>>> {
+        self.container.clone()
+    }
     pub async fn snapshot_slots(&self) -> Vec<Option<ItemStack>> {
         let container = self.container.lock().await;
         container
@@ -78,6 +84,7 @@ impl OpenContainer {
         block: Option<Block>,
     ) -> Self {
         Self {
+            second: None,
             players: vec![player_id],
             container: Arc::new(Mutex::new(Box::new(C::default()))),
             location,
@@ -87,7 +94,7 @@ impl OpenContainer {
 
     pub fn is_location(&self, try_position: BlockPos) -> bool {
         if let Some(location) = self.location {
-            location == try_position
+            location == try_position || self.second == Some(try_position)
         } else {
             false
         }
@@ -267,8 +274,12 @@ impl Container for Furnace {
 
 macro_rules! menu {
     ($name:ident, $kind:ident, $size:literal) => {
-        #[derive(Default)]
         pub struct $name([Option<ItemStack>; $size]);
+        impl Default for $name {
+            fn default() -> Self {
+                Self([const { None }; $size])
+            }
+        }
         impl Container for $name {
             fn window_type(&self) -> &'static WindowType {
                 &WindowType::$kind
@@ -289,3 +300,6 @@ menu!(Dispenser, Generic3x3, 9);
 menu!(BrewingStand, BrewingStand, 5);
 menu!(Enchanting, Enchantment, 2);
 menu!(Beacon, Beacon, 1);
+
+menu!(Hopper, Hopper, 5);
+menu!(DoubleChest, Generic9x6, 54);

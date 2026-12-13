@@ -1,0 +1,299 @@
+use super::{
+    blocks::redstone::block_receives_redstone_power,
+    fixtures::{dir, prop, state},
+};
+use crate::{
+    entity::player::Player,
+    server::Server,
+    world::{BlockFlags, World},
+};
+use pumpkin_data::{
+    block::Block,
+    screen::WindowType,
+    sound::{Sound, SoundCategory},
+};
+use pumpkin_inventory::{Chest, Container, DoubleChest, Hopper, OpenContainer};
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::{block::BlockDirection as D, item::ItemStack};
+use std::sync::Arc;
+
+fn filled<C: Container + Default>(items: Vec<Option<ItemStack>>) -> C {
+    let mut out = C::default();
+    for (slot, item) in out.all_slots().iter_mut().zip(items) {
+        **slot = item;
+    }
+    out
+}
+fn transfer(src: &mut dyn Container, dst: &mut dyn Container) -> bool {
+    let mut targets = dst.all_slots();
+    for s in src.all_slots().iter_mut() {
+        let Some(item) = s.as_mut() else {
+            continue;
+        };
+        for t in targets.iter_mut() {
+            if let Some(d) = t.as_mut() {
+                if d != item || d.item_count >= d.item.components.max_stack_size {
+                    continue;
+                }
+                d.item_count += 1;
+            } else {
+                let mut one = item.clone();
+                one.item_count = 1;
+                **t = Some(one);
+            }
+            item.item_count -= 1;
+            if item.item_count == 0 {
+                **s = None;
+            }
+            return true;
+        }
+    }
+    false
+}
+impl World {
+    pub async fn ensure_storage(
+        self: &Arc<Self>,
+        server: &Server,
+        pos: BlockPos,
+        b: &Block,
+    ) -> u64 {
+        let mut all = self.open_containers.write().await;
+        if let Some((&id, _)) = all
+            .iter()
+            .find(|(_, c)| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))
+        {
+            return id;
+        }
+        let id = u64::from(server.new_container_id());
+        if b.name == "hopper" {
+            all.insert(
+                id,
+                OpenContainer::restored(Hopper::default(), pos, b.clone()),
+            );
+            return id;
+        }
+        let facing = prop(
+            b,
+            self.get_block_state_id(&pos)
+                .await
+                .unwrap_or(b.default_state_id),
+            "facing",
+        );
+        let right = match facing.as_str() {
+            "north" => D::East,
+            "east" => D::South,
+            "south" => D::West,
+            _ => D::North,
+        };
+        let mut joined = None;
+        for side in [right, right.opposite()] {
+            let adjacent = pos.offset(side.to_offset());
+            let Some((&key, _)) = all.iter().find(|(_, c)| {
+                c.second.is_none()
+                    && c.is_location(adjacent)
+                    && c.get_block().is_some_and(|block| block.id == b.id)
+                    && c.get_number_of_players() == 0
+            }) else {
+                continue;
+            };
+            let Ok((neighbor, previous)) = self.get_block_and_block_state(&adjacent).await else {
+                continue;
+            };
+            if neighbor.id != b.id || prop(b, previous.id, "facing") != facing {
+                continue;
+            }
+            let old = all.remove(&key).unwrap();
+            let mut items = old.snapshot_slots().await;
+            let (first, last) = if side == right {
+                items.splice(0..0, vec![None; 27]);
+                (pos, adjacent)
+            } else {
+                (adjacent, pos)
+            };
+            let mut v = OpenContainer::restored(filled::<DoubleChest>(items), first, b.clone());
+            v.second = Some(last);
+            joined = Some((first, last, v));
+            break;
+        }
+        if let Some((first, last, v)) = joined {
+            all.insert(id, v);
+            drop(all);
+            for (p, kind) in [(first, "left"), (last, "right")] {
+                if let Ok(previous) = self.get_block_state_id(&p).await {
+                    self.set_block_state(
+                        &p,
+                        state(b, previous, &[("type", kind)]),
+                        BlockFlags::NOTIFY_LISTENERS,
+                    )
+                    .await;
+                }
+            }
+        } else {
+            all.insert(
+                id,
+                OpenContainer::restored(Chest::default(), pos, b.clone()),
+            );
+        }
+        id
+    }
+    pub async fn open_storage(
+        self: &Arc<Self>,
+        server: &Server,
+        player: &Player,
+        b: &Block,
+        pos: BlockPos,
+    ) {
+        let id = self.ensure_storage(server, pos, b).await;
+        let mut views = self.open_containers.write().await;
+        let Some(view) = views.get_mut(&id) else {
+            return;
+        };
+        let double = view.second.is_some();
+        view.add_player(player.entity_id());
+        player.open_container.store(Some(id));
+        drop(views);
+        let kind = if b.name == "hopper" {
+            WindowType::Hopper
+        } else if double {
+            WindowType::Generic9x6
+        } else {
+            WindowType::Generic9x3
+        };
+        player.open_container(server, kind).await;
+        if b.name != "hopper" {
+            self.play_block_sound(Sound::BlockChestOpen, SoundCategory::Blocks, pos)
+                .await;
+            self.broadcast_packet_all(&pumpkin_protocol::client::play::CBlockAction::new(
+                pos,
+                1,
+                1,
+                pumpkin_protocol::codec::var_int::VarInt(i32::from(b.id)),
+            ))
+            .await;
+        }
+        if b.name == "trapped_chest" {
+            self.update_neighbors(&pos, None).await;
+        }
+    }
+    pub async fn remove_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) {
+        let mut all = self.open_containers.write().await;
+        let Some((&id, _)) = all.iter().find(|(_, v)| {
+            v.is_location(pos) && v.get_block().is_some_and(|block| block.id == b.id)
+        }) else {
+            return;
+        };
+        let view = all.remove(&id).unwrap();
+        let mut items = view.snapshot_slots().await;
+        let mut reset = None;
+        if let (Some(first), Some(last)) = (view.get_location(), view.second) {
+            let mut other = items.split_off(27);
+            if pos == last {
+                std::mem::swap(&mut items, &mut other);
+            }
+            let kept = if pos == first { last } else { first };
+            all.insert(
+                id,
+                OpenContainer::restored(filled::<Chest>(other), kept, b.clone()),
+            );
+            reset = Some(kept);
+        }
+        drop(all);
+        if let Some(p) = reset
+            && let Ok(old) = self.get_block_state_id(&p).await
+        {
+            Box::pin(self.set_block_state(
+                &p,
+                state(b, old, &[("type", "single")]),
+                BlockFlags::NOTIFY_LISTENERS,
+            ))
+            .await;
+        }
+        for viewer in view.all_player_ids() {
+            if let Some(p) = self.get_player_by_id(viewer).await
+                && p.open_container.load() == Some(id)
+            {
+                p.open_container.store(None);
+                p.close_container().await;
+            }
+        }
+        for item in items.into_iter().flatten() {
+            super::drop_stack(self, &pos, item).await;
+        }
+    }
+    pub async fn tick_hoppers(self: &Arc<Self>, server: &Server) {
+        let positions: Vec<_> = self
+            .open_containers
+            .read()
+            .await
+            .values()
+            .filter(|v| v.get_block().is_some_and(|b| b.name == "hopper"))
+            .filter_map(OpenContainer::get_location)
+            .collect();
+        for pos in positions {
+            let Ok((block, s)) = self.get_block_and_block_state(&pos).await else {
+                continue;
+            };
+            if block.name != "hopper" || block_receives_redstone_power(self, &pos).await {
+                continue;
+            }
+            let output = pos.offset(dir(&prop(&block, s.id, "facing")).to_offset());
+            for p in [output, pos.up()] {
+                if let Ok(target) = self.get_block(&p).await
+                    && matches!(target.name, "chest" | "trapped_chest" | "hopper")
+                {
+                    self.ensure_storage(server, p, &target).await;
+                }
+            }
+            for (from, to) in [(pos, output), (pos.up(), pos)] {
+                let all = self.open_containers.read().await;
+                let find = |p| {
+                    all.iter().find(|(_, c)| {
+                        c.is_location(p)
+                            && c.get_block().is_some_and(|b| {
+                                matches!(
+                                    b.name,
+                                    "chest"
+                                        | "trapped_chest"
+                                        | "hopper"
+                                        | "barrel"
+                                        | "dispenser"
+                                        | "dropper"
+                                )
+                            })
+                    })
+                };
+                let (Some((&a, src)), Some((&b, dst))) = (find(from), find(to)) else {
+                    continue;
+                };
+                if a == b {
+                    continue;
+                }
+                let left = src.contents();
+                let right = dst.contents();
+                let (Ok(mut source), Ok(mut destination)) = (left.try_lock(), right.try_lock())
+                else {
+                    continue;
+                };
+                if !transfer(&mut **source, &mut **destination) {
+                    continue;
+                }
+                let updates = [
+                    (a, src.all_player_ids(), left.clone()),
+                    (b, dst.all_player_ids(), right.clone()),
+                ];
+                drop(source);
+                drop(destination);
+                drop(all);
+                for (key, ids, menu) in updates {
+                    for id in ids {
+                        if let Some(p) = self.get_player_by_id(id).await
+                            && p.open_container.load() == Some(key)
+                        {
+                            p.set_container_content(Some(&mut *menu.lock().await)).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

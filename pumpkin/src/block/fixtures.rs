@@ -1,0 +1,427 @@
+use crate::{
+    entity::player::Player,
+    server::Server,
+    world::{BlockFlags, World},
+};
+use pumpkin_data::{
+    block::Block,
+    entity::EntityPose,
+    item::Item,
+    sound::{Sound, SoundCategory},
+};
+use pumpkin_macros::block_entity;
+use pumpkin_protocol::{
+    client::play::{CBlockAction, CBlockEntityData, MetaDataType, Metadata},
+    codec::var_int::VarInt,
+    server::play::SUpdateSign,
+};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
+};
+use pumpkin_world::{block::BlockDirection as D, item::ItemStack};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::Path,
+    sync::{Arc, atomic::Ordering::Relaxed},
+};
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Board {
+    x: i32,
+    y: i32,
+    z: i32,
+    id: String,
+    front_text: Face,
+    back_text: Face,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Face {
+    messages: Vec<String>,
+    color: String,
+    has_glowing_text: u8,
+}
+impl Default for Face {
+    fn default() -> Self {
+        Self {
+            messages: vec![String::from("\"\""); 4],
+            color: "black".into(),
+            has_glowing_text: 0,
+        }
+    }
+}
+pub type Signs = HashMap<BlockPos, Board>;
+pub fn load_signs(path: &Path) -> io::Result<Signs> {
+    let file = path.join("pumpkin-signs.json");
+    if !file.try_exists()? {
+        return Ok(Signs::new());
+    }
+    let boards: Vec<Board> = serde_json::from_slice(&fs::read(file)?)?;
+    Ok(boards
+        .into_iter()
+        .map(|b| (BlockPos::new(b.x, b.y, b.z), b))
+        .collect())
+}
+impl Board {
+    fn packet(&self) -> CBlockEntityData {
+        let mut buf = vec![];
+        pumpkin_nbt::serializer::to_bytes_unnamed(self, &mut buf).expect("sign data");
+        let kind = if self.id.ends_with("hanging_sign") {
+            block_entity!("hanging_sign")
+        } else {
+            block_entity!("sign")
+        };
+        CBlockEntityData::new(
+            BlockPos::new(self.x, self.y, self.z),
+            VarInt(kind as i32),
+            buf.into_boxed_slice(),
+        )
+    }
+}
+pub fn prop(b: &Block, id: u16, key: &str) -> String {
+    b.properties(id)
+        .and_then(|v| v.to_props().into_iter().find(|(k, _)| k == key))
+        .map_or_else(String::new, |(_, v)| v)
+}
+pub fn state(b: &Block, id: u16, values: &[(&str, &str)]) -> u16 {
+    let Some(p) = b.properties(id) else {
+        return id;
+    };
+    let mut props = p.to_props();
+    for (k, v) in &mut props {
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == k) {
+            *v = (*value).into();
+        }
+    }
+    b.from_properties(props).map_or(id, |p| p.to_state_id(b))
+}
+pub fn dir(s: &str) -> D {
+    match s {
+        "north" => D::North,
+        "south" => D::South,
+        "east" => D::East,
+        "west" => D::West,
+        "up" => D::Up,
+        _ => D::Down,
+    }
+}
+fn facing(d: D) -> String {
+    format!("{d:?}").to_lowercase()
+}
+pub fn other_half(b: &Block, id: u16, pos: BlockPos) -> Option<BlockPos> {
+    let mut d = dir(&prop(b, id, "facing"));
+    if prop(b, id, "part") == "head" {
+        d = d.opposite();
+    }
+    Some(pos.offset(d.to_offset()))
+}
+pub async fn placement(
+    w: &Arc<World>,
+    b: &Block,
+    id: u16,
+    pos: BlockPos,
+    look: D,
+    face: D,
+) -> Option<(u16, Option<(BlockPos, u16)>)> {
+    let front = facing(look.opposite());
+    let mut result = id;
+    let mut other = None;
+    match b.name {
+        name if name.ends_with("_bed") => {
+            let head = pos.offset(look.to_offset());
+            if !w.get_block_state(&head).await.ok()?.replaceable {
+                return None;
+            }
+            if w.get_nearby_players(head.0.to_f64(), 3.)
+                .await
+                .values()
+                .any(|p| {
+                    p.living_entity.entity.bounding_box.load().intersects(
+                        &pumpkin_util::math::boundingbox::BoundingBox::from_block(&head),
+                    )
+                })
+            {
+                return None;
+            }
+            result = state(b, id, &[("part", "foot"), ("facing", &facing(look))]);
+            other = Some((head, state(b, result, &[("part", "head")])));
+        }
+        "hopper" => {
+            let output = if face == D::Down {
+                D::Down
+            } else {
+                face.opposite()
+            };
+            result = state(b, id, &[("facing", &facing(output))]);
+        }
+        "bell" => {
+            let (attach, d) = match face {
+                D::Up => ("floor", look.opposite()),
+                D::Down => ("ceiling", look.opposite()),
+                _ => ("single_wall", face.opposite()),
+            };
+            result = state(b, id, &[("attachment", attach), ("facing", &facing(d))]);
+        }
+        "chest" | "trapped_chest" | "ender_chest" | "furnace" | "blast_furnace" | "smoker" => {
+            result = state(b, id, &[("facing", &front)])
+        }
+        _ => {}
+    }
+    Some((result, other))
+}
+
+impl World {
+    pub async fn save_signs(&self) -> io::Result<()> {
+        let path = pumpkin_config::BASIC_CONFIG
+            .get_world_path()
+            .join("pumpkin-signs.json");
+        let signs = self.signs.lock().await;
+        if signs.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let tmp = path.with_extension("tmp");
+        fs::write(
+            &tmp,
+            serde_json::to_vec(&signs.values().collect::<Vec<_>>())?,
+        )?;
+        fs::rename(tmp, path)
+    }
+    pub async fn store_sign(&self, s: SUpdateSign, hanging: bool) {
+        let p = s.location;
+        let packet = {
+            let mut signs = self.signs.lock().await;
+            let board = signs.entry(p).or_insert_with(|| Board {
+                x: p.0.x,
+                y: p.0.y,
+                z: p.0.z,
+                id: if hanging {
+                    "minecraft:hanging_sign"
+                } else {
+                    "minecraft:sign"
+                }
+                .into(),
+                ..Default::default()
+            });
+            let side = if s.is_front_text {
+                &mut board.front_text
+            } else {
+                &mut board.back_text
+            };
+            side.messages = [s.line_1, s.line_2, s.line_3, s.line_4]
+                .into_iter()
+                .map(|s| serde_json::to_string(&s).unwrap())
+                .collect();
+            board.packet()
+        };
+        self.broadcast_packet_all(&packet).await;
+        if let Err(e) = self.save_signs().await {
+            log::error!("Cannot save signs: {e}");
+        }
+    }
+    pub async fn tick_sleep(&self) {
+        let players: Vec<_> = self
+            .players
+            .read()
+            .await
+            .values()
+            .filter(|p| p.gamemode.load() != GameMode::Spectator)
+            .cloned()
+            .collect();
+        if !players.iter().any(|p| p.sleeping.load().is_some()) {
+            return;
+        }
+        let night = (12542..=23459).contains(&self.level_time.lock().await.query_daytime());
+        let mut all = true;
+        for p in &players {
+            if let Some(pos) = p.sleeping.load() {
+                if !night
+                    || p.living_entity.health.load() <= 0.
+                    || !self
+                        .get_block(&pos)
+                        .await
+                        .is_ok_and(|b| b.name.ends_with("_bed"))
+                {
+                    p.wake().await;
+                    all = false;
+                } else if p.sleep_time.fetch_add(1, Relaxed) < 99 {
+                    all = false;
+                }
+            } else {
+                all = false;
+            }
+        }
+        if all {
+            let mut clock = self.level_time.lock().await;
+            let morning = (clock.query_day() + 1) * 24000;
+            clock.set_time(morning);
+            clock.send_time(self).await;
+            drop(clock);
+            for p in players {
+                p.wake().await;
+            }
+        }
+    }
+}
+impl Player {
+    pub async fn send_signs(&self, x: i32, z: i32) {
+        let w = self.world().await;
+        let packets: Vec<_> = w
+            .signs
+            .lock()
+            .await
+            .values()
+            .filter(|s| s.x >> 4 == x && s.z >> 4 == z)
+            .map(Board::packet)
+            .collect();
+        for packet in packets {
+            self.client.send_packet_now(&packet).await;
+        }
+    }
+    pub async fn bed_spawn(&self, w: &World) -> Option<Vector3<f64>> {
+        let head = self.bed.load()?;
+        if !w.get_block(&head).await.ok()?.name.ends_with("_bed") {
+            return None;
+        }
+        for dy in [0, 1, -1] {
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    let at = BlockPos::new(head.0.x + x, head.0.y + dy, head.0.z + z);
+                    if w.get_block_state(&at).await.ok()?.air
+                        && w.get_block_state(&at.up()).await.ok()?.air
+                        && w.get_block_state(&at.down()).await.ok()?.is_solid
+                    {
+                        return Some(at.0.to_f64().add_raw(0.5, 0., 0.5));
+                    }
+                }
+            }
+        }
+        None
+    }
+    pub async fn wake(&self) {
+        if self.sleeping.swap(None).is_none() {
+            return;
+        }
+        let e = &self.living_entity.entity;
+        e.send_meta_data(&[Metadata::new(
+            14,
+            MetaDataType::OptionalBlockPos,
+            None::<BlockPos>,
+        )])
+        .await;
+        e.set_pose(EntityPose::Standing).await;
+    }
+    pub async fn use_fixture(
+        &self,
+        w: &Arc<World>,
+        server: &Server,
+        b: &Block,
+        pos: BlockPos,
+        held: Option<&ItemStack>,
+        slot: usize,
+    ) -> bool {
+        if self.gamemode.load() == GameMode::Spectator {
+            return false;
+        }
+        match b.name {
+            "chest" | "hopper" | "trapped_chest" => {
+                w.open_storage(server, self, b, pos).await;
+                true
+            }
+            "bell" => {
+                w.play_block_sound(Sound::BlockBellUse, SoundCategory::Blocks, pos)
+                    .await;
+                w.broadcast_packet_all(&CBlockAction::new(pos, 1, 2, VarInt(b.id.into())))
+                    .await;
+                true
+            }
+            name if name.ends_with("_bed") => {
+                let Ok(id) = w.get_block_state_id(&pos).await else {
+                    return true;
+                };
+                let head = if prop(b, id, "part") == "head" {
+                    pos
+                } else {
+                    other_half(b, id, pos).unwrap_or(pos)
+                };
+                if !w.get_block(&head).await.is_ok_and(|other| other.id == b.id) {
+                    return true;
+                }
+                if self.bed.swap(Some(head)) != Some(head) {
+                    self.send_system_message_raw(
+                        &TextComponent::translate("block.minecraft.set_spawn", []),
+                        false,
+                    )
+                    .await;
+                }
+                if !(12542..=23459).contains(&w.level_time.lock().await.query_daytime()) {
+                    self.send_system_message_raw(
+                        &TextComponent::translate("block.minecraft.bed.no_sleep", []),
+                        true,
+                    )
+                    .await;
+                    return true;
+                }
+                if w.players
+                    .read()
+                    .await
+                    .values()
+                    .any(|p| p.sleeping.load() == Some(head))
+                {
+                    return true;
+                }
+                self.sleep_time.store(0, Relaxed);
+                self.sleeping.store(Some(head));
+                let e = &self.living_entity.entity;
+                e.send_meta_data(&[Metadata::new(
+                    14,
+                    MetaDataType::OptionalBlockPos,
+                    Some(head),
+                )])
+                .await;
+                e.set_pose(EntityPose::Sleeping).await;
+                true
+            }
+            name if name.ends_with("cauldron") => {
+                let Some(stack) = held else {
+                    return false;
+                };
+                let Ok(current) = w.get_block_state_id(&pos).await else {
+                    return false;
+                };
+                let full = name == "lava_cauldron" || prop(b, current, "level") == "3";
+                let (next, item) = match (name, stack.item.registry_key) {
+                    ("cauldron", "water_bucket") => (Block::WATER_CAULDRON, Item::BUCKET),
+                    ("cauldron", "powder_snow_bucket") => {
+                        (Block::POWDER_SNOW_CAULDRON, Item::BUCKET)
+                    }
+                    ("cauldron", "lava_bucket") => (Block::LAVA_CAULDRON, Item::BUCKET),
+                    ("water_cauldron", "bucket") if full => (Block::CAULDRON, Item::WATER_BUCKET),
+                    ("powder_snow_cauldron", "bucket") if full => {
+                        (Block::CAULDRON, Item::POWDER_SNOW_BUCKET)
+                    }
+                    ("lava_cauldron", "bucket") => (Block::CAULDRON, Item::LAVA_BUCKET),
+                    _ => return false,
+                };
+                let id = state(&next, next.default_state_id, &[("level", "3")]);
+                if self.consume_one(slot, stack, Some(item)).await {
+                    w.set_block_state(&pos, id, BlockFlags::NOTIFY_ALL).await;
+                    w.play_block_sound(
+                        if full {
+                            Sound::ItemBucketFill
+                        } else {
+                            Sound::ItemBucketEmpty
+                        },
+                        SoundCategory::Blocks,
+                        pos,
+                    )
+                    .await;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}

@@ -47,6 +47,15 @@ impl Player {
             None
         };
         let title = match block.as_ref().map(|b| b.name) {
+            Some("hopper") => TextComponent::translate("container.hopper", []),
+            Some("chest" | "trapped_chest") => TextComponent::translate(
+                if matches!(window_type, WindowType::Generic9x6) {
+                    "container.chestDouble"
+                } else {
+                    "container.chest"
+                },
+                [],
+            ),
             Some("smoker") => TextComponent::translate("container.smoker", []),
             Some("blast_furnace") => TextComponent::translate("container.blast_furnace", []),
             Some("dispenser") => TextComponent::translate("container.dispenser", []),

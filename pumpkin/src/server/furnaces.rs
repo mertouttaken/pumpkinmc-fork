@@ -10,6 +10,8 @@ use std::{collections::HashMap, fs, io, path::Path};
 #[derive(Serialize, Deserialize)]
 struct SavedFurnace {
     pos: [i32; 3],
+    #[serde(default)]
+    second: Option<[i32; 3]>,
     block: String,
     slots: Vec<Option<(String, u8)>>,
     #[serde(default)]
@@ -32,6 +34,9 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
                 | "smoker"
                 | "blast_furnace"
                 | "barrel"
+                | "chest"
+                | "trapped_chest"
+                | "hopper"
                 | "brewing_stand"
                 | "dropper"
                 | "dispenser"
@@ -65,12 +70,19 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
             Ok(OpenContainer::restored(storage, pos, block))
         }
         let pos = BlockPos::new(x, y, z);
-        let view = match block.name {
+        let second = record.second.map(|[x, y, z]| BlockPos::new(x, y, z));
+        let mut view = match block.name {
+            "chest" | "trapped_chest" if second.is_some() => {
+                restore::<pumpkin_inventory::DoubleChest>(record, pos, block)?
+            }
+            "chest" | "trapped_chest" => restore::<Chest>(record, pos, block)?,
+            "hopper" => restore::<pumpkin_inventory::Hopper>(record, pos, block)?,
             "barrel" => restore::<Chest>(record, pos, block)?,
             "brewing_stand" => restore::<BrewingStand>(record, pos, block)?,
             "dropper" | "dispenser" => restore::<Dispenser>(record, pos, block)?,
             _ => restore::<Furnace>(record, pos, block)?,
         };
+        view.second = second;
         containers.insert(containers.len() as u64, view);
     }
     Ok(containers)
@@ -88,6 +100,9 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
                 | "smoker"
                 | "blast_furnace"
                 | "barrel"
+                | "chest"
+                | "trapped_chest"
+                | "hopper"
                 | "brewing_stand"
                 | "dropper"
                 | "dispenser"
@@ -95,10 +110,13 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
             continue;
         }
         let items = container.snapshot_slots().await;
-        if items.iter().all(Option::is_none) {
+        if items.iter().all(Option::is_none)
+            && !matches!(block.name, "chest" | "trapped_chest" | "hopper")
+        {
             continue;
         }
         records.push(SavedFurnace {
+            second: container.second.map(|p| [p.0.x, p.0.y, p.0.z]),
             pos: [pos.0.x, pos.0.y, pos.0.z],
             block: block.name.to_owned(),
             patches: items

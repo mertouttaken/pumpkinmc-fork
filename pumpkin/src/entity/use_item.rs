@@ -78,7 +78,12 @@ impl Player {
         }
     }
 
-    async fn consume_one(&self, slot: usize, stack: &ItemStack, remainder: Option<Item>) -> bool {
+    pub(crate) async fn consume_one(
+        &self,
+        slot: usize,
+        stack: &ItemStack,
+        remainder: Option<Item>,
+    ) -> bool {
         let mut inv = self.inventory.lock().await;
         if slot != SLOT_OFFHAND && slot != inv.get_selected_slot() {
             return false;

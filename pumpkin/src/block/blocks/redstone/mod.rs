@@ -126,6 +126,15 @@ async fn get_weak_power(
     side: &BlockDirection,
     dust_power: bool,
 ) -> u8 {
+    if block.name == "trapped_chest" {
+        return world
+            .open_containers
+            .read()
+            .await
+            .values()
+            .find(|c| c.is_location(*pos))
+            .map_or(0, |c| c.get_number_of_players().min(15) as u8);
+    }
     if !dust_power && block == &Block::REDSTONE_WIRE {
         return 0;
     }
@@ -143,6 +152,15 @@ async fn get_strong_power(
     side: &BlockDirection,
     dust_power: bool,
 ) -> u8 {
+    if block.name == "trapped_chest" {
+        return world
+            .open_containers
+            .read()
+            .await
+            .values()
+            .find(|c| c.is_location(*pos))
+            .map_or(0, |c| c.get_number_of_players().min(15) as u8);
+    }
     if !dust_power && block == &Block::REDSTONE_WIRE {
         return 0;
     }
