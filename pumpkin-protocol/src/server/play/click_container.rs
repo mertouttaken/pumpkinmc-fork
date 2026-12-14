@@ -36,8 +36,8 @@ impl<'de> Deserialize<'de> for SClickContainer {
                 A: SeqAccess<'de>,
             {
                 let window_id = seq
-                    .next_element::<u8>()?
-                    .ok_or(de::Error::custom("Failed to decode u8"))?;
+                    .next_element::<VarInt>()?
+                    .ok_or(de::Error::custom("Failed to decode window ID"))?;
                 let state_id = seq
                     .next_element::<VarInt>()?
                     .ok_or(de::Error::custom("Failed to decode VarInt"))?;
@@ -54,6 +54,9 @@ impl<'de> Deserialize<'de> for SClickContainer {
                 let length_of_array = seq
                     .next_element::<VarInt>()?
                     .ok_or(de::Error::custom("Failed to decode VarInt"))?;
+                if !(0..=128).contains(&length_of_array.0) {
+                    return Err(de::Error::custom("Invalid changed slot count"));
+                }
                 let mut array_of_changed_slots = vec![];
                 for _ in 0..length_of_array.0 {
                     let slot_number = seq
@@ -70,12 +73,12 @@ impl<'de> Deserialize<'de> for SClickContainer {
                     .ok_or(de::Error::custom("Failed to decode carried item"))?;
 
                 Ok(SClickContainer {
-                    window_id: window_id.into(),
+                    window_id,
                     state_id,
                     slot,
                     button,
                     mode: SlotActionType::try_from(mode.0)
-                        .expect("Invalid slot action, TODO better error handling ;D"),
+                        .map_err(|_| de::Error::custom("Invalid slot action"))?,
                     length_of_array,
                     array_of_changed_slots,
                     carried_item,

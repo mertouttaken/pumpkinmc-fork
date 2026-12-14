@@ -213,6 +213,31 @@ impl PumpkinBlock for StorageBlock {
                 player.open_container.store(Some(id));
                 return player.open_container(server, kind).await;
             }
+            "anvil" | "chipped_anvil" | "damaged_anvil" | "crafter" => {
+                let id = u64::from(server.new_container_id());
+                let (view, kind) = if self.0 == "crafter" {
+                    (
+                        OpenContainer::new_empty_container::<pumpkin_inventory::Crafter>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::Crafter3x3,
+                    )
+                } else {
+                    (
+                        OpenContainer::new_empty_container::<pumpkin_inventory::Anvil>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::Anvil,
+                    )
+                };
+                server.open_containers.write().await.insert(id, view);
+                player.open_container.store(Some(id));
+                return player.open_container(server, kind).await;
+            }
             "enchanting_table" | "beacon" => {
                 let id = u64::from(server.new_container_id());
                 let (view, kind) = if self.0 == "beacon" {
@@ -291,6 +316,20 @@ impl PumpkinBlock for StorageBlock {
     ) {
         if matches!(
             block.name,
+            "anvil"
+                | "chipped_anvil"
+                | "damaged_anvil"
+                | "beacon"
+                | "crafter"
+                | "smithing_table"
+                | "cartography_table"
+                | "enchanting_table"
+        ) {
+            super::close_workstations(block, player, pos, server).await;
+            return;
+        }
+        if matches!(
+            block.name,
             "barrel" | "dispenser" | "dropper" | "brewing_stand"
         ) {
             if let Some(id) = server.get_container_id(pos, block.clone()).await {
@@ -298,9 +337,7 @@ impl PumpkinBlock for StorageBlock {
                 if let Some(container) = container {
                     super::close_all_in_container(player, &container).await;
                     for stack in container.snapshot_slots().await.into_iter().flatten() {
-                        player
-                            .drop_item(stack.item.id, u32::from(stack.item_count))
-                            .await;
+                        player.drop_inventory_stack(stack).await;
                     }
                 }
             }

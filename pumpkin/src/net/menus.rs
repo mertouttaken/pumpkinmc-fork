@@ -1,0 +1,807 @@
+use crate::{entity::player::Player, server::Server};
+use pumpkin_data::{
+    entity::EffectType as Effect, item::Item, packet::serverbound as ids, screen::WindowType as W,
+};
+use pumpkin_inventory::{
+    Container, OpenContainer,
+    container_click::{Click, ClickType, Slot as Target},
+    player::PlayerInventory,
+};
+use pumpkin_protocol::{
+    client::play::{CSetContainerProperty, inventory::*},
+    codec::slot::Slot,
+    codec::var_int::VarInt,
+    ser::{NetworkReadExt, ReadingError},
+};
+use pumpkin_util::{GameMode, math::position::BlockPos};
+use pumpkin_world::item::ItemStack;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::Ordering::Relaxed,
+};
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+pub struct MenuState {
+    local: Mutex<Local>,
+    cooldowns: Mutex<HashMap<&'static str, i32>>,
+    pub(super) hidden: Mutex<HashSet<i32>>,
+    pub(super) seen: Mutex<HashSet<i32>>,
+}
+#[derive(Default)]
+struct Local {
+    name: Option<String>,
+    disabled: u16,
+    trader: Option<i32>,
+    trade: usize,
+    uses: [i32; 2],
+}
+impl MenuState {
+    pub async fn clear(&self) {
+        *self.local.lock().await = Local::default();
+    }
+}
+
+pub(super) fn var(out: &mut Vec<u8>, mut value: usize) {
+    while value >= 128 {
+        out.push(value as u8 | 128);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+pub(super) fn string(out: &mut Vec<u8>, s: &str) {
+    var(out, s.len());
+    out.extend_from_slice(s.as_bytes());
+}
+
+// Java's anonymous NBT strings use modified UTF-8, including surrogate pairs.
+pub(crate) fn plain_text(s: &str) -> Vec<u8> {
+    let mut out = vec![8, 0, 0];
+    for c in s.encode_utf16() {
+        match c {
+            1..=127 => out.push(c as u8),
+            0..=2047 => out.extend([192 | (c >> 6) as u8, 128 | (c & 63) as u8]),
+            _ => out.extend([
+                224 | (c >> 12) as u8,
+                128 | ((c >> 6) & 63) as u8,
+                128 | (c & 63) as u8,
+            ]),
+        }
+    }
+    let len = (out.len() - 3) as u16;
+    out[1..3].copy_from_slice(&len.to_be_bytes());
+    out
+}
+fn bad() -> ReadingError {
+    ReadingError::Message("Invalid menu packet".into())
+}
+fn flag(input: &mut &[u8]) -> Result<bool, ReadingError> {
+    match input.get_u8_be()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(bad()),
+    }
+}
+fn text(input: &mut &[u8], max: usize, lines: bool) -> Result<String, ReadingError> {
+    let value = input.get_string_bounded(3 * max)?;
+    if value.encode_utf16().count() > max
+        || value
+            .chars()
+            .any(|c| c == '§' || (c.is_control() && !(lines && c == '\n')))
+    {
+        return Err(bad());
+    }
+    Ok(value)
+}
+fn end(input: &[u8]) -> Result<(), ReadingError> {
+    if input.is_empty() { Ok(()) } else { Err(bad()) }
+}
+fn patch(stack: &mut ItemStack, id: i32, payload: Option<Vec<u8>>) {
+    stack.patch.added.retain(|(key, _)| *key != id);
+    stack.patch.removed.retain(|key| *key != id);
+    if let Some(data) = payload {
+        stack.patch.added.push((id, data));
+    }
+}
+
+impl Player {
+    pub(crate) async fn window_id(&self) -> i32 {
+        if self.open_container.load().is_none() {
+            0
+        } else {
+            self.inventory.lock().await.total_opened_containers
+        }
+    }
+    pub(crate) async fn sync_cursor(&self) {
+        let stack = Slot::from(self.carried_item.lock().await.as_ref());
+        self.client.enqueue_packet(&CCursor(stack)).await;
+    }
+    pub(crate) async fn sync_inventory_slot(&self, inv: &mut PlayerInventory, index: usize) {
+        let raw = match index {
+            36..=44 => index - 36,
+            9..=35 => index,
+            45 => 40,
+            5..=8 => 44 - index,
+            _ => return,
+        };
+        if let Ok(s) = inv.get_slot(index) {
+            self.client
+                .enqueue_packet(&CInventorySlot {
+                    index: VarInt(raw as i32),
+                    stack: Slot::from(s.as_ref()),
+                })
+                .await;
+        }
+    }
+    pub(crate) async fn menu_in_reach(&self, server: &Server) -> bool {
+        let Some(key) = self.open_container.load() else {
+            return true;
+        };
+        let (pos, block) = {
+            let views = server.open_containers.read().await;
+            let Some(view) = views.get(&key) else {
+                return false;
+            };
+            if view.try_open(self.entity_id()).is_none() {
+                return false;
+            }
+            (view.get_location(), view.get_block())
+        };
+        if let (Some(pos), Some(block)) = (pos, block) {
+            return self.can_interact_with_block_at(&pos, 1.)
+                && self
+                    .world()
+                    .await
+                    .get_block(&pos)
+                    .await
+                    .is_ok_and(|b| b.id == block.id);
+        }
+        let trader = self.menus.local.lock().await.trader;
+        if let Some(id) = trader {
+            return self
+                .world()
+                .await
+                .get_entity_by_id(id)
+                .await
+                .is_some_and(|target| {
+                    target
+                        .get_entity()
+                        .bounding_box
+                        .load()
+                        .squared_magnitude(self.living_entity.entity.pos.load())
+                        <= 25.
+                });
+        }
+        true
+    }
+    pub(crate) async fn resync_menu(&self, server: &Server) {
+        server.drag_handler.cancel(self.entity_id()).await;
+        self.bundle_selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(menu) = self.get_open_container(server).await {
+            let mut menu = menu.lock().await;
+            self.set_container_content(Some(&mut menu)).await;
+        } else {
+            self.send_inventory().await;
+        }
+        self.sync_cursor().await;
+    }
+    pub(super) async fn begin_cooldown(&self, key: &'static str, ticks: i32) -> bool {
+        let now = self.tick_counter.load(Relaxed);
+        let mut times = self.menus.cooldowns.lock().await;
+        if times.get(key).is_some_and(|end| end.wrapping_sub(now) > 0) {
+            return false;
+        }
+        times.insert(key, now.wrapping_add(ticks));
+        drop(times);
+        self.client
+            .enqueue_packet(&CCooldown {
+                group: &format!("minecraft:{key}"),
+                ticks: VarInt(ticks),
+            })
+            .await;
+        true
+    }
+    async fn edit_book(&self, mut input: &[u8]) -> Result<(), ReadingError> {
+        let index = input.get_var_int()?.0;
+        let n = input.get_var_int()?.0;
+        if !(0..=100).contains(&n) {
+            return Err(bad());
+        }
+        let mut pages = Vec::new();
+        for _ in 0..n {
+            pages.push(text(&mut input, 1024, true)?);
+        }
+        let title = if flag(&mut input)? {
+            Some(text(&mut input, 32, false)?)
+        } else {
+            None
+        };
+        end(input)?;
+        let slot = match index {
+            0..=8 => index as usize + 36,
+            40 => 45,
+            _ => return Err(bad()),
+        };
+        let mut inv = self.inventory.lock().await;
+        if slot != 45 && slot != inv.get_selected_slot() {
+            return Ok(());
+        }
+        if let Ok(Some(s)) = inv.get_slot(slot)
+            && s.item.id == Item::WRITABLE_BOOK.id
+            && s.item_count == 1
+        {
+            let mut data = Vec::new();
+            let signed = title.is_some();
+            if let Some(title) = title {
+                if title.trim().is_empty() {
+                    return Ok(());
+                }
+                string(&mut data, title.trim());
+                data.push(0);
+                string(&mut data, &self.gameprofile.name);
+                data.push(0);
+                s.item = Item::WRITTEN_BOOK;
+            }
+            var(&mut data, pages.len());
+            for page in pages {
+                if signed {
+                    data.extend(plain_text(&page));
+                } else {
+                    string(&mut data, &page);
+                }
+                data.push(0);
+            }
+            if signed {
+                data.push(1);
+            }
+            patch(s, 43, None);
+            patch(s, 44, None);
+            patch(s, if signed { 44 } else { 43 }, Some(data));
+        }
+        self.sync_inventory_slot(&mut inv, slot).await;
+        Ok(())
+    }
+    pub(crate) async fn menu_packet(
+        &self,
+        server: &Server,
+        id: i32,
+        mut input: &[u8],
+    ) -> Result<(), ReadingError> {
+        if self.gamemode.load() == GameMode::Spectator {
+            self.resync_menu(server).await;
+            return Ok(());
+        }
+        let window = self.window_id().await;
+        if id == ids::PLAY_EDIT_BOOK && window == 0 {
+            return self.edit_book(input).await;
+        }
+        if id == ids::PLAY_PLACE_RECIPE {
+            let target = input.get_var_int()?.0;
+            let recipe = input.get_var_int()?.0;
+            let all = flag(&mut input)?;
+            end(input)?;
+            if target == window {
+                self.place_recipe(server, recipe, all).await;
+            } else {
+                self.resync_menu(server).await;
+            }
+            return Ok(());
+        }
+        let Some(key) = self.open_container.load() else {
+            return Ok(());
+        };
+        let pos = server
+            .open_containers
+            .read()
+            .await
+            .get(&key)
+            .and_then(|v| v.get_location());
+        if pos.is_some_and(|p| !self.can_interact_with_block_at(&p, 1.)) {
+            return Ok(());
+        }
+        let Some(view) = self.get_open_container(server).await else {
+            return Ok(());
+        };
+        let mut menu = view.lock().await;
+        match (id, *menu.window_type()) {
+            (ids::PLAY_CONTAINER_SLOT_STATE_CHANGED, W::Crafter3x3) => {
+                let slot = input.get_var_int()?.0;
+                let target = input.get_var_int()?.0;
+                let enabled = flag(&mut input)?;
+                end(input)?;
+                if target == window
+                    && (0..9).contains(&slot)
+                    && menu.all_slots_ref()[slot as usize].is_none()
+                {
+                    let mut local = self.menus.local.lock().await;
+                    if enabled {
+                        local.disabled &= !(1 << slot);
+                    } else {
+                        local.disabled |= 1 << slot;
+                    }
+                    drop(local);
+                    self.property(slot as i16, (!enabled) as i16).await;
+                }
+            }
+            (ids::PLAY_RENAME_ITEM, W::Anvil) => {
+                let name = text(&mut input, 50, false)?;
+                end(input)?;
+                self.menus.local.lock().await.name = Some(name);
+            }
+            (ids::PLAY_SELECT_TRADE, W::Merchant) => {
+                let index = input.get_var_int()?.0;
+                end(input)?;
+                if (0..2).contains(&index) {
+                    self.choose_trade(&mut **menu, index as usize).await;
+                }
+            }
+            (ids::PLAY_SET_BEACON, W::Beacon) => {
+                let primary = if flag(&mut input)? {
+                    Some(input.get_var_int()?.0)
+                } else {
+                    None
+                };
+                let secondary = if flag(&mut input)? {
+                    Some(input.get_var_int()?.0)
+                } else {
+                    None
+                };
+                end(input)?;
+                if let Some(pos) = pos {
+                    self.beacon(&mut **menu, pos, primary, secondary).await;
+                }
+            }
+            _ => return Ok(()),
+        }
+        self.refresh_special(&mut menu).await;
+        self.set_container_content(Some(&mut menu)).await;
+        Ok(())
+    }
+    async fn property(&self, key: i16, value: i16) {
+        self.client
+            .enqueue_packet(&CSetContainerProperty::new(
+                self.window_id().await.into(),
+                key,
+                value,
+            ))
+            .await;
+    }
+
+    pub(crate) async fn open_trader(&self, server: &Server, entity: i32) {
+        let key = u64::from(server.new_container_id());
+        let view = OpenContainer::new_empty_container::<pumpkin_inventory::Merchant>(
+            self.entity_id(),
+            None,
+            None,
+        );
+        server.open_containers.write().await.insert(key, view);
+        self.open_container.store(Some(key));
+        self.menus.local.lock().await.trader = Some(entity);
+        self.open_container(server, W::Merchant).await;
+        self.send_offers().await;
+    }
+
+    async fn send_offers(&self) {
+        let uses = self.menus.local.lock().await.uses;
+        let offers = trades()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (cost, result))| Offer {
+                payment: VarInt(cost.item.id.into()),
+                quantity: VarInt(cost.item_count.into()),
+                components: VarInt(0),
+                result: Slot::from(&result),
+                second_payment: false,
+                disabled: uses[i] >= 16,
+                uses: uses[i],
+                limit: 16,
+                xp: 0,
+                special_price: 0,
+                multiplier: 0.,
+                demand: 0,
+            })
+            .collect::<Vec<_>>();
+        self.client
+            .enqueue_packet(&COffers {
+                window: self.window_id().await.into(),
+                count: VarInt(offers.len() as i32),
+                offers: &offers,
+                level: VarInt(1),
+                xp: VarInt(0),
+                regular: false,
+                restock: false,
+            })
+            .await;
+    }
+    async fn choose_trade(&self, menu: &mut dyn Container, index: usize) {
+        self.menus.local.lock().await.trade = index;
+        let slots = menu.all_slots();
+        let mut inv = self.inventory.lock().await;
+        let mut items = inv
+            .item_slots()
+            .iter()
+            .map(|s| s.cloned())
+            .collect::<Vec<_>>();
+        for input in slots.iter().take(2).filter_map(|s| s.as_ref()) {
+            if !super::recipes::insert(&mut items, input.clone()) {
+                return;
+            }
+        }
+        let cost = &trades()[index].0;
+        let mut moved = cost.clone();
+        moved.item_count = 0;
+        for slot in &mut items {
+            if let Some(s) = slot
+                && s == cost
+            {
+                let n = s
+                    .item_count
+                    .min(cost.item.components.max_stack_size - moved.item_count);
+                s.item_count -= n;
+                moved.item_count += n;
+                if s.item_count == 0 {
+                    *slot = None;
+                }
+            }
+        }
+        for (dest, src) in inv.iter_items_mut().zip(items) {
+            *dest = src;
+        }
+        *slots[0] = (moved.item_count > 0).then_some(moved);
+        *slots[1] = None;
+    }
+    pub(super) async fn refresh_special(&self, menu: &mut Box<dyn Container>) {
+        match *menu.window_type() {
+            W::Anvil => {
+                let name = self.menus.local.lock().await.name.clone();
+                let slots = menu.all_slots();
+                let output = renamed(&slots, name.as_deref());
+                let cost = i16::from(output.is_some());
+                *slots[2] = output;
+                self.property(0, cost).await;
+            }
+            W::Merchant => {
+                let state = self.menus.local.lock().await;
+                let slots = menu.all_slots();
+                *slots[2] = trade_result(&slots, &state);
+            }
+            W::Crafter3x3 => {
+                let slots = menu.all_slots();
+                let grid =
+                    std::array::from_fn(|r| std::array::from_fn(|c| slots[r * 3 + c].as_ref()));
+                *slots[9] = pumpkin_inventory::crafting::check_if_matches_crafting(grid);
+            }
+            _ => {}
+        }
+    }
+    pub(super) async fn special_click(&self, menu: &mut Box<dyn Container>, click: &Click) -> bool {
+        let kind = *menu.window_type();
+        if !matches!(kind, W::Anvil | W::Merchant | W::Crafter3x3 | W::Beacon) {
+            return false;
+        }
+        let output =
+            matches!(kind, W::Merchant | W::Anvil) && matches!(click.slot, Target::Normal(2));
+        if !matches!(click.click_type, ClickType::MouseClick(_)) && !output {
+            let size = menu.all_slots_ref().len();
+            // The lower 36 slots belong to the player. Never route quick moves
+            // into payment or preview slots via the generic container handler.
+            if let Target::Normal(index) = click.slot
+                && index >= size
+            {
+                if matches!(click.click_type, ClickType::ShiftClick) {
+                    let mut inv = self.inventory.lock().await;
+                    let mut items = inv
+                        .item_slots()
+                        .iter()
+                        .map(|s| s.cloned())
+                        .collect::<Vec<_>>();
+                    let src = index - size;
+                    if let Some(mut stack) = items[src].take() {
+                        let range = if src < 27 { 27..36 } else { 0..27 };
+                        super::recipes::move_into(&mut items[range], &mut stack);
+                        items[src] = (stack.item_count > 0).then_some(stack);
+                        for (slot, item) in inv.iter_items_mut().zip(items) {
+                            *slot = item;
+                        }
+                    }
+                    return true;
+                }
+                return false;
+            }
+            if let Target::Normal(index) = click.slot {
+                if kind == W::Crafter3x3
+                    && (index == 9 || self.menus.local.lock().await.disabled & (1 << index) != 0)
+                {
+                    return true;
+                }
+                if matches!(click.click_type, ClickType::ShiftClick) {
+                    return false;
+                }
+                if let ClickType::KeyClick(ref key) = click.click_type {
+                    if kind == W::Beacon {
+                        let mut inv = self.inventory.lock().await;
+                        let index = key_slot(key);
+                        if let Ok(hotbar) = inv.get_slot(index)
+                            && hotbar.as_ref().is_none_or(payment)
+                        {
+                            std::mem::swap(hotbar, menu.all_slots()[0]);
+                            self.sync_inventory_slot(&mut inv, index).await;
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            return !matches!(
+                click.click_type,
+                ClickType::MouseDrag {
+                    drag_state: pumpkin_inventory::container_click::MouseDragState::Start(_)
+                        | pumpkin_inventory::container_click::MouseDragState::End
+                }
+            );
+        }
+        let Target::Normal(slot) = click.slot else {
+            return false;
+        };
+        if kind == W::Crafter3x3 {
+            return slot == 9
+                || (slot < 9 && self.menus.local.lock().await.disabled & (1 << slot) != 0);
+        }
+        if kind == W::Beacon {
+            if slot != 0 {
+                return false;
+            }
+            let mut cursor = self.carried_item.lock().await;
+            let slots = menu.all_slots();
+            if let Some(stack) = cursor.as_mut() {
+                let single = ItemStack {
+                    item_count: 1,
+                    ..stack.clone()
+                };
+                if slots[0].is_none() && payment(&single) && stack.item_count > 0 {
+                    *slots[0] = Some(single);
+                    stack.item_count -= 1;
+                    if stack.item_count == 0 {
+                        *cursor = None;
+                    }
+                }
+            } else {
+                *cursor = slots[0].take();
+            }
+            return true;
+        }
+        if slot != 2 {
+            return false;
+        }
+        if !matches!(
+            click.click_type,
+            ClickType::MouseClick(_) | ClickType::ShiftClick | ClickType::KeyClick(_)
+        ) {
+            return true;
+        }
+        self.refresh_special(menu).await;
+        let slots = menu.all_slots();
+        let Some(result) = slots[2].clone() else {
+            return true;
+        };
+        if kind == W::Merchant {
+            let Some(id) = self.menus.local.lock().await.trader else {
+                return true;
+            };
+            let Some(target) = self.world().await.get_entity_by_id(id).await else {
+                return true;
+            };
+            if target
+                .get_entity()
+                .bounding_box
+                .load()
+                .squared_magnitude(self.living_entity.entity.pos.load())
+                > 25.
+            {
+                return true;
+            }
+        }
+        // Reserve a destination under the inventory lock before paying or consuming inputs.
+        let mut inv = self.inventory.lock().await;
+        let mut cursor = self.carried_item.lock().await;
+        let mut items = None;
+        let mut target = None;
+        match &click.click_type {
+            ClickType::ShiftClick => {
+                let mut next = inv
+                    .item_slots()
+                    .iter()
+                    .map(|s| s.cloned())
+                    .collect::<Vec<_>>();
+                if !super::recipes::insert(&mut next, result.clone()) {
+                    return true;
+                }
+                items = Some(next);
+            }
+            ClickType::KeyClick(key) => {
+                let index = key_slot(key);
+                if !inv.get_slot(index).is_ok_and(|s| s.is_none()) {
+                    return true;
+                }
+                target = Some(index);
+            }
+            ClickType::MouseClick(_) if cursor.is_none() => {}
+            _ => return true,
+        }
+        if kind == W::Anvil {
+            if self.gamemode.load() != GameMode::Creative {
+                if self.experience_level.load(Relaxed) < 1 {
+                    return true;
+                }
+                self.add_experience_levels(-1).await;
+            }
+            *slots[0] = None;
+            self.menus.local.lock().await.name = None;
+        } else {
+            let mut state = self.menus.local.lock().await;
+            let i = state.trade;
+            let cost = trades()[i].0.item_count;
+            let Some(input) = slots[0].as_mut() else {
+                return true;
+            };
+            input.item_count -= cost;
+            if input.item_count == 0 {
+                *slots[0] = None;
+            }
+            state.uses[i] += 1;
+        }
+        if let Some(next) = items {
+            for (slot, item) in inv.iter_items_mut().zip(next) {
+                *slot = item;
+            }
+        } else if let Some(index) = target {
+            *inv.get_slot(index)
+                .expect("validated hotbar or offhand slot") = Some(result);
+            self.sync_inventory_slot(&mut inv, index).await;
+        } else {
+            *cursor = Some(result);
+        }
+        drop(cursor);
+        drop(inv);
+        drop(slots);
+        if kind == W::Merchant {
+            self.send_offers().await;
+        }
+        self.refresh_special(menu).await;
+        true
+    }
+
+    async fn beacon_level(&self, pos: BlockPos) -> i16 {
+        let world = self.world().await;
+        if !world
+            .get_block(&pos)
+            .await
+            .is_ok_and(|b| b.name == "beacon")
+        {
+            return 0;
+        }
+        for layer in 1..=4 {
+            for x in -layer..=layer {
+                for z in -layer..=layer {
+                    let below = BlockPos::new(pos.0.x + x, pos.0.y - layer, pos.0.z + z);
+                    if !world.get_block(&below).await.is_ok_and(|b| {
+                        matches!(
+                            b.name,
+                            "iron_block"
+                                | "gold_block"
+                                | "emerald_block"
+                                | "diamond_block"
+                                | "netherite_block"
+                        )
+                    }) {
+                        return (layer - 1) as i16;
+                    }
+                }
+            }
+        }
+        4
+    }
+    pub(super) async fn show_beacon(&self, server: &Server) {
+        let Some(key) = self.open_container.load() else {
+            return;
+        };
+        let pos = server
+            .open_containers
+            .read()
+            .await
+            .get(&key)
+            .and_then(|v| v.get_location());
+        if let Some(pos) = pos {
+            self.property(0, self.beacon_level(pos).await).await;
+        }
+    }
+    async fn beacon(
+        &self,
+        menu: &mut dyn Container,
+        pos: BlockPos,
+        primary: Option<i32>,
+        secondary: Option<i32>,
+    ) {
+        let Some(id) = primary else {
+            return;
+        };
+        if !menu.all_slots_ref()[0].is_some_and(payment) {
+            return;
+        }
+        let level = self.beacon_level(pos).await;
+        let Some((kind, _)) = [
+            (Effect::Speed, 1),
+            (Effect::Haste, 1),
+            (Effect::JumpBoost, 2),
+            (Effect::Resistance, 2),
+            (Effect::Strength, 3),
+        ]
+        .into_iter()
+        .find(|(effect, min)| *effect as i32 == id && level >= *min) else {
+            return;
+        };
+        if secondary.is_some_and(|other| {
+            level != 4 || (other != id && other != Effect::Regeneration as i32)
+        }) {
+            return;
+        }
+        *menu.all_slots()[0] = None;
+        let duration = 180 + i32::from(level) * 40;
+        self.receive_effect(kind, duration, u8::from(secondary == Some(id)), 1.)
+            .await;
+        if secondary == Some(Effect::Regeneration as i32) {
+            self.receive_effect(Effect::Regeneration, duration, 0, 1.)
+                .await;
+        }
+        self.property(1, id as i16).await;
+        self.property(2, secondary.unwrap_or(-1) as i16).await;
+    }
+}
+fn key_slot(key: &pumpkin_inventory::container_click::KeyClick) -> usize {
+    use pumpkin_inventory::container_click::KeyClick;
+    match key {
+        KeyClick::Slot(i) => 36 + usize::from(*i),
+        KeyClick::Offhand => 45,
+    }
+}
+fn payment(s: &ItemStack) -> bool {
+    s.item_count == 1
+        && matches!(
+            s.item.registry_key,
+            "iron_ingot" | "gold_ingot" | "emerald" | "diamond" | "netherite_ingot"
+        )
+}
+fn renamed(slots: &[&mut Option<ItemStack>], name: Option<&str>) -> Option<ItemStack> {
+    if slots[1].is_some() {
+        return None;
+    }
+    let original = slots[0].as_ref()?;
+    let mut output = original.clone();
+    let name = name?.trim();
+    patch(&mut output, 5, (!name.is_empty()).then(|| plain_text(name)));
+    (output != *original).then_some(output)
+}
+fn trades() -> [(ItemStack, ItemStack); 2] {
+    [
+        (
+            ItemStack::new(20, Item::WHEAT),
+            ItemStack::new(1, Item::EMERALD),
+        ),
+        (
+            ItemStack::new(1, Item::EMERALD),
+            ItemStack::new(6, Item::BREAD),
+        ),
+    ]
+}
+fn trade_result(slots: &[&mut Option<ItemStack>], state: &Local) -> Option<ItemStack> {
+    let (cost, result) = &trades()[state.trade];
+    let input = slots[0].as_ref()?;
+    (state.uses[state.trade] < 16
+        && slots[1].is_none()
+        && input == cost
+        && input.item_count >= cost.item_count)
+        .then(|| result.clone())
+}

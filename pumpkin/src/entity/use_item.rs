@@ -73,8 +73,7 @@ impl Player {
             self.update_single_slot(&mut inv, slot, stack).await;
         } else {
             drop(inv);
-            self.drop_item(stack.item.id, u32::from(stack.item_count))
-                .await;
+            self.drop_inventory_stack(stack).await;
         }
     }
 

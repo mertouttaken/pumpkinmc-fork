@@ -4,7 +4,8 @@
 
 - Work on `master` in the Pumpkin fork. The active base is Minecraft Java Edition 1.21.4, protocol 769.
 - Write commit subjects and descriptions in English. Explain what changed and why.
-- Use Git commands to commit completed work and push to `origin/master` when requested. Verify that the remote branch points to the local commit.
+- After each phase is fully implemented, request an independent review with gpt-6.2-sol at xhigh reasoning effort. Report findings as YÜKSEK, ORTA or DÜŞÜK, explain the fixes and disclose any remaining risks.
+- Commit each completed phase with an English subject and body, push to origin/master and verify the remote commit ID.
 - Keep runtime worlds, server configuration, build output and local test data outside version control.
 
 ## Server changes
@@ -54,8 +55,8 @@
 - See docs/settings-1.21.4.md for runtime tuning and docs/protocol-1.21.4.md for the 234-entry protocol audit. Play packet hooks use the Rust event bus. Signed command verification and full Spigot compatibility remain incomplete.
 - Use the Java 1.21.4 BaseSpawner defaults. The initial delay is 20 ticks. Back up pumpkin-spawners-v1.json with the world. The level-two command /spawner give <player> <mob> <count> uses an item name component to preserve the mob on placement.
 - Keep player contact pushes disabled by default. Entity tracking uses non-player ranges. Chunk mob limits gate new spawns without deleting restored or migrating mobs. ZOMBIE defaults to 100 per chunk.
-- Prefer compile and status checks. The user handles gameplay testing unless a targeted check is necessary.
-- Track the original 122 incomplete protocol entries in docs/packet-phases.md and maintain current coverage in docs/protocol-1.21.4.md. Phase 1 wires 16 entries for configuration, movement and initial world state. Phase 2 covers sessions, plugin channels, resource packs and configuration transitions. Phase 3 starts with inventory and menu synchronization.
+- Use compilation, formatting and source review only. Do not run tests or launch the server. The user handles gameplay testing.
+- Track the original 122 incomplete protocol entries in docs/packet-phases.md and maintain current coverage in docs/protocol-1.21.4.md. Phase 1 wires 16 entries for configuration, movement and initial world state. Phase 2 covers sessions, plugin channels, resource packs and configuration transitions. Phase 3 covers inventory, menus, books and recipes. Phase 4 starts with entity tracking, vehicles and camera control.
 - Ground pursuit uses forward input, acceleration and walking drag separate from knockback. At 20 TPS, ordinary flat-ground zombie pursuit approaches 2.28 blocks per second in the model. No in-game speed measurement was made.
 
 ## Protocol 769 phase 2
@@ -63,3 +64,10 @@
 - The packet audit now lists 149 wired, 26 partial and 59 missing entries. Keep the original 122-row baseline in docs/packet-phases.md.
 - Native plugins can append SessionAction values in blocking SessionEvent handlers. Match cookies by stage and key, login queries by ID and resource-pack states by UUID. Keep payload data out of logs.
 - The user handles gameplay and connection tests. Phase 2 has had source review only for runtime behavior.
+
+## Protocol 769 phase 3
+
+- The packet audit lists 175 wired, 16 partial and 43 missing entries. These counts describe source paths. The remaining four phases contain 59 entries.
+- Validate the current window and its reach before processing menu actions. On close, return the cursor and temporary inputs. Keep preview slots out of saves and refunds. Preserve item component patches when moving or dropping stacks.
+- Player NBT stores the four recipe book settings and the seen and hidden display IDs. IDs refer to the order of assets/recipes.json. Native plugins can call Player::set_recipe_visible to hide or restore an entry.
+- The book covers ordinary shaped and shapeless crafting. Trade offers are fixed per menu. Beacon effects apply to the payer for a limited time. Crafter toggles are local to the open menu. See docs/packet-phases.md for remaining gameplay limitations.

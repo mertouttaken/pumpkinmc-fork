@@ -24,9 +24,7 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::world::CHAT;
 use pumpkin_inventory::InventoryError;
-use pumpkin_inventory::player::{
-    PlayerInventory, SLOT_HOTBAR_END, SLOT_HOTBAR_START, SLOT_OFFHAND,
-};
+use pumpkin_inventory::player::{PlayerInventory, SLOT_OFFHAND};
 use pumpkin_macros::{block_entity, send_cancellable};
 use pumpkin_protocol::client::play::{
     CBlockUpdate, COpenSignEditor, CPlayerPosition, CSetContainerSlot, CSetHeldItem, EquipmentSlot,
@@ -41,10 +39,10 @@ use pumpkin_protocol::{
     },
     server::play::{
         Action, ActionType, SChatCommand, SChatMessage, SClientCommand, SClientInformationPlay,
-        SCloseContainer, SCommandSuggestion, SConfirmTeleport, SInteract, SKeepAlive,
-        SPickItemFromBlock, SPickItemFromEntity, SPlayPingRequest, SPlayerAbilities, SPlayerAction,
-        SPlayerCommand, SPlayerPosition, SPlayerPositionRotation, SPlayerRotation,
-        SSetCreativeSlot, SSetHeldItem, SSetPlayerGround, SSwingArm, SUseItem, SUseItemOn, Status,
+        SCommandSuggestion, SConfirmTeleport, SInteract, SKeepAlive, SPickItemFromBlock,
+        SPickItemFromEntity, SPlayPingRequest, SPlayerAbilities, SPlayerAction, SPlayerCommand,
+        SPlayerPosition, SPlayerPositionRotation, SPlayerRotation, SSetCreativeSlot, SSetHeldItem,
+        SSetPlayerGround, SSwingArm, SUseItem, SUseItemOn, Status,
     },
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -67,7 +65,6 @@ pub enum BlockPlacingError {
     BlockOutOfReach,
     InvalidBlockFace,
     BlockOutOfWorld,
-    InventoryInvalid,
     InvalidGamemode,
     NoBaseBlock,
 }
@@ -82,7 +79,7 @@ impl PumpkinError for BlockPlacingError {
     fn is_kick(&self) -> bool {
         match self {
             Self::BlockOutOfReach | Self::BlockOutOfWorld | Self::InvalidGamemode => false,
-            Self::InvalidBlockFace | Self::InventoryInvalid | Self::NoBaseBlock => true,
+            Self::InvalidBlockFace | Self::NoBaseBlock => true,
         }
     }
 
@@ -90,7 +87,6 @@ impl PumpkinError for BlockPlacingError {
         match self {
             Self::BlockOutOfWorld | Self::InvalidGamemode | Self::NoBaseBlock => log::Level::Trace,
             Self::BlockOutOfReach | Self::InvalidBlockFace => log::Level::Warn,
-            Self::InventoryInvalid => log::Level::Error,
         }
     }
 
@@ -98,7 +94,6 @@ impl PumpkinError for BlockPlacingError {
         match self {
             Self::BlockOutOfReach | Self::BlockOutOfWorld | Self::InvalidGamemode => None,
             Self::InvalidBlockFace => Some("Invalid block face".into()),
-            Self::InventoryInvalid => Some("Held item invalid".into()),
             Self::NoBaseBlock => Some("No base block".into()),
         }
     }
@@ -520,6 +515,26 @@ impl Player {
             return;
         }
 
+        if pick_item.include_data
+            && self.gamemode.load() == GameMode::Creative
+            && block.name == "spawner"
+        {
+            let name = world
+                .spawners
+                .lock()
+                .await
+                .get(&pick_item.pos)
+                .map(|s| s.kind.clone());
+            if let Some(name) = name {
+                let mut stack = ItemStack::new(1, Item::SPAWNER);
+                stack
+                    .patch
+                    .added
+                    .push((6, crate::net::menus::plain_text(&format!("{name} Spawner"))));
+                self.pick_stack(stack).await;
+                return;
+            }
+        }
         self.pick_inventory_item(block.item_id).await;
     }
 
@@ -538,7 +553,23 @@ impl Player {
             return;
         }
         let name = entity.entity_type.resource_name;
-        let item = if name.ends_with("_boat") || name.ends_with("_raft") {
+        if crate::entity::animals::frame(name)
+            && let Some(mob) = target.mob()
+        {
+            let framed = mob.animal.lock().await.gear[0].clone();
+            if let Some(mut stack) = framed {
+                stack.item_count = 1;
+                self.pick_stack(stack).await;
+                return;
+            }
+        }
+        let item = if name.ends_with("_boat")
+            || name.ends_with("_raft")
+            || name.ends_with("minecart")
+            || matches!(
+                name,
+                "armor_stand" | "item_frame" | "glow_item_frame" | "painting" | "end_crystal"
+            ) {
             Item::from_registry_key(name)
         } else {
             Item::from_registry_key(&format!("{name}_spawn_egg"))
@@ -549,63 +580,42 @@ impl Player {
     }
 
     async fn pick_inventory_item(&self, item_id: u16) {
-        let mut inventory = self.inventory().lock().await;
-
-        let source_slot = inventory.get_slot_with_item(item_id);
-        let mut dest_slot = inventory.get_empty_hotbar_slot();
-
-        let dest_slot_data = match inventory.get_slot(dest_slot + SLOT_HOTBAR_START) {
-            Ok(Some(stack)) => stack.clone(),
-            _ => ItemStack::new(0, Item::AIR),
-        };
-
-        // Early return if no source slot and not in creative mode
-        if source_slot.is_none() && self.gamemode.load() != GameMode::Creative {
+        if let Some(item) = Item::from_id(item_id) {
+            self.pick_stack(ItemStack::new(1, item)).await;
+        }
+    }
+    async fn pick_stack(&self, stack: ItemStack) {
+        if self.open_container.load().is_some() {
             return;
         }
-
-        match source_slot {
-            Some(slot_index) if (SLOT_HOTBAR_START..=SLOT_HOTBAR_END).contains(&slot_index) => {
-                // Case where item is in hotbar
-                dest_slot = slot_index - SLOT_HOTBAR_START;
-            }
-            Some(slot_index) => {
-                // Case where item is in inventory
-
-                // Update destination slot
-                let source_slot_data = match inventory.get_slot(slot_index) {
-                    Ok(Some(stack)) => stack.clone(),
-                    _ => return,
-                };
-                self.update_single_slot(
-                    &mut inventory,
-                    dest_slot + SLOT_HOTBAR_START,
-                    source_slot_data,
-                )
-                .await;
-
-                // Update source slot
-                self.update_single_slot(&mut inventory, slot_index, dest_slot_data)
-                    .await;
+        let mut inventory = self.inventory.lock().await;
+        let source = (36..45).chain(9..36).find(|&i| {
+            inventory
+                .get_slot(i)
+                .is_ok_and(|s| s.as_ref() == Some(&stack))
+        });
+        let mut dest_slot = inventory.get_empty_hotbar_slot();
+        match source {
+            Some(i) if i >= 36 => dest_slot = i - 36,
+            Some(i) => {
+                let other = inventory.get_slot(i).unwrap().take();
+                let old = std::mem::replace(inventory.get_slot(dest_slot + 36).unwrap(), other);
+                *inventory.get_slot(i).unwrap() = old;
+                self.sync_inventory_slot(&mut inventory, i).await;
             }
             None if self.gamemode.load() == GameMode::Creative => {
-                // Case where item is not present, if in creative mode create the item
-                let item_stack = ItemStack::new(1, Item::from_id(item_id).unwrap());
-                self.update_single_slot(&mut inventory, dest_slot + SLOT_HOTBAR_START, item_stack)
-                    .await;
-
-                // Check if there is any empty slot in the player inventory
-                if dest_slot_data.item_count > 0
-                    && let Some(slot_index) = inventory.get_empty_slot_no_order()
+                let old = inventory.get_slot(36 + dest_slot).unwrap().replace(stack);
+                if let Some(old) = old
+                    && let Some(i) = inventory.get_empty_slot_no_order()
                 {
-                    inventory.increment_state_id();
-                    self.update_single_slot(&mut inventory, slot_index, dest_slot_data)
-                        .await;
+                    *inventory.get_slot(i).unwrap() = Some(old);
+                    self.sync_inventory_slot(&mut inventory, i).await;
                 }
             }
             _ => return,
         }
-
+        self.sync_inventory_slot(&mut inventory, 36 + dest_slot)
+            .await;
         // Update held item
         inventory.set_selected(dest_slot);
         let empty = &ItemStack::new(0, Item::AIR);
@@ -1266,6 +1276,9 @@ impl Player {
             return Ok(());
         }
         self.update_sequence(use_item_on.sequence.0);
+        if self.gamemode.load() == GameMode::Spectator {
+            return Ok(());
+        }
 
         let location = use_item_on.location;
         let mut should_try_decrement = false;
@@ -1279,9 +1292,24 @@ impl Player {
             return Err(BlockPlacingError::InvalidBlockFace.into());
         };
 
-        let inventory = self.inventory().lock().await;
-        let slot_id = inventory.get_selected_slot();
-        let held_item = inventory.held_item().cloned();
+        if self.open_container.load().is_some()
+            || ![
+                use_item_on.cursor_pos.x,
+                use_item_on.cursor_pos.y,
+                use_item_on.cursor_pos.z,
+            ]
+            .into_iter()
+            .all(|v| v.is_finite() && (-0.001..=1.001).contains(&v))
+        {
+            return Ok(());
+        }
+        let mut inventory = self.inventory().lock().await;
+        let slot_id = match use_item_on.hand.0 {
+            0 => inventory.get_selected_slot(),
+            1 => pumpkin_inventory::player::SLOT_OFFHAND,
+            _ => return Ok(()),
+        };
+        let held_item = inventory.get_slot(slot_id).ok().and_then(|s| s.clone());
         drop(inventory);
 
         let entity = &self.living_entity.entity;
@@ -1457,29 +1485,8 @@ impl Player {
             should_try_decrement = self.spawn_entity_from_egg(entity, location, &face).await;
         };
 
-        if should_try_decrement && stack.item.id == pumpkin_data::item::Item::SPAWNER.id {
-            self.consume_one(slot_id, &stack, None).await;
-            return Ok(());
-        }
-        if should_try_decrement {
-            // TODO: Config
-            // Decrease block count
-            if self.gamemode.load() != GameMode::Creative {
-                let mut inventory = self.inventory().lock().await;
-
-                if !inventory.decrease_current_stack(1) {
-                    return Err(BlockPlacingError::InventoryInvalid.into());
-                }
-                // TODO: this should be by use item on not currently selected as they might be different
-                let _ = self
-                    .handle_decrease_item(
-                        server,
-                        slot_id as i16,
-                        inventory.held_item().cloned().as_ref(),
-                        &mut inventory.state_id,
-                    )
-                    .await;
-            }
+        if should_try_decrement && !self.consume_one(slot_id, &stack, None).await {
+            self.send_inventory().await;
         }
 
         Ok(())
@@ -1511,7 +1518,10 @@ impl Player {
         if self.gamemode.load() == GameMode::Spectator {
             return;
         }
-        if !_use_item.pitch.is_finite() || !_use_item.yaw.is_finite() {
+        if self.open_container.load().is_some()
+            || !_use_item.pitch.is_finite()
+            || !_use_item.yaw.is_finite()
+        {
             return;
         }
         self.living_entity.entity.set_rotation(
@@ -1519,7 +1529,20 @@ impl Player {
             _use_item.pitch.clamp(-90., 90.),
         );
         if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
+            if held.item.id == Item::WRITTEN_BOOK.id
+                && held.patch.added.iter().any(|(id, _)| *id == 44)
+            {
+                self.client
+                    .enqueue_packet(&pumpkin_protocol::client::play::inventory::CBook(
+                        _use_item.hand,
+                    ))
+                    .await;
+                return;
+            }
             if matches!(held.item.registry_key, "egg" | "fire_charge") {
+                if !self.begin_cooldown(held.item.registry_key, 4).await {
+                    return;
+                }
                 self.toss(slot, &held).await;
                 return;
             }
@@ -1600,8 +1623,7 @@ impl Player {
                 .set_slot(packet.slot as usize, item_stack, true)?;
         } else if let Some(item_stack) = item_stack {
             // Item drop
-            self.drop_item(item_stack.item.id, u32::from(item_stack.item_count))
-                .await;
+            self.drop_inventory_stack(item_stack).await;
         };
         Ok(())
     }
@@ -1616,17 +1638,27 @@ impl Player {
         );
     }
 
-    // TODO:
-    // In the future, this function will be used to keep track of if the client is in a valid state.
-    // However, this is not possible yet.
-    pub async fn handle_close_container(&self, server: &Server, _packet: SCloseContainer) {
-        // TODO: This should check if player sent this packet before
-        // let Some(_window_type) = WindowType::from_i32(packet.window_id.0) else {
-        //     log::info!("Closed ID: {}", packet.window_id.0);
-        //     self.kick(TextComponent::text("Invalid window ID")).await;
-        //     return;
-        // };
-        // window_id 0 represents both 9x1 Generic AND inventory here
+    pub(crate) async fn finish_menu(&self, server: &Server) {
+        server.drag_handler.cancel(self.entity_id()).await;
+        self.bundle_selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.menus.clear().await;
+        let cursor = self.carried_item.lock().await.take();
+        if let Some(item) = cursor {
+            self.return_stack(item).await;
+        }
+        let inputs = {
+            let mut inv = self.inventory.lock().await;
+            *inv.get_slot(0).unwrap() = None;
+            (1..=4)
+                .filter_map(|i| inv.get_slot(i).ok()?.take())
+                .collect::<Vec<_>>()
+        };
+        for item in inputs {
+            self.return_stack(item).await;
+        }
         let open_container = self.open_container.load();
         if let Some(id) = open_container {
             let mut open_containers = server.open_containers.write().await;
@@ -1642,13 +1674,6 @@ impl Player {
                 }
                 // Remove the player from the container
                 container.remove_player(self.entity_id());
-
-                let mut inventory = self.inventory().lock().await;
-                if inventory.state_id >= 2 {
-                    inventory.state_id -= 2;
-                } else {
-                    inventory.state_id = 0;
-                }
             }
             let block = open_containers.get(&id).and_then(|c| c.get_block());
             let close_box = open_containers.get(&id).and_then(|v| {
@@ -1669,6 +1694,11 @@ impl Player {
                         b.name,
                         "ender_chest"
                             | "enchanting_table"
+                            | "crafting_table"
+                            | "anvil"
+                            | "chipped_anvil"
+                            | "damaged_anvil"
+                            | "crafter"
                             | "beacon"
                             | "smithing_table"
                             | "cartography_table"
@@ -1696,14 +1726,29 @@ impl Player {
                 self.world().await.update_neighbors(&pos, None).await;
             }
             if let Some(view) = view
-                && view.get_block().is_some_and(|b| b.name != "ender_chest")
+                && (view.get_block().is_some_and(|b| b.name != "ender_chest")
+                    || *view.contents().lock().await.window_type()
+                        == pumpkin_data::screen::WindowType::Merchant)
             {
                 let mut stacks = view.snapshot_slots().await;
-                if view
-                    .get_block()
-                    .is_some_and(|b| matches!(b.name, "smithing_table" | "cartography_table"))
+                if view.get_block().is_some_and(|b| {
+                    matches!(
+                        b.name,
+                        "smithing_table"
+                            | "cartography_table"
+                            | "anvil"
+                            | "chipped_anvil"
+                            | "damaged_anvil"
+                            | "crafter"
+                    )
+                }) || view.get_block().is_none()
                 {
                     stacks.pop();
+                }
+                if view.get_block().is_some_and(|b| b.name == "crafting_table")
+                    && !stacks.is_empty()
+                {
+                    stacks.remove(0);
                 }
                 for stack in stacks.into_iter().flatten() {
                     self.return_stack(stack).await;

@@ -129,3 +129,36 @@ pub async fn close_all_in_container(player: &Player, container: &OpenContainer) 
         }
     }
 }
+
+/// Each workstation has a private menu. Close each viewer outside the map lock
+/// so the normal close path returns inputs and discards only the preview.
+pub async fn close_workstations(
+    block: &Block,
+    breaker: &Player,
+    location: BlockPos,
+    server: &Server,
+) {
+    let world = breaker.world().await;
+    let ids = server
+        .get_all_container_ids(location, block.clone())
+        .await
+        .unwrap_or_default();
+    for id in ids.into_iter().map(u64::from) {
+        let viewers = server
+            .open_containers
+            .read()
+            .await
+            .get(&id)
+            .map(OpenContainer::all_player_ids)
+            .unwrap_or_default();
+        for entity in viewers {
+            if let Some(viewer) = world.get_player_by_id(entity).await
+                && viewer.open_container.load() == Some(id)
+            {
+                viewer.close_container().await;
+                viewer.finish_menu(server).await;
+                viewer.send_inventory().await;
+            }
+        }
+    }
+}

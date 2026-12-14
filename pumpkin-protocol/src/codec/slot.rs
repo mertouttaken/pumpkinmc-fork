@@ -14,6 +14,77 @@ pub struct Slot {
     patch: pumpkin_world::item::ComponentPatch,
 }
 
+// Read an unnamed text component without allocating from untrusted array lengths.
+// Keep the original NBT bytes intact, including styles and nested hover data.
+fn text_nbt<'de, A: SeqAccess<'de>>(seq: &mut A, out: &mut Vec<u8>) -> Result<(), A::Error> {
+    fn payload<E: de::Error>(
+        read: &mut impl FnMut() -> Result<u8, E>,
+        tag: u8,
+        depth: u8,
+    ) -> Result<(), E> {
+        if depth > 32 {
+            return Err(E::custom("text nesting limit"));
+        }
+        let bytes = match tag {
+            1 => 1,
+            2 => 2,
+            3 | 5 => 4,
+            4 | 6 => 8,
+            8 => usize::from(u16::from_be_bytes([read()?, read()?])),
+            7 | 9 | 11 | 12 => {
+                let kind = if tag == 9 { read()? } else { 0 };
+                let len = u32::from_be_bytes([read()?, read()?, read()?, read()?]) as usize;
+                if len > 65536 {
+                    return Err(E::custom("oversized text collection"));
+                }
+                if tag == 9 {
+                    if len > 0 && !(1..=12).contains(&kind) {
+                        return Err(E::custom("invalid text list"));
+                    }
+                    for _ in 0..len {
+                        payload(read, kind, depth + 1)?;
+                    }
+                    return Ok(());
+                }
+                len * match tag {
+                    11 => 4,
+                    12 => 8,
+                    _ => 1,
+                }
+            }
+            10 => loop {
+                let kind = read()?;
+                if kind == 0 {
+                    return Ok(());
+                }
+                payload(read, 8, depth + 1)?;
+                payload(read, kind, depth + 1)?;
+            },
+            _ => return Err(E::custom("invalid text tag")),
+        };
+        for _ in 0..bytes {
+            read()?;
+        }
+        Ok(())
+    }
+    let start = out.len();
+    let mut read = || -> Result<u8, A::Error> {
+        if out.len() - start >= 65536 || out.len() >= 1048576 {
+            return Err(de::Error::custom("oversized text component"));
+        }
+        let b = seq
+            .next_element::<u8>()?
+            .ok_or_else(|| de::Error::custom("missing text component byte"))?;
+        out.push(b);
+        Ok(b)
+    };
+    let tag = read()?;
+    if !matches!(tag, 8..=10) {
+        return Err(de::Error::custom("invalid text root"));
+    }
+    payload(&mut read, tag, 0)
+}
+
 // Component payloads have no length prefix. Consume exactly one typed value so
 // subsequent slots in a container click stay aligned.
 fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<Vec<u8>, A::Error> {
@@ -87,19 +158,7 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
         4 | 19 => {
             byte!();
         }
-        // Item name for typed spawners, encoded as an unnamed NBT string.
-        6 => {
-            if byte!() != 8 {
-                return Err(de::Error::custom("unsupported item name format"));
-            }
-            let len = u16::from_be_bytes([byte!(), byte!()]);
-            if len > 4096 {
-                return Err(de::Error::custom("item name too long"));
-            }
-            for _ in 0..len {
-                byte!();
-            }
-        }
+        5 | 6 => text_nbt(seq, &mut bytes)?,
         15 | 16 | 18 | 30 => {}
         10 | 33 => {
             for _ in 0..var!(256) {
@@ -137,6 +196,38 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
                 for _ in 0..var!(4096) {
                     byte!();
                 }
+            }
+        }
+        43 | 44 => {
+            macro_rules! text {
+                ($bound:expr) => {{
+                    for _ in 0..var!($bound) {
+                        byte!();
+                    }
+                }};
+            }
+            if id == 44 {
+                text!(96);
+                if byte!() != 0 {
+                    text!(96);
+                }
+                text!(192);
+                var!(3);
+            }
+            for _ in 0..var!(100) {
+                for filtered in [false, true] {
+                    if filtered && byte!() == 0 {
+                        break;
+                    }
+                    if id == 43 {
+                        text!(3072);
+                    } else {
+                        text_nbt(seq, &mut bytes)?;
+                    }
+                }
+            }
+            if id == 44 {
+                byte!();
             }
         }
         42 => {

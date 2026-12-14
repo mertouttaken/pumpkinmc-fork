@@ -86,7 +86,7 @@ impl Ride {
             let mut menu = storage.lock().await;
             let mut inv = p.inventory().lock().await;
             inv.increment_state_id();
-            inv.total_opened_containers += 1;
+            inv.total_opened_containers = inv.total_opened_containers % 100 + 1;
             p.client
                 .enqueue_packet(&pumpkin_protocol::client::play::CHorseScreen {
                     window: inv.total_opened_containers.into(),

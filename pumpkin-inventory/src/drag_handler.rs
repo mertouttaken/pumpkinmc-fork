@@ -11,6 +11,9 @@ impl DragHandler {
     pub fn new() -> Self {
         Self(RwLock::new(HashMap::new()))
     }
+    pub async fn cancel(&self, player: i32) {
+        self.0.write().await.remove(&(player as u64));
+    }
     pub async fn new_drag(
         &self,
         container_id: u64,
@@ -65,78 +68,56 @@ impl DragHandler {
         let Some((_, drag)) = drags.remove_entry(container_id) else {
             Err(InventoryError::OutOfOrderDragging)?
         };
+        drop(drags);
         let drag = drag.lock().await;
 
         if player != drag.player {
             Err(InventoryError::MultiplePlayersDragging)?
         }
-        let mut slots = container.all_slots();
+        let slots = container.all_slots();
         let Some(carried_item) = maybe_carried_item else {
             return Ok(());
         };
-        match drag.drag_type {
-            // This is only valid in the Creative gamemode.
-            // Checked in any function that uses this function.
-            MouseDragType::Middle => {
-                for slot in &drag.slots {
-                    *slots[*slot] = maybe_carried_item.clone();
-                }
+        let max = carried_item.item.components.max_stack_size;
+        let valid: Vec<_> = drag
+            .slots
+            .iter()
+            .copied()
+            .filter(|&i| {
+                slots.get(i).is_some_and(|s| {
+                    s.as_ref()
+                        .is_none_or(|v| v == carried_item && v.item_count < max)
+                })
+            })
+            .collect();
+        if valid.is_empty() {
+            return Ok(());
+        }
+        let amount = match drag.drag_type {
+            MouseDragType::Middle => max,
+            MouseDragType::Right => 1,
+            MouseDragType::Left => carried_item.item_count / valid.len() as u8,
+        };
+        if amount == 0 {
+            return Ok(());
+        }
+        for i in valid {
+            let target = slots[i].get_or_insert_with(|| ItemStack {
+                item_count: 0,
+                ..carried_item.clone()
+            });
+            if drag.drag_type == MouseDragType::Middle {
+                target.item_count = max;
+                continue;
             }
-            MouseDragType::Right => {
-                let changing_slots =
-                    drag.possibly_changing_slots(slots.as_ref(), carried_item.item.id);
-                changing_slots.into_iter().for_each(|slot| {
-                    if carried_item.item_count != 0 {
-                        carried_item.item_count -= 1;
-                        if let Some(stack) = &mut slots[slot] {
-                            // TODO: Check for stack max here
-                            if stack.item_count + 1 < stack.item.components.max_stack_size {
-                                stack.item_count += 1;
-                            } else {
-                                carried_item.item_count += 1;
-                            }
-                        } else {
-                            *slots[slot] = Some(ItemStack {
-                                patch: carried_item.patch.clone(),
-                                item: carried_item.item.clone(),
-                                item_count: 1,
-                            })
-                        }
-                    }
-                });
-
-                if carried_item.item_count == 0 {
-                    *maybe_carried_item = None
-                }
-            }
-            MouseDragType::Left => {
-                // TODO: Handle dragging a stack with a greater amount than the item allows as max unstackable.
-                // In that specific case, follow `MouseDragType::Right` behaviours instead!
-
-                let changing_slots = drag.possibly_changing_slots(&slots, carried_item.item.id);
-                let amount_of_slots = changing_slots.len();
-                let (amount_per_slot, remainder) = if amount_of_slots == 0 {
-                    // TODO: please work lol
-                    (1, 0)
-                } else {
-                    (
-                        carried_item.item_count.div_euclid(amount_of_slots as u8),
-                        carried_item.item_count.rem_euclid(amount_of_slots as u8),
-                    )
-                };
-                changing_slots.into_iter().for_each(|slot| {
-                    if let Some(stack) = slots[slot].as_mut() {
-                        debug_assert!(stack.item.id == carried_item.item.id);
-                        // TODO: Handle max stack size
-                        stack.item_count += amount_per_slot;
-                    }
-                });
-
-                if remainder > 0 {
-                    carried_item.item_count = remainder;
-                } else {
-                    *maybe_carried_item = None
-                }
+            let moved = amount
+                .min(carried_item.item_count)
+                .min(max - target.item_count);
+            target.item_count += moved;
+            carried_item.item_count -= moved;
+            if carried_item.item_count == 0 {
+                *maybe_carried_item = None;
+                break;
             }
         }
         Ok(())
@@ -147,30 +128,4 @@ struct Drag {
     player: i32,
     drag_type: MouseDragType,
     slots: Vec<usize>,
-}
-
-impl Drag {
-    fn possibly_changing_slots(
-        &self,
-        slots: &[&mut Option<ItemStack>],
-        carried_item_id: u16,
-    ) -> Box<[usize]> {
-        self.slots
-            .iter()
-            .filter_map(move |slot_index| {
-                let slot = &slots[*slot_index];
-
-                match slot {
-                    Some(item_slot) => {
-                        if item_slot.item.id == carried_item_id {
-                            Some(*slot_index)
-                        } else {
-                            None
-                        }
-                    }
-                    None => Some(*slot_index),
-                }
-            })
-            .collect()
-    }
 }

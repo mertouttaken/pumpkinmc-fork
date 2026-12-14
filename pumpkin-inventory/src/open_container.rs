@@ -327,6 +327,9 @@ menu!(Dispenser, Generic3x3, 9);
 menu!(BrewingStand, BrewingStand, 5);
 menu!(Enchanting, Enchantment, 2);
 menu!(Beacon, Beacon, 1);
+menu!(Anvil, Anvil, 3);
+menu!(Merchant, Merchant, 3);
+menu!(Crafter, Crafter3x3, 10);
 
 menu!(Hopper, Hopper, 5);
 menu!(DoubleChest, Generic9x6, 54);

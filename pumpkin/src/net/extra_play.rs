@@ -98,8 +98,9 @@ impl Player {
         *self
             .bundle_selection
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) =
-            usize::try_from(index).ok().map(|i| (slot as usize, i));
+            .unwrap_or_else(|e| e.into_inner()) = usize::try_from(index)
+            .ok()
+            .map(|i| (self.open_container.load(), slot as usize, i));
         Ok(())
     }
 
@@ -114,7 +115,8 @@ impl Player {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some((selected_slot, index)) = selected
+        if let Some((window, selected_slot, index)) = selected
+            && window == self.open_container.load()
             && selected_slot == slot
             && cursor.is_none()
             && let Some(bag) = target.as_mut()

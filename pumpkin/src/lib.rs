@@ -304,6 +304,7 @@ impl PumpkinServer {
                         //TODO: Move these somewhere less likely to be forgotten
                         log::debug!("Cleaning up player for id {}", id);
 
+                        player.finish_menu(&server).await;
                         // Save player data on disconnect
                         if let Err(e) = server
                             .player_data_storage

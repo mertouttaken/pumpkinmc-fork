@@ -372,6 +372,17 @@ impl Container for PlayerInventory {
         self.crafting.iter().any(|s| s.is_some())
     }
 
+    fn recipe_used(&mut self) {
+        for slot in &mut self.crafting {
+            if let Some(s) = slot {
+                if s.item_count > 1 {
+                    s.item_count -= 1;
+                } else {
+                    *slot = None;
+                }
+            }
+        }
+    }
     fn crafting_output_slot(&self) -> Option<usize> {
         Some(SLOT_CRAFT_OUTPUT)
     }

@@ -61,6 +61,10 @@ pub fn default_registry() -> Arc<BlockRegistry> {
         "smithing_table",
         "cartography_table",
         "beacon",
+        "anvil",
+        "chipped_anvil",
+        "damaged_anvil",
+        "crafter",
     ] {
         manager.register(blocks::chest::StorageBlock(name));
     }

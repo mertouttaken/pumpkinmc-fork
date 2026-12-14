@@ -216,8 +216,9 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub riding: AtomicI32,
-    pub bundle_selection: std::sync::Mutex<Option<(usize, usize)>>,
+    pub bundle_selection: std::sync::Mutex<Option<(Option<u64>, usize, usize)>>,
     pub controls: AtomicI32,
+    pub menus: crate::net::menus::MenuState,
     pub recipe_settings: Mutex<[(bool, bool); 4]>,
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
@@ -305,6 +306,7 @@ impl Player {
             riding: AtomicI32::new(-1),
             bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
+            menus: Default::default(),
             recipe_settings: Default::default(),
             tick_counter: AtomicI32::new(0),
             packet_sequence: AtomicI32::new(-1),
@@ -1305,6 +1307,14 @@ impl Player {
             .await;
     }
 
+    pub async fn drop_inventory_stack(&self, stack: ItemStack) {
+        let world = self.world().await;
+        let entity = world.create_entity(self.living_entity.entity.pos.load(), EntityType::ITEM);
+        let item = Arc::new(ItemEntity::from_stack(entity, stack).await);
+        world.spawn_entity(item.clone()).await;
+        item.send_meta_packet().await;
+    }
+
     pub async fn drop_item(&self, item_id: u16, count: u32) {
         let entity = self
             .world()
@@ -1321,8 +1331,11 @@ impl Player {
         let mut inv = self.inventory.lock().await;
         if let Some(item_stack) = inv.held_item_mut() {
             let drop_amount = if drop_stack { item_stack.item_count } else { 1 };
-            self.drop_item(item_stack.item.id, u32::from(drop_amount))
-                .await;
+            self.drop_inventory_stack(ItemStack {
+                item_count: drop_amount,
+                ..item_stack.clone()
+            })
+            .await;
             inv.decrease_current_stack(drop_amount);
         }
     }
@@ -1486,6 +1499,7 @@ impl NBTStorage for Player {
             nbt.put_int("SpawnZ", pos.0.z);
         }
         self.inventory.lock().await.write_nbt(nbt).await;
+        self.save_recipe_book(nbt).await;
         nbt.put_int("XpSeed", self.enchant_seed.load(Ordering::Relaxed));
 
         self.abilities.lock().await.write_nbt(nbt).await;
@@ -1529,6 +1543,7 @@ impl NBTStorage for Player {
             self.bed.store(Some(BlockPos::new(x, y, z)));
         }
         self.inventory.lock().await.read_nbt(nbt).await;
+        self.load_recipe_book(nbt).await;
         if let Some(seed) = nbt.get_int("XpSeed") {
             self.enchant_seed.store(seed, Ordering::Relaxed);
         }
@@ -1590,7 +1605,7 @@ impl NBTStorage for PlayerInventory {
 
         // Crafting input slots
         for slot in SLOT_CRAFT_INPUT_START..=SLOT_CRAFT_INPUT_END {
-            add_item(slot, self.crafting_slots()[slot - SLOT_CRAFT_INPUT_START]);
+            add_item(slot, self.crafting_slots()[slot]);
         }
 
         // Armor slots
@@ -1612,7 +1627,7 @@ impl NBTStorage for PlayerInventory {
 
     async fn read_nbt(&mut self, nbt: &mut NbtCompound) {
         // Read selected hotbar slot
-        self.selected = nbt.get_int("SelectedItemSlot").unwrap_or(0) as usize;
+        self.selected = nbt.get_int("SelectedItemSlot").unwrap_or(0).clamp(0, 8) as usize;
 
         // Process inventory list
         if let Some(inventory_list) = nbt.get_list("Inventory") {
@@ -1755,22 +1770,37 @@ impl Player {
                 )));
             }
             self.client.acknowledge_configuration(server).await?;
-            if self.open_container.load().is_some() {
-                self.handle_close_container(
-                    server,
-                    SCloseContainer {
-                        window_id: VarInt(0),
-                    },
-                )
-                .await;
-            }
+            self.finish_menu(server).await;
             return Ok(());
         }
         if !crate::plugin::network::receive(self, packet).await {
             return Ok(());
         }
+        if matches!(
+            packet.id,
+            ids::PLAY_CONTAINER_CLICK
+                | ids::PLAY_CONTAINER_BUTTON_CLICK
+                | ids::PLAY_CONTAINER_SLOT_STATE_CHANGED
+                | ids::PLAY_PLACE_RECIPE
+                | ids::PLAY_RENAME_ITEM
+                | ids::PLAY_SELECT_TRADE
+                | ids::PLAY_SET_BEACON
+                | ids::PLAY_BUNDLE_ITEM_SELECTED
+        ) && !self.menu_in_reach(server).await
+        {
+            self.close_container().await;
+            self.finish_menu(server).await;
+            self.send_inventory().await;
+            return Ok(());
+        }
         let mut payload = &packet.payload[..];
         match packet.id {
+            ids::PLAY_EDIT_BOOK
+            | ids::PLAY_CONTAINER_SLOT_STATE_CHANGED
+            | ids::PLAY_PLACE_RECIPE
+            | ids::PLAY_RENAME_ITEM
+            | ids::PLAY_SELECT_TRADE
+            | ids::PLAY_SET_BEACON => self.menu_packet(server, packet.id, payload).await?,
             ids::PLAY_BUNDLE_ITEM_SELECTED => self.handle_bundle_selection(payload).await?,
             ids::PLAY_CHAT_COMMAND_SIGNED => self.handle_signed_command(server, payload).await?,
             ids::PLAY_PONG => {
@@ -1857,7 +1887,7 @@ impl Player {
                 let book = payload.get_var_int()?.0;
                 let open = payload.get_bool()?;
                 let filter = payload.get_bool()?;
-                if (0..4).contains(&book) {
+                if payload.is_empty() && (0..4).contains(&book) {
                     let ev = emit(PlayerRecipeBookSettingsChangeEvent {
                         player: self.clone(),
                         book,
@@ -1869,11 +1899,12 @@ impl Player {
                     if !ev.cancelled {
                         self.recipe_settings.lock().await[book as usize] = (ev.open, ev.filter);
                     }
+                    self.send_recipe_settings().await;
                 }
             }
             ids::PLAY_RECIPE_BOOK_SEEN_RECIPE => {
                 let id = payload.get_var_int()?.0;
-                if id >= 0 {
+                if payload.is_empty() && self.mark_recipe_seen(id).await {
                     emit(RecipeBookSeenEvent {
                         player: self.clone(),
                         recipe: id,
@@ -2072,6 +2103,14 @@ impl Player {
             }
             pumpkin_protocol::server::play::SMenuButton::PACKET_ID => {
                 let packet = pumpkin_protocol::server::play::SMenuButton::read(payload)?;
+                if packet.window.0 != self.window_id().await
+                    || self.open_container.load().is_none()
+                    || !(0..=2).contains(&packet.button.0)
+                    || self.gamemode.load() == GameMode::Spectator
+                {
+                    self.resync_menu(server).await;
+                    return Ok(());
+                }
                 self.enchant_menu(server, Some((packet.window.0, packet.button.0)))
                     .await;
             }
@@ -2087,7 +2126,13 @@ impl Player {
                 .await
                 .cancelled
                 {
-                    self.send_whole_container_change(server).await?;
+                    self.resync_menu(server).await;
+                    return Ok(());
+                }
+                if self.gamemode.load() == GameMode::Spectator
+                    || msg.window_id.0 != self.window_id().await
+                {
+                    self.resync_menu(server).await;
                     return Ok(());
                 }
                 self.handle_click_container(server, msg).await?;
@@ -2195,12 +2240,17 @@ impl Player {
             }
             SCloseContainer::PACKET_ID => {
                 let msg = SCloseContainer::read(payload)?;
+                if msg.window_id.0 != self.window_id().await {
+                    self.resync_menu(server).await;
+                    return Ok(());
+                }
                 emit(InventoryCloseEvent {
                     player: self.clone(),
                     window: msg.window_id.0,
                 })
                 .await;
-                self.handle_close_container(server, msg).await;
+                self.finish_menu(server).await;
+                self.send_inventory().await;
             }
             SChunkBatch::PACKET_ID => {
                 self.handle_chunk_batch(SChunkBatch::read(payload)?).await;

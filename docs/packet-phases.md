@@ -4,7 +4,7 @@
 | --- | -------------------------------------- | ----- |
 | ✅ 1 | Bağlantı, hareket ve dünya bilgileri   | 16    |
 | ✅ 2 | Oturum, eklentiler ve kaynak paketleri | 21    |
-| 3   | Envanter, menüler ve tarifler          | 26    |
+| ✅ 3 | Envanter, menüler ve tarifler          | 26    |
 | 4   | Entity, araçlar ve kamera              | 17    |
 | 5   | Sohbet, TAB ve scoreboard              | 13    |
 | 6   | Dünya, yönetim ve tanılama             | 22    |
@@ -14,9 +14,9 @@ Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 k
 
 ## Devralacak geliştirici için
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. Faz 1 ve 2 kodlandı. Faz 3–7 için 85 kayıt bekliyor. Bunların 59’u eksik, 26’sı kısmi.
+Minecraft Java 1.21.4, protokol 769, dal `master`. İlk üç faz kodlandı. Faz 4–7 için 59 kayıt bekliyor. Bunların 43’ü eksik, 16’sı kısmi.
 
-**Başlangıç noktası** — Faz 3’te pencere kimliği, imleç ve envanter eşleşmesini [konteyner işleyicisinde](../pumpkin/src/net/container.rs) ve [oyuncu yönlendiricisinde](../pumpkin/src/entity/player.rs) incele. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+**Başlangıç noktası** — Faz 4’te varlık takibi, araçlar ve kamerayla devam et. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
 
 Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
 
@@ -79,36 +79,42 @@ Yapılandırma sorguları tek kullanımlık kimlikle eşleşmeli. Sunulan çekir
 
 ## Faz 3 · Envanter, menüler ve tarifler (26)
 
-Önce pencere kimliği, imleç ve sunucu envanterini eşleştir. Ardından kitap, örs, tüccar, fener ve tarifleri ele al. İptal, kapanma ve yeniden girişte eşya sayısı ve bileşenleri korunmalı.
+Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarifler için 26 paket yolu bağlandı. Kod kapsamı oyun içi uyumluluktan ayrı izlenir.
 
 | Yön | Aşama | ID | Paket | Başlangıç | Durum |
 |---|---|---|---|---|---|
-| Sunucuya | play | `0x02` | `bundle_item_selected` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x0F` | `container_button_click` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x10` | `container_click` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x11` | `container_close` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x12` | `container_slot_state_changed` | Eksik | Bekliyor |
-| Sunucuya | play | `0x16` | `edit_book` | Eksik | Bekliyor |
-| Sunucuya | play | `0x22` | `pick_item_from_block` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x23` | `pick_item_from_entity` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x25` | `place_recipe` | Eksik | Bekliyor |
-| Sunucuya | play | `0x2C` | `recipe_book_change_settings` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x2D` | `recipe_book_seen_recipe` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x2E` | `rename_item` | Eksik | Bekliyor |
-| Sunucuya | play | `0x31` | `select_trade` | Eksik | Bekliyor |
-| Sunucuya | play | `0x32` | `set_beacon` | Eksik | Bekliyor |
-| Sunucuya | play | `0x3C` | `use_item_on` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x3D` | `use_item` | Kısmi | Bekliyor |
-| İstemciye | play | `0x17` | `cooldown` | Eksik | Bekliyor |
-| İstemciye | play | `0x2E` | `merchant_offers` | Eksik | Bekliyor |
-| İstemciye | play | `0x34` | `open_book` | Eksik | Bekliyor |
-| İstemciye | play | `0x39` | `place_ghost_recipe` | Eksik | Bekliyor |
-| İstemciye | play | `0x44` | `recipe_book_add` | Eksik | Bekliyor |
-| İstemciye | play | `0x45` | `recipe_book_remove` | Eksik | Bekliyor |
-| İstemciye | play | `0x46` | `recipe_book_settings` | Eksik | Bekliyor |
-| İstemciye | play | `0x5A` | `set_cursor_item` | Eksik | Bekliyor |
-| İstemciye | play | `0x66` | `set_player_inventory` | Eksik | Bekliyor |
-| İstemciye | play | `0x7E` | `update_recipes` | Eksik | Bekliyor |
+| Sunucuya | play | `0x02` | `bundle_item_selected` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x0F` | `container_button_click` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x10` | `container_click` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x11` | `container_close` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x12` | `container_slot_state_changed` | Eksik | Kodlandı |
+| Sunucuya | play | `0x16` | `edit_book` | Eksik | Kodlandı |
+| Sunucuya | play | `0x22` | `pick_item_from_block` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x23` | `pick_item_from_entity` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x25` | `place_recipe` | Eksik | Kodlandı |
+| Sunucuya | play | `0x2C` | `recipe_book_change_settings` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x2D` | `recipe_book_seen_recipe` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x2E` | `rename_item` | Eksik | Kodlandı |
+| Sunucuya | play | `0x31` | `select_trade` | Eksik | Kodlandı |
+| Sunucuya | play | `0x32` | `set_beacon` | Eksik | Kodlandı |
+| Sunucuya | play | `0x3C` | `use_item_on` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x3D` | `use_item` | Kısmi | Kodlandı |
+| İstemciye | play | `0x17` | `cooldown` | Eksik | Kodlandı |
+| İstemciye | play | `0x2E` | `merchant_offers` | Eksik | Kodlandı |
+| İstemciye | play | `0x34` | `open_book` | Eksik | Kodlandı |
+| İstemciye | play | `0x39` | `place_ghost_recipe` | Eksik | Kodlandı |
+| İstemciye | play | `0x44` | `recipe_book_add` | Eksik | Kodlandı |
+| İstemciye | play | `0x45` | `recipe_book_remove` | Eksik | Kodlandı |
+| İstemciye | play | `0x46` | `recipe_book_settings` | Eksik | Kodlandı |
+| İstemciye | play | `0x5A` | `set_cursor_item` | Eksik | Kodlandı |
+| İstemciye | play | `0x66` | `set_player_inventory` | Eksik | Kodlandı |
+| İstemciye | play | `0x7E` | `update_recipes` | Eksik | Kodlandı |
+
+[Menü işlemleri](../pumpkin/src/net/menus.rs) ile [tarif defteri](../pumpkin/src/net/recipes.rs) sunucu verisini kullanır. Oyuncu ayarları, görülen ve eklentilerin gizlediği tarifler oyuncu NBT kaydında tutulur. Tarif kimlikleri depodaki tarif sırasına bağlıdır.
+
+**Kapsam sınırları** — Üretim defteri normal şekilli ve şekilsiz tarifleri içerir. Özel bileşenli sonuçlar, taş kesici kataloğu ve fırına otomatik yerleştirme kapsam dışındadır. Tüccarlar iki sabit teklif kullanır. Örs ad değiştirmeyi destekler. Fener seçilen etkiyi ödeme yapan oyuncuya süreli uygular. Sürekli alan etkisi, üretici bloğunun redstone otomasyonu ve kalıcı üretici yuvaları bekliyor.
+
+**Doğrulama** — `cargo check --offline -p pumpkin` uyarılarla tamamlandı. Değişen Rust dosyalarında `rustfmt --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 
 ## Faz 4 · Varlıklar, araçlar ve kamera (17)
 

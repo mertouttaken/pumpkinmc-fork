@@ -19,12 +19,12 @@ Pumpkin çatalı • Protokol 769 • 14 Aralık 2026
 | Sunucuya | status | 2 | 0 | 0 | 2 |
 | Sunucuya | login | 5 | 0 | 0 | 5 |
 | Sunucuya | config | 8 | 0 | 0 | 8 |
-| Sunucuya | play | 24 | 18 | 20 | 62 |
+| Sunucuya | play | 40 | 8 | 14 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
 | İstemciye | login | 6 | 0 | 0 | 6 |
 | İstemciye | config | 16 | 0 | 1 | 17 |
-| İstemciye | play | 85 | 8 | 38 | 131 |
-| **Toplam** | Tümü | 149 | 26 | 59 | 234 |
+| İstemciye | play | 95 | 8 | 28 | 131 |
+| **Toplam** | Tümü | 175 | 16 | 43 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -41,9 +41,9 @@ Yerel şemada kayıt listesinin dışında üç ad daha var. Bunlar yukarıdaki 
 ## Oyun davranışını etkileyen bulgular
 
 1. [Komut işleyicisi](../pumpkin/src/net/extra_play.rs) imzalı komut zarfında metin uzunluğunu, imza sayısını, her imzanın 256 baytını ve son onay alanını okur. Argüman imzası yoksa eklenti iptali, komut değişikliği ve mevcut komut dağıtıcısı devrededir. İmzalı argüman içeren komutlar doğrulayıcı bulunmadığı için çalıştırılmaz. Güvenli sohbet için oturum anahtarı ve mesaj zinciri desteği gerekir.
-2. Bohça seçimi oyuncu başına geçicidir. [Sağ tık](../pumpkin/src/net/container.rs) sırasında güncel bohça içeriği denetlenir. Seçim, eşya çıkarılana kadar içeriğin sırasını değiştirmez. Başka bir pencere açılırsa aynı yuva numarası için eski seçim kalabilir.
+2. Bohça seçimi oyuncu başına geçicidir. [Sağ tık](../pumpkin/src/net/container.rs) sırasında güncel bohça içeriği denetlenir. Seçim, eşya çıkarılana kadar içeriğin sırasını değiştirmez. Pencere değiştiğinde önceki seçim geçersiz olur.
 3. Dört [hareket paketinde](../pumpkin-protocol/src/server/play/mod.rs) zemin ve yatay çarpışma bitleri ayrı saklanır. 2 değeri yatay çarpışmayı gösterir, oyuncuyu yerde saymaz. İki aşamadaki istemci ayarları artık parçacık tercihini de okur.
-4. İstatistik isteği, ticaret, tarif yerleştirme ve ilerleme ekranları için iki yön birlikte ele alınmalı. Örneğin `client_command` alıcısının varlığı `award_stats` yanıtı sağlamıyor.
+4. İstatistik isteği ve ilerleme ekranları için iki yön birlikte ele alınmalı. Örneğin `client_command` alıcısının varlığı `award_stats` yanıtı sağlamıyor.
 
 ## Paketler
 
@@ -91,7 +91,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 |---|---|---|---|---|
 | `0x00` | `accept_teleportation` | `teleport_confirm` | Bağlı | `SConfirmTeleport` · `entity/player.rs` |
 | `0x01` | `block_entity_tag_query` | `query_block_nbt` | Eksik | İşleyici yok |
-| `0x02` | `bundle_item_selected` | `select_bundle_item` | Kısmi | `handle_bundle_selection` · `net/extra_play.rs` — Yuva ve sıra denetleniyor. Seçim sağ tıkla bir kez kullanılıyor, açık pencereye bağlı tutulmuyor. |
+| `0x02` | `bundle_item_selected` | `select_bundle_item` | Bağlı | handle_bundle_selection · net/extra_play.rs — Seçim pencereye bağlı ve kullanımda yeniden denetleniyor. |
 | `0x03` | `change_difficulty` | `set_difficulty` | Eksik | İşleyici yok |
 | `0x04` | `chat_ack` | `message_acknowledgement` | Eksik | İşleyici yok |
 | `0x05` | `chat_command` | · | Bağlı | `SChatCommand` · `entity/player.rs` |
@@ -104,14 +104,14 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x0C` | `client_information` | `settings` | Bağlı | Parçacık tercihi doğrulanır ve PlayerConfig içinde saklanır. |
 | `0x0D` | `command_suggestion` | `tab_complete` | Bağlı | `SCommandSuggestion` · `entity/player.rs` |
 | `0x0E` | `configuration_acknowledged` | · | Bağlı | `Client::acknowledge_configuration` · `net/mod.rs` |
-| `0x0F` | `container_button_click` | `enchant_item` | Kısmi | `SMenuButton` · `entity/player.rs` — Yalnız büyü masası. |
-| `0x10` | `container_click` | `window_click` | Kısmi | `SClickContainer` · `entity/player.rs` — Menü ve yuva işlemleri var. Sürükleme ve özel menüler için tam uyum doğrulanmadı. |
-| `0x11` | `container_close` | `close_window` | Kısmi | `SCloseContainer` · `entity/player.rs` — Pencere kimliği denetlenmeden kapatılıyor. |
-| `0x12` | `container_slot_state_changed` | `set_slot_state` | Eksik | İşleyici yok |
+| `0x0F` | `container_button_click` | `enchant_item` | Bağlı | SMenuButton · entity/player.rs — Açık pencere, büyü seçeneği ve erişim denetimi. |
+| `0x10` | `container_click` | `window_click` | Bağlı | handle_click_container · net/container.rs — Sunucu imleci, sürükleme, üretim, özel sonuç yuvaları ve iptal eşitlemesi. |
+| `0x11` | `container_close` | `close_window` | Bağlı | finish_menu · net/packet/play.rs — Kimlik denetimi, imleç ve geçici girdilerin iadesi. |
+| `0x12` | `container_slot_state_changed` | `set_slot_state` | Bağlı | menu_packet · net/menus.rs — Üretici menüsündeki boş yuvaların etkinlik durumu. |
 | `0x13` | `cookie_response` | · | Bağlı | `Client::cookie_answer` · `net/session.rs` |
 | `0x14` | `custom_payload` | · | Bağlı | `PlayerPluginMessageEvent` · `entity/player.rs` |
 | `0x15` | `debug_sample_subscription` | · | Eksik | İşleyici yok |
-| `0x16` | `edit_book` | · | Eksik | İşleyici yok |
+| `0x16` | `edit_book` | · | Bağlı | edit_book · net/menus.rs — Elde tutulan yazılabilir kitap, sayfa sınırları ve imza. |
 | `0x17` | `entity_tag_query` | `query_entity_nbt` | Eksik | İşleyici yok |
 | `0x18` | `interact` | `use_entity` | Kısmi | `SInteract` · `entity/player.rs` — Saldırı ve etkileşim yolları var, izleyici kamerası eksik. |
 | `0x19` | `jigsaw_generate` | `generate_structure` | Eksik | İşleyici yok |
@@ -123,23 +123,23 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x1F` | `move_player_status_only` | `flying` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
 | `0x20` | `move_vehicle` | `vehicle_move` | Kısmi | `SVehicleMove` · `entity/player.rs` — Tekneler ve eyerli at türleriyle sınırlı. |
 | `0x21` | `paddle_boat` | `steer_boat` | Bağlı | `PlayerBoatPaddleEvent` · `entity/player.rs` |
-| `0x22` | `pick_item_from_block` | · | Kısmi | `SPickItemFromBlock` · `entity/player.rs` — Blok türü seçiliyor, bileşen kopyalama eksik. |
-| `0x23` | `pick_item_from_entity` | · | Kısmi | `SPickItemFromEntity` · `entity/player.rs` — Yaratıcı modda tekne, sal ve doğurma yumurtası eşlemesi. |
+| `0x22` | `pick_item_from_block` | · | Bağlı | handle_pick_item_from_block · net/packet/play.rs — Erişim ve envanter denetimi, yaratıcı modda spawner türü. |
+| `0x23` | `pick_item_from_entity` | · | Bağlı | handle_pick_item_from_entity · net/packet/play.rs — Çerçeve içeriği, araçlar ve desteklenen varlıkların eşya karşılıkları. |
 | `0x24` | `ping_request` | · | Bağlı | `SPlayPingRequest` · `entity/player.rs` |
-| `0x25` | `place_recipe` | `craft_recipe_request` | Eksik | İşleyici yok |
+| `0x25` | `place_recipe` | `craft_recipe_request` | Bağlı | place_recipe · net/recipes.rs — 2×2 ve 3×3 üretim, miktar denetimi ve eksik malzeme önizlemesi. |
 | `0x26` | `player_abilities` | `abilities` | Bağlı | `SPlayerAbilities` · `entity/player.rs` |
 | `0x27` | `player_action` | `block_dig` | Kısmi | `SPlayerAction` · `entity/player.rs` — Kazma ve eşya işlemleri var. Kazma doğrulamasında açık işler bulunuyor. |
 | `0x28` | `player_command` | `entity_action` | Kısmi | `SPlayerCommand` · `entity/player.rs` — Eğilme, koşma ve süzülme var, at zıplaması boş. |
 | `0x29` | `player_input` | · | Bağlı | `SPlayerInput` · `entity/player.rs` |
 | `0x2A` | `player_loaded` | · | Bağlı | `SPlayerLoaded` · `entity/player.rs` |
 | `0x2B` | `pong` | · | Kısmi | `PlayerPongEvent` · `entity/player.rs` — PlayerPongEvent yayımlanıyor, bekleyen istekle eşleşme yok. |
-| `0x2C` | `recipe_book_change_settings` | `recipe_book` | Kısmi | `PlayerRecipeBookSettingsChangeEvent` · `entity/player.rs` — Dört kitap için oturum ayarı tutuluyor. Kalıcı kayıt yok. |
-| `0x2D` | `recipe_book_seen_recipe` | `displayed_recipe` | Kısmi | `RecipeBookSeenEvent` · `entity/player.rs` — RecipeBookSeenEvent yayımlanıyor, ilerleme saklanmıyor. |
-| `0x2E` | `rename_item` | `name_item` | Eksik | İşleyici yok |
+| `0x2C` | `recipe_book_change_settings` | `recipe_book` | Bağlı | send_recipe_settings · net/recipes.rs — Dört kitap için ayarlar oyuncu NBT verisine kaydediliyor. |
+| `0x2D` | `recipe_book_seen_recipe` | `displayed_recipe` | Bağlı | mark_recipe_seen · net/recipes.rs — Bilinen ve görünür tariflerde ilk görüntüleme olayı ve kalıcılık. |
+| `0x2E` | `rename_item` | `name_item` | Bağlı | renamed · net/menus.rs — Örs önizlemesi, özel ad ve seviye bedeli. |
 | `0x2F` | `resource_pack` | `resource_pack_receive` | Bağlı | `Client::pack_status ve PlayerResourcePackStatusEvent` · `net/session.rs` |
 | `0x30` | `seen_advancements` | `advancement_tab` | Eksik | İşleyici yok |
-| `0x31` | `select_trade` | · | Eksik | İşleyici yok |
-| `0x32` | `set_beacon` | `set_beacon_effect` | Eksik | İşleyici yok |
+| `0x31` | `select_trade` | · | Bağlı | choose_trade · net/menus.rs — Sunucudaki teklif seçimi ve ödeme kontrolü. |
+| `0x32` | `set_beacon` | `set_beacon_effect` | Bağlı | beacon · net/menus.rs — Piramit, ödeme ve etki seçimi denetimi. |
 | `0x33` | `set_carried_item` | `held_item_slot` | Bağlı | `SSetHeldItem` · `entity/player.rs` |
 | `0x34` | `set_command_block` | `update_command_block` | Eksik | İşleyici yok |
 | `0x35` | `set_command_minecart` | `update_command_block_minecart` | Eksik | İşleyici yok |
@@ -149,8 +149,8 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x39` | `sign_update` | `update_sign` | Bağlı | `SUpdateSign` · `entity/player.rs` |
 | `0x3A` | `swing` | `arm_animation` | Bağlı | `SSwingArm` · `entity/player.rs` |
 | `0x3B` | `teleport_to_entity` | `spectate` | Eksik | İşleyici yok |
-| `0x3C` | `use_item_on` | `block_place` | Kısmi | `SUseItemOn` · `entity/player.rs` — Bazı yerleştirme ve güncelleme yolları eksik. |
-| `0x3D` | `use_item` | · | Kısmi | `SUseItem` · `entity/player.rs` — Desteklenen eşyalar için özel işlem var. |
+| `0x3C` | `use_item_on` | `block_place` | Bağlı | handle_use_item_on · net/packet/play.rs — El, konum, erişim ve kullanılan yığının denetimi. |
+| `0x3D` | `use_item` | · | Bağlı | handle_use_item · net/packet/play.rs — Elde tutulan eşya, yazılı kitap ve bekleme süresi. |
 
 ### İstemciye · status (2)
 
@@ -219,7 +219,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x14` | `container_set_data` | `craft_progress_bar` | Bağlı | `CSetContainerProperty` · `entity/enchanting.rs` |
 | `0x15` | `container_set_slot` | `set_slot` | Bağlı | `CSetContainerSlot` · `entity/use_item.rs` |
 | `0x16` | `cookie_request` | · | Bağlı | `SessionAction::RequestCookie` · `net/session.rs` |
-| `0x17` | `cooldown` | `set_cooldown` | Eksik | Gönderim bulunamadı |
+| `0x17` | `cooldown` | `set_cooldown` | Bağlı | CCooldown · net/menus.rs — Yumurta ve ateş topu için sunucu ve istemci süreleri. |
 | `0x18` | `custom_chat_completions` | `chat_suggestions` | Eksik | Gönderim bulunamadı |
 | `0x19` | `custom_payload` | · | Bağlı | `SessionAction::Payload` · `net/session.rs` |
 | `0x1A` | `damage_event` | · | Bağlı | `CDamageEvent` · `entity/living.rs` |
@@ -242,18 +242,18 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x2B` | `light_update` | `update_light` | Eksik | Gönderim bulunamadı |
 | `0x2C` | `login` | · | Bağlı | `CLogin` · `world/mod.rs` |
 | `0x2D` | `map_item_data` | `map` | Kısmi | `CMapPixels` · `entity/maps.rs` — 128 × 128 piksel ve tek isteğe bağlı işaretçi. |
-| `0x2E` | `merchant_offers` | `trade_list` | Eksik | Gönderim bulunamadı |
+| `0x2E` | `merchant_offers` | `trade_list` | Bağlı | COffers · net/menus.rs — Köylü ve gezgin tüccar için iki örnek teklif, menü başına kullanım sayısı. |
 | `0x2F` | `move_entity_pos` | `rel_entity_move` | Bağlı | `CUpdateEntityPos` · `net/packet/play.rs` |
 | `0x30` | `move_entity_pos_rot` | `entity_move_look` | Bağlı | `CUpdateEntityPosRot` · `net/packet/play.rs` |
 | `0x31` | `move_minecart_along_track` | `move_minecart` | Eksik | Gönderim bulunamadı |
 | `0x32` | `move_entity_rot` | `entity_look` | Bağlı | `CUpdateEntityRot` · `entity/mod.rs` |
 | `0x33` | `move_vehicle` | `vehicle_move` | Eksik | Gönderim bulunamadı |
-| `0x34` | `open_book` | · | Eksik | Gönderim bulunamadı |
+| `0x34` | `open_book` | · | Bağlı | CBook · net/packet/play.rs — Yazılı kitabı ilgili elde açar. |
 | `0x35` | `open_screen` | `open_window` | Bağlı | `COpenScreen` · `net/container.rs` |
 | `0x36` | `open_sign_editor` | `open_sign_entity` | Bağlı | `COpenSignEditor` · `net/packet/play.rs` |
 | `0x37` | `ping` | · | Eksik | Gönderim bulunamadı |
 | `0x38` | `pong_response` | `ping_response` | Bağlı | `CPingResponse` · `net/packet/play.rs` |
-| `0x39` | `place_ghost_recipe` | `craft_recipe_response` | Eksik | Gönderim bulunamadı |
+| `0x39` | `place_ghost_recipe` | `craft_recipe_response` | Bağlı | CGhost · net/recipes.rs — Yerleştirilemeyen tarifin önizlemesi. |
 | `0x3A` | `player_abilities` | `abilities` | Bağlı | `CPlayerAbilities` · `entity/player.rs` |
 | `0x3B` | `player_chat` | · | Kısmi | `CPlayerChatMessage` · `net/packet/play.rs` — Önceki mesajların zinciri tamamlanmıyor. |
 | `0x3C` | `player_combat_end` | `end_combat_event` | Eksik | Gönderim bulunamadı |
@@ -264,9 +264,9 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x41` | `player_look_at` | `face_player` | Eksik | Gönderim bulunamadı |
 | `0x42` | `player_position` | `position` | Bağlı | `CPlayerPosition` · `entity/player.rs` |
 | `0x43` | `player_rotation` | · | Eksik | Gönderim bulunamadı |
-| `0x44` | `recipe_book_add` | · | Eksik | Gönderim bulunamadı |
-| `0x45` | `recipe_book_remove` | · | Eksik | Gönderim bulunamadı |
-| `0x46` | `recipe_book_settings` | · | Eksik | Gönderim bulunamadı |
+| `0x44` | `recipe_book_add` | · | Bağlı | CRecipes · net/recipes.rs — Girişte üretim kataloğu ve görünürlük değişikliği. |
+| `0x45` | `recipe_book_remove` | · | Bağlı | CForgetRecipe · net/recipes.rs — Rust eklentilerinde Player::set_recipe_visible ile kaldırma. |
+| `0x46` | `recipe_book_settings` | · | Bağlı | CBookSettings · net/recipes.rs — Girişte ve ayar değişikliğinde sekiz bayrak. |
 | `0x47` | `remove_entities` | `entity_destroy` | Bağlı | `CRemoveEntities` · `world/mod.rs` |
 | `0x48` | `remove_mob_effect` | `remove_entity_effect` | Bağlı | `CRemoveMobEffect` · `entity/potions.rs` |
 | `0x49` | `reset_score` | · | Kısmi | `CResetScore` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
@@ -286,7 +286,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x57` | `set_camera` | `camera` | Eksik | Gönderim bulunamadı |
 | `0x58` | `set_chunk_cache_center` | `update_view_position` | Bağlı | `CCenterChunk` · `world/chunker.rs` |
 | `0x59` | `set_chunk_cache_radius` | `update_view_distance` | Bağlı | CChunkRadius girişte ve etkin izleme mesafesi değiştiğinde gönderilir. |
-| `0x5A` | `set_cursor_item` | · | Eksik | Gönderim bulunamadı |
+| `0x5A` | `set_cursor_item` | · | Bağlı | CCursor · net/menus.rs — Tıklama ve iptal sonrası sunucu imleci. |
 | `0x5B` | `set_default_spawn_position` | `spawn_position` | Bağlı | CSpawnPosition dünya doğma noktasını ve açısını iletir. |
 | `0x5C` | `set_display_objective` | `scoreboard_display_objective` | Bağlı | `CDisplayObjective` · `world/scoreboard.rs` |
 | `0x5D` | `set_entity_data` | `entity_metadata` | Bağlı | `CSetEntityMetadata` · `entity/mod.rs` |
@@ -298,7 +298,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x63` | `set_held_slot` | `held_item_slot` | Bağlı | `CSetHeldItem` · `entity/player.rs` |
 | `0x64` | `set_objective` | `scoreboard_objective` | Bağlı | `CUpdateObjectives` · `world/scoreboard.rs` |
 | `0x65` | `set_passengers` | · | Bağlı | `CPassengers` · `entity/riding.rs` |
-| `0x66` | `set_player_inventory` | · | Eksik | Gönderim bulunamadı |
+| `0x66` | `set_player_inventory` | · | Bağlı | CInventorySlot · net/menus.rs — Kitap ve eşya seçiminde ham envanter indeksi. |
 | `0x67` | `set_player_team` | `teams` | Kısmi | Oyuncu çarpışması için takım oluşturma, üye ekleme ve çıkarma |
 | `0x68` | `set_score` | `scoreboard_score` | Bağlı | `CUpdateScore` · `world/scoreboard.rs` |
 | `0x69` | `set_simulation_distance` | `simulation_distance` | Bağlı | CSimulationDistance sunucu ayarını bildirir. |
@@ -322,7 +322,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x7B` | `update_advancements` | `advancements` | Eksik | Gönderim bulunamadı |
 | `0x7C` | `update_attributes` | `entity_update_attributes` | Eksik | Gönderim bulunamadı |
 | `0x7D` | `update_mob_effect` | `entity_effect` | Bağlı | `CUpdateMobEffect` · `entity/player.rs` |
-| `0x7E` | `update_recipes` | `declare_recipes` | Eksik | Gönderim bulunamadı |
+| `0x7E` | `update_recipes` | `declare_recipes` | Bağlı | CRecipeInputs · net/recipes.rs — Dört pişirme türünün malzemeleri. Taş kesici listesi boş. |
 | `0x7F` | `update_tags` | `tags` | Eksik | Gönderim bulunamadı |
 | `0x80` | `projectile_power` | `set_projectile_power` | Eksik | Gönderim bulunamadı |
 | `0x81` | `custom_report_details` | · | Bağlı | `SessionAction::ReportDetails` · `net/session.rs` |

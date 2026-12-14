@@ -822,6 +822,7 @@ impl World {
         }
         player.send_mobs(self).await;
         player.send_inventory().await;
+        player.send_recipe_book().await;
     }
 
     pub async fn send_world_info(

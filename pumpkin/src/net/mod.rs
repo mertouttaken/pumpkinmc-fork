@@ -925,4 +925,6 @@ pub enum EncryptionError {
 }
 
 pub(crate) mod extra_play;
+pub(crate) mod menus;
+mod recipes;
 pub(crate) mod workstations;

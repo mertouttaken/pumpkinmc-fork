@@ -14,7 +14,7 @@ use std::{collections::HashMap, fs, io, sync::Arc};
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Spawner {
     pos: [i32; 3],
-    kind: String,
+    pub(crate) kind: String,
     delay: i16,
 }
 pub type Spawners = HashMap<BlockPos, Spawner>;

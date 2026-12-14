@@ -10,18 +10,9 @@ use rayon::prelude::*;
 #[inline(always)]
 fn check_ingredient_type(ingredient_type: &TagType, input: &ItemStack) -> bool {
     match ingredient_type {
-        TagType::Tag(tag) => {
-            let _items = match get_tag_values(RegistryKey::Item, tag) {
-                Some(items) => items,
-                None => return false,
-            };
-            // TODO
-            false
-            // items.iter().any(|tag| check_ingredient_type(&tag, input))
-        }
-        TagType::Item(item) => {
-            Item::from_registry_key(item).is_some_and(|item| item.id == input.item.id)
-        }
+        TagType::Tag(tag) => get_tag_values(RegistryKey::Item, tag)
+            .is_some_and(|values| values.contains(&input.item.registry_key)),
+        TagType::Item(item) => item.trim_start_matches("minecraft:") == input.item.registry_key,
     }
 }
 
@@ -54,19 +45,19 @@ pub fn check_if_matches_crafting(input: [[Option<&ItemStack>; 3]; 3]) -> Option<
                 })
             }
         })
-        .map(|recipe| match recipe.result() {
+        .and_then(|recipe| match recipe.result() {
             RecipeResult::Single { id, .. } => Some(ItemStack {
                 patch: Default::default(),
-                item: Item::from_registry_key(id).unwrap(),
+                item: Item::from_registry_key(id.trim_start_matches("minecraft:"))?,
                 item_count: 1,
             }),
             RecipeResult::Many { id, count, .. } => Some(ItemStack {
                 patch: Default::default(),
-                item: Item::from_registry_key(id).unwrap(),
+                item: Item::from_registry_key(id.trim_start_matches("minecraft:"))?,
                 item_count: *count,
             }),
             RecipeResult::Special => None,
-        })?
+        })
 }
 
 fn ingredient_slot_check(recipe_item: &RegistryEntryList, input: &ItemStack) -> bool {

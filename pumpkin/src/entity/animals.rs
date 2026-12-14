@@ -126,6 +126,13 @@ impl Player {
         if e.bounding_box.load().squared_magnitude(self.position()) > 25. {
             return;
         }
+        if matches!(e.entity_type.resource_name, "villager" | "wandering_trader")
+            && hand == 0
+            && self.open_container.load().is_none()
+        {
+            self.open_trader(server, id).await;
+            return;
+        }
         let Some(m) = target.mob() else {
             return;
         };

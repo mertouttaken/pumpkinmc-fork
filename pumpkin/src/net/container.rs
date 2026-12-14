@@ -23,19 +23,11 @@ use std::sync::Arc;
 
 impl Player {
     pub async fn open_container(&self, server: &Server, window_type: WindowType) {
-        let mut inventory = self.inventory().lock().await;
-        //inventory.state_id = 0;
-        inventory.increment_state_id();
-        inventory.total_opened_containers += 1;
-        let mut container = self.get_open_container(server).await;
-        let mut container = match container.as_mut() {
-            Some(container) => Some(container.lock().await),
-            None => None,
-        };
-        let window_title = container.as_ref().map_or_else(
-            || inventory.window_name(),
-            |container| container.window_name(),
-        );
+        server.drag_handler.cancel(self.entity_id()).await;
+        self.bundle_selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let block = if let Some(id) = self.open_container.load() {
             server
                 .open_containers
@@ -46,6 +38,16 @@ impl Player {
         } else {
             None
         };
+        let view = self.get_open_container(server).await;
+        let mut container = match view.as_ref() {
+            Some(v) => Some(v.lock().await),
+            None => return,
+        };
+        let mut inventory = self.inventory().lock().await;
+        inventory.total_opened_containers = inventory.total_opened_containers % 100 + 1;
+        let window_title = container
+            .as_ref()
+            .map_or_else(|| inventory.window_name(), |menu| menu.window_name());
         let title = match block.as_ref().map(|b| b.name) {
             Some(n) if n.ends_with("shulker_box") => {
                 TextComponent::translate("container.shulkerBox", [])
@@ -85,6 +87,9 @@ impl Player {
         drop(inventory);
         self.set_container_content(container.as_deref_mut()).await;
         drop(container);
+        if window_type == WindowType::Beacon {
+            self.show_beacon(server).await;
+        }
         if matches!(window_type, WindowType::Enchantment) {
             self.enchant_menu(server, None).await;
         }
@@ -123,15 +128,10 @@ impl Player {
         self.client.enqueue_packet(&packet).await;
     }
 
-    /// The official Minecraft client is weird, and will always just close *any* window that is opened when this gets sent
-    // TODO: is this just bc ids are not synced?
     pub async fn close_container(&self) {
-        let mut inventory = self.inventory().lock().await;
-        inventory.total_opened_containers += 1;
+        let id = self.inventory.lock().await.total_opened_containers;
         self.client
-            .enqueue_packet(&CCloseContainer::new(
-                inventory.total_opened_containers.into(),
-            ))
+            .enqueue_packet(&CCloseContainer::new(id.into()))
             .await;
     }
 
@@ -175,6 +175,11 @@ impl Player {
         let state_id = self.inventory().lock().await.state_id;
         // This is just checking for regular desync, client hasn't done anything malicious
         if state_id != packet.state_id.0 as u32 {
+            drag_handler.cancel(self.entity_id()).await;
+            self.bundle_selection
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             self.set_container_content(opened_container.as_deref_mut())
                 .await;
             return Ok(());
@@ -189,7 +194,26 @@ impl Player {
             return Err(InventoryError::ClosedContainerInteract(self.entity_id()));
         }
 
+        let limit = opened_container
+            .as_ref()
+            .map_or(46, |m| m.all_slots_ref().len() + 36);
+        if packet.slot >= 0 && packet.slot as usize >= limit {
+            self.set_container_content(opened_container.as_deref_mut())
+                .await;
+            return Ok(());
+        }
+        if packet.slot < 0 && packet.slot != -999 {
+            self.set_container_content(opened_container.as_deref_mut())
+                .await;
+            return Ok(());
+        }
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
+        if let Some(menu) = opened_container.as_deref_mut()
+            && self.special_click(menu, &click).await
+        {
+            self.set_container_content(Some(menu)).await;
+            return Ok(());
+        }
         if let Some(menu) = opened_container.as_deref_mut() {
             let size = menu.all_slots_ref().len();
             if shulker
@@ -277,31 +301,94 @@ impl Player {
                 }
             }
         }
-        let (crafted_item, crafted_item_slot) = {
-            let mut inventory = self.inventory().lock().await;
-            let combined =
-                OptionallyCombinedContainer::new(&mut inventory, opened_container.as_deref_mut());
-            (
-                combined.crafted_item_slot().cloned(),
-                combined.crafting_output_slot(),
-            )
-        };
-        let crafted_is_picked = crafted_item.is_some()
-            && match click.slot {
-                container_click::Slot::Normal(slot) => {
-                    crafted_item_slot.is_some_and(|crafted_slot| crafted_slot == slot)
+        let crafted_item_slot = opened_container
+            .as_ref()
+            .map_or(Some(0), |m| m.crafting_output_slot());
+        if let Some(result) = crafted_item_slot
+            && matches!(click.slot,container_click::Slot::Normal(i) if i==result)
+        {
+            if matches!(
+                click.click_type,
+                ClickType::MouseClick(_) | ClickType::ShiftClick
+            ) {
+                let shift = matches!(click.click_type, ClickType::ShiftClick);
+                let mut inv = self.inventory.lock().await;
+                let mut combined =
+                    OptionallyCombinedContainer::new(&mut inv, opened_container.as_deref_mut());
+                combined.craft();
+                if let Some(stack) = combined.crafted_item_slot().cloned() {
+                    if shift {
+                        // Each batch must fit in full before consuming its ingredients.
+                        let mut items = inv
+                            .item_slots()
+                            .iter()
+                            .map(|s| s.cloned())
+                            .collect::<Vec<_>>();
+                        for _ in 0..64 {
+                            let mut next = items.clone();
+                            if !super::recipes::insert(&mut next, stack.clone()) {
+                                break;
+                            }
+                            let mut combined = OptionallyCombinedContainer::new(
+                                &mut inv,
+                                opened_container.as_deref_mut(),
+                            );
+                            combined.recipe_used();
+                            combined.craft();
+                            items = next;
+                            if !combined
+                                .crafted_item_slot()
+                                .is_some_and(|s| s == &stack && s.item_count == stack.item_count)
+                            {
+                                break;
+                            }
+                        }
+                        for (slot, item) in inv.iter_items_mut().zip(items) {
+                            *slot = item;
+                        }
+                    } else {
+                        let mut cursor = self.carried_item.lock().await;
+                        let taken = match cursor.as_mut() {
+                            None => {
+                                *cursor = Some(stack);
+                                true
+                            }
+                            Some(s)
+                                if *s == stack
+                                    && s.item_count.saturating_add(stack.item_count)
+                                        <= s.item.components.max_stack_size =>
+                            {
+                                s.item_count += stack.item_count;
+                                true
+                            }
+                            _ => false,
+                        };
+                        if taken {
+                            combined.recipe_used();
+                            combined.craft();
+                        }
+                    }
                 }
-                container_click::Slot::OutsideInventory => false,
-            };
-        let mut update_whole_container = false;
+            }
+            self.set_container_content(opened_container.as_deref_mut())
+                .await;
+            return Ok(());
+        }
+        let mut update_whole_container = matches!(click.click_type, ClickType::ShiftClick);
 
         let click_slot = click.slot;
+        let skip_sync = matches!(
+            click.click_type,
+            ClickType::MouseDrag {
+                drag_state: MouseDragState::Start(_) | MouseDragState::AddSlot(_)
+            }
+        );
         self.match_click_behaviour(
             opened_container.as_deref_mut(),
             click,
             drag_handler,
             &mut update_whole_container,
-            crafted_is_picked,
+            false,
         )
         .await?;
         if let Some(menu) = opened_container.as_deref_mut()
@@ -314,24 +401,19 @@ impl Player {
             self.set_container_content(Some(menu)).await;
             return Ok(());
         }
-        // Checks for if crafted item has been taken
-        {
-            let mut inventory = self.inventory().lock().await;
-            let mut combined =
-                OptionallyCombinedContainer::new(&mut inventory, opened_container.as_deref_mut());
-            if combined.crafted_item_slot().is_none() && crafted_item.is_some() {
-                combined.recipe_used();
-            }
-
-            // TODO: `combined.craft` uses rayon! It should be called from `rayon::spawn` and its
-            // result passed to the tokio runtime via a channel!
-            if combined.craft() {
-                drop(inventory);
-                self.set_container_content(opened_container.as_deref_mut())
-                    .await;
-            }
+        if !skip_sync && crafted_item_slot.is_some() {
+            let mut inventory = self.inventory.lock().await;
+            OptionallyCombinedContainer::new(&mut inventory, opened_container.as_deref_mut())
+                .craft();
         }
-
+        if let Some(menu) = opened_container.as_deref_mut() {
+            self.refresh_special(menu).await;
+        }
+        if !skip_sync {
+            self.set_container_content(opened_container.as_deref_mut())
+                .await;
+            self.sync_cursor().await;
+        }
         if let Some(mut opened_container) = opened_container {
             if update_whole_container {
                 drop(opened_container);
@@ -342,6 +424,7 @@ impl Player {
                     OptionallyCombinedContainer::new(&mut inventory, Some(&mut opened_container));
                 if let Some(slot) = combined_container.get_slot_excluding_inventory(slot_index) {
                     let slot = Slot::from(slot);
+                    drop(inventory);
                     drop(opened_container);
                     self.send_container_changes(server, slot_index, slot)
                         .await?;
@@ -433,15 +516,15 @@ impl Player {
                     if let Some(item_stack) = slots[slot].as_mut() {
                         match drop_type {
                             DropType::FullStack => {
-                                self.drop_item(
-                                    item_stack.item.id,
-                                    u32::from(item_stack.item_count),
-                                )
-                                .await;
+                                self.drop_inventory_stack(item_stack.clone()).await;
                                 *slots[slot] = None;
                             }
                             DropType::SingleItem => {
-                                self.drop_item(item_stack.item.id, 1).await;
+                                self.drop_inventory_stack(ItemStack {
+                                    item_count: 1,
+                                    ..item_stack.clone()
+                                })
+                                .await;
                                 item_stack.item_count -= 1;
                                 if item_stack.item_count == 0 {
                                     *slots[slot] = None;
@@ -481,12 +564,15 @@ impl Player {
                 if let Some(item_stack) = carried_item.as_mut() {
                     match mouse_click {
                         MouseClick::Left => {
-                            self.drop_item(item_stack.item.id, u32::from(item_stack.item_count))
-                                .await;
+                            self.drop_inventory_stack(item_stack.clone()).await;
                             *carried_item = None;
                         }
                         MouseClick::Right => {
-                            self.drop_item(item_stack.item.id, 1).await;
+                            self.drop_inventory_stack(ItemStack {
+                                item_count: 1,
+                                ..item_stack.clone()
+                            })
+                            .await;
                             item_stack.item_count -= 1;
                             if item_stack.item_count == 0 {
                                 *carried_item = None;
@@ -508,6 +594,9 @@ impl Player {
     ) -> Result<(), InventoryError> {
         let mut inventory = self.inventory().lock().await;
         let has_container = opened_container.is_some();
+        let output = opened_container
+            .as_ref()
+            .and_then(|m| m.crafting_output_slot());
         let container_size = opened_container
             .as_ref()
             .map_or(0, |c| c.all_slots_ref().len());
@@ -546,16 +635,17 @@ impl Player {
                 };
 
                 // If moving to hotbar, reverse the order to fill from right to left
-                let target_slots: Vec<usize> =
+                let mut target_slots: Vec<usize> =
                     if has_container && source_inv.contains(&slot) && source_inv == &inv1_range {
                         target_inv.clone().rev().collect()
                     } else {
                         target_inv.clone().collect()
                     };
 
+                target_slots.retain(|i| Some(*i) != output);
                 //Handle armor slots
                 if !has_container {
-                    let temp_item_stack = ItemStack::new(1, clicked_item_stack.item.clone());
+                    let temp_item_stack = clicked_item_stack.clone();
                     if slot != SLOT_HELM
                         && temp_item_stack.is_helmet()
                         && split_slice[SLOT_HELM].is_none()
@@ -591,7 +681,7 @@ impl Player {
                 let max_stack_size = clicked_item_stack.item.components.max_stack_size;
                 for target_idx in &target_slots {
                     if let Some(target_item) = split_slice[*target_idx].as_mut() {
-                        if target_item.item.id == clicked_item_stack.item.id
+                        if *target_item == *clicked_item_stack
                             && target_item.item_count < max_stack_size
                         {
                             let space_in_stack = max_stack_size - target_item.item_count;
@@ -636,6 +726,13 @@ impl Player {
             KeyClick::Offhand => 45,
         };
         let mut inventory = self.inventory().lock().await;
+        if opened_container.as_ref().map_or(slot, |m| {
+            slot.checked_sub(m.all_slots_ref().len())
+                .map_or(usize::MAX, |i| 9 + i)
+        }) == changing_slot
+        {
+            return Ok(());
+        }
         let mut changing_item_slot = inventory.get_slot(changing_slot)?.clone();
         let mut container = OptionallyCombinedContainer::new(&mut inventory, opened_container);
 
@@ -679,9 +776,17 @@ impl Player {
         };
 
         // Iterate directly over container slots to modify them in place'
-        for slot in container.all_slots() {
+        let output = match container.window_type() {
+            WindowType::Merchant | WindowType::Anvil => Some(2),
+            WindowType::Crafter3x3 => Some(9),
+            _ => container.crafting_output_slot(),
+        };
+        for (index, slot) in container.all_slots().into_vec().into_iter().enumerate() {
+            if Some(index) == output {
+                continue;
+            }
             if let Some(itemstack) = slot {
-                if itemstack.item.id == carried_item.item.id {
+                if *itemstack == *carried_item {
                     if itemstack.item_count + carried_item.item_count
                         <= carried_item.item.components.max_stack_size
                     {
@@ -711,11 +816,7 @@ impl Player {
         mouse_drag_state: MouseDragState,
     ) -> Result<(), InventoryError> {
         let player_id = self.entity_id();
-        let container_id = opened_container
-            .as_ref()
-            .map_or(player_id as u64, |container| {
-                container.internal_pumpkin_id()
-            });
+        let container_id = player_id as u64;
         match mouse_drag_state {
             MouseDragState::Start(drag_type) => {
                 if drag_type == MouseDragType::Middle && self.gamemode.load() != GameMode::Creative
@@ -727,6 +828,12 @@ impl Player {
                     .await
             }
             MouseDragState::AddSlot(slot) => {
+                let output = opened_container
+                    .as_ref()
+                    .map_or(Some(0), |m| m.crafting_output_slot());
+                if Some(slot) == output {
+                    return Ok(());
+                }
                 drag_handler.add_slot(container_id, player_id, slot).await
             }
             MouseDragState::End => {
@@ -744,10 +851,14 @@ impl Player {
     async fn get_current_players_in_container(&self, server: &Server) -> Vec<Arc<Self>> {
         let player_ids: Vec<i32> = {
             let open_containers = server.open_containers.read().await;
-            open_containers
-                .get(&self.open_container.load().unwrap())
-                .unwrap()
-                .all_player_ids()
+            let Some(view) = self
+                .open_container
+                .load()
+                .and_then(|id| open_containers.get(&id))
+            else {
+                return vec![];
+            };
+            view.all_player_ids()
                 .into_iter()
                 .filter(|player_id| *player_id != self.entity_id())
                 .collect()
