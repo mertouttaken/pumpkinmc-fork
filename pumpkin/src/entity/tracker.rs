@@ -18,6 +18,10 @@ pub(super) struct Tracker {
     metadata: Mutex<HashMap<u8, Vec<u8>>>,
 }
 impl Entity {
+    pub(crate) fn forget_viewer(&self, id: usize) {
+        self.tracker.viewers.lock().unwrap().remove(&id);
+    }
+
     pub(crate) fn tracking_distance(&self) -> i32 {
         let cfg = &advanced_config().entity_tracking_range;
         let name = self.entity_type.resource_name;

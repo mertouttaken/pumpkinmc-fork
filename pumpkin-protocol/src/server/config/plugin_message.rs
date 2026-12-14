@@ -8,7 +8,7 @@ use crate::{
     codec::identifier::Identifier,
     ser::{NetworkReadExt, ReadingError},
 };
-const MAX_PAYLOAD_SIZE: usize = 1048576;
+const MAX_PAYLOAD_SIZE: usize = 32767;
 
 #[packet(CONFIG_CUSTOM_PAYLOAD)]
 pub struct SPluginMessage {

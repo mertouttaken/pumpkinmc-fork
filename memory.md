@@ -55,5 +55,11 @@
 - Use the Java 1.21.4 BaseSpawner defaults. The initial delay is 20 ticks. Back up pumpkin-spawners-v1.json with the world. The level-two command /spawner give <player> <mob> <count> uses an item name component to preserve the mob on placement.
 - Keep player contact pushes disabled by default. Entity tracking uses non-player ranges. Chunk mob limits gate new spawns without deleting restored or migrating mobs. ZOMBIE defaults to 100 per chunk.
 - Prefer compile and status checks. The user handles gameplay testing unless a targeted check is necessary.
-- Track the original 122 incomplete protocol entries in docs/packet-phases.md and maintain current coverage in docs/protocol-1.21.4.md. Phase 1 wires 16 entries for configuration, movement and initial world state. Phase 2 covers sessions and plugin channels.
+- Track the original 122 incomplete protocol entries in docs/packet-phases.md and maintain current coverage in docs/protocol-1.21.4.md. Phase 1 wires 16 entries for configuration, movement and initial world state. Phase 2 covers sessions, plugin channels, resource packs and configuration transitions. Phase 3 starts with inventory and menu synchronization.
 - Ground pursuit uses forward input, acceleration and walking drag separate from knockback. At 20 TPS, ordinary flat-ground zombie pursuit approaches 2.28 blocks per second in the model. No in-game speed measurement was made.
+
+## Protocol 769 phase 2
+
+- The packet audit now lists 149 wired, 26 partial and 59 missing entries. Keep the original 122-row baseline in docs/packet-phases.md.
+- Native plugins can append SessionAction values in blocking SessionEvent handlers. Match cookies by stage and key, login queries by ID and resource-pack states by UUID. Keep payload data out of logs.
+- The user handles gameplay and connection tests. Phase 2 has had source review only for runtime behavior.

@@ -568,31 +568,38 @@ impl World {
         );
 
         // Send the login packet for our new player
-        player
-            .client
-            .send_packet_now(&CLogin::new(
-                entity_id,
-                base_config.hardcore,
-                &dimensions,
-                base_config.max_players.into(),
-                base_config.view_distance.get().into(), //  TODO: view distance
-                base_config.simulation_distance.get().into(), // TODO: sim view dinstance
-                false,
-                true,
-                false,
-                (self.dimension_type as u8).into(),
-                self.dimension_type.name(),
-                biome::hash_seed(self.level.seed.0 as i64), // seed
-                gamemode as u8,
-                base_config.default_gamemode as i8,
-                false,
-                false,
-                None,
-                0.into(),
-                self.sea_level.into(),
-                false,
-            ))
-            .await;
+        let resuming = player.client.play_paused();
+        let login = CLogin::new(
+            entity_id,
+            base_config.hardcore,
+            &dimensions,
+            base_config.max_players.into(),
+            base_config.view_distance.get().into(), //  TODO: view distance
+            base_config.simulation_distance.get().into(), // TODO: sim view dinstance
+            false,
+            true,
+            false,
+            (self.dimension_type as u8).into(),
+            self.dimension_type.name(),
+            biome::hash_seed(self.level.seed.0 as i64), // seed
+            gamemode as u8,
+            base_config.default_gamemode as i8,
+            false,
+            false,
+            None,
+            0.into(),
+            self.sea_level.into(),
+            false,
+        );
+        if resuming {
+            player.client.send_control(&login).await;
+            player.client.resume_play();
+        } else {
+            player.client.send_packet_now(&login).await;
+        }
+        if pumpkin_config::advanced_config().server_links.enabled {
+            player.client.send_play_links().await;
+        }
         player.abilities.lock().await.set_for_gamemode(gamemode);
         player.send_abilities_update().await;
 
@@ -712,23 +719,24 @@ impl World {
         let gameprofile = &player.gameprofile;
 
         log::debug!("Broadcasting player spawn for {}", player.gameprofile.name);
-        // Spawn the player for every client.
-        self.broadcast_packet_except(
-            &[player.gameprofile.id],
-            &CSpawnEntity::new(
-                entity_id.into(),
-                gameprofile.id,
-                i32::from(EntityType::PLAYER.id).into(),
-                position,
-                pitch,
-                yaw,
-                yaw,
-                0.into(),
-                velocity,
-            ),
-        )
-        .await;
-
+        // Existing viewers already know this entity after configuration.
+        if !resuming {
+            self.broadcast_packet_except(
+                &[player.gameprofile.id],
+                &CSpawnEntity::new(
+                    entity_id.into(),
+                    gameprofile.id,
+                    i32::from(EntityType::PLAYER.id).into(),
+                    position,
+                    pitch,
+                    yaw,
+                    yaw,
+                    0.into(),
+                    velocity,
+                ),
+            )
+            .await;
+        }
         // Spawn players for our client.
         let id = player.gameprofile.id;
         for (_, existing_player) in self.players.read().await.iter().filter(|c| c.0 != &id) {
@@ -807,6 +815,11 @@ impl World {
         // }
 
         player.has_played_before.store(true, Ordering::Relaxed);
+        if resuming {
+            for entity in self.entities.read().await.values() {
+                entity.get_entity().forget_viewer(player.client.id);
+            }
+        }
         player.send_mobs(self).await;
         player.send_inventory().await;
     }

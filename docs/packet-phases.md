@@ -3,7 +3,7 @@
 | Faz | Kapsam                                 | Paket |
 | --- | -------------------------------------- | ----- |
 | ✅ 1 | Bağlantı, hareket ve dünya bilgileri   | 16    |
-| 2   | Oturum, eklentiler ve kaynak paketleri | 21    |
+| ✅ 2 | Oturum, eklentiler ve kaynak paketleri | 21    |
 | 3   | Envanter, menüler ve tarifler          | 26    |
 | 4   | Entity, araçlar ve kamera              | 17    |
 | 5   | Sohbet, TAB ve scoreboard              | 13    |
@@ -14,9 +14,9 @@ Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 k
 
 ## Devralacak geliştirici için
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. Son çalışan kod `383e3698e`. Faz 1 derlendi ve sunucuya kuruldu. Faz 2 başlamadı. Faz 2–7 için aşağıdaki tablolarda 106 kayıt bekliyor. Bunların 67’si eksik, 39’u kısmi.
+Minecraft Java 1.21.4, protokol 769, dal `master`. Faz 1 ve 2 kodlandı. Faz 3–7 için 85 kayıt bekliyor. Bunların 59’u eksik, 26’sı kısmi.
 
-**Başlangıç noktası** — Faz 2’de önce giriş, yapılandırma ve oyun aşamalarındaki cookie isteklerini ve yanıtlarını birlikte incele. [Bağlantı yönlendiricisi](../pumpkin/src/net/mod.rs), [oyuncu yönlendiricisi](../pumpkin/src/entity/player.rs) ve [paket türleri](../pumpkin-protocol/src/) ilgili başlangıç dosyalarıdır. Aynı adlı paketleri yön ve aşama bazında ayır. Her satırın eksik davranışı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+**Başlangıç noktası** — Faz 3’te pencere kimliği, imleç ve envanter eşleşmesini [konteyner işleyicisinde](../pumpkin/src/net/container.rs) ve [oyuncu yönlendiricisinde](../pumpkin/src/entity/player.rs) incele. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
 
 Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
 
@@ -51,27 +51,31 @@ Yapılandırma sorguları tek kullanımlık kimlikle eşleşmeli. Sunulan çekir
 
 | Yön | Aşama | ID | Paket | Başlangıç | Durum |
 |---|---|---|---|---|---|
-| Sunucuya | login | `0x02` | `custom_query_answer` | Kısmi | Bekliyor |
-| Sunucuya | login | `0x04` | `cookie_response` | Kısmi | Bekliyor |
-| Sunucuya | config | `0x01` | `cookie_response` | Kısmi | Bekliyor |
-| Sunucuya | config | `0x02` | `custom_payload` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x0E` | `configuration_acknowledged` | Eksik | Bekliyor |
-| Sunucuya | play | `0x13` | `cookie_response` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x2F` | `resource_pack` | Kısmi | Bekliyor |
-| İstemciye | login | `0x05` | `cookie_request` | Kısmi | Bekliyor |
-| İstemciye | config | `0x00` | `cookie_request` | Kısmi | Bekliyor |
-| İstemciye | config | `0x08` | `resource_pack_pop` | Eksik | Bekliyor |
-| İstemciye | config | `0x0A` | `store_cookie` | Kısmi | Bekliyor |
-| İstemciye | config | `0x0B` | `transfer` | Kısmi | Bekliyor |
-| İstemciye | config | `0x0F` | `custom_report_details` | Eksik | Bekliyor |
-| İstemciye | play | `0x16` | `cookie_request` | Kısmi | Bekliyor |
-| İstemciye | play | `0x19` | `custom_payload` | Eksik | Bekliyor |
-| İstemciye | play | `0x4A` | `resource_pack_pop` | Eksik | Bekliyor |
-| İstemciye | play | `0x4B` | `resource_pack_push` | Eksik | Bekliyor |
-| İstemciye | play | `0x70` | `start_configuration` | Eksik | Bekliyor |
-| İstemciye | play | `0x72` | `store_cookie` | Kısmi | Bekliyor |
-| İstemciye | play | `0x81` | `custom_report_details` | Eksik | Bekliyor |
-| İstemciye | play | `0x82` | `server_links` | Kısmi | Bekliyor |
+| Sunucuya | login | `0x02` | `custom_query_answer` | Kısmi | Kodlandı |
+| Sunucuya | login | `0x04` | `cookie_response` | Kısmi | Kodlandı |
+| Sunucuya | config | `0x01` | `cookie_response` | Kısmi | Kodlandı |
+| Sunucuya | config | `0x02` | `custom_payload` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x0E` | `configuration_acknowledged` | Eksik | Kodlandı |
+| Sunucuya | play | `0x13` | `cookie_response` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x2F` | `resource_pack` | Kısmi | Kodlandı |
+| İstemciye | login | `0x05` | `cookie_request` | Kısmi | Kodlandı |
+| İstemciye | config | `0x00` | `cookie_request` | Kısmi | Kodlandı |
+| İstemciye | config | `0x08` | `resource_pack_pop` | Eksik | Kodlandı |
+| İstemciye | config | `0x0A` | `store_cookie` | Kısmi | Kodlandı |
+| İstemciye | config | `0x0B` | `transfer` | Kısmi | Kodlandı |
+| İstemciye | config | `0x0F` | `custom_report_details` | Eksik | Kodlandı |
+| İstemciye | play | `0x16` | `cookie_request` | Kısmi | Kodlandı |
+| İstemciye | play | `0x19` | `custom_payload` | Eksik | Kodlandı |
+| İstemciye | play | `0x4A` | `resource_pack_pop` | Eksik | Kodlandı |
+| İstemciye | play | `0x4B` | `resource_pack_push` | Eksik | Kodlandı |
+| İstemciye | play | `0x70` | `start_configuration` | Eksik | Kodlandı |
+| İstemciye | play | `0x72` | `store_cookie` | Kısmi | Kodlandı |
+| İstemciye | play | `0x81` | `custom_report_details` | Eksik | Kodlandı |
+| İstemciye | play | `0x82` | `server_links` | Kısmi | Kodlandı |
+
+**Kullanım** — Rust eklentileri giriş ve yapılandırma sırasında [SessionEvent](../pumpkin/src/net/session.rs) olayının engelleyici dinleyicisinde `actions` listesine istek ekleyebilir. Oyun sırasında `Client::play_action`, `push_play_pack` ve `start_configuration` kullanılır. Sunucu bağlantıları etkinse oyuncuya girişte gönderilir. Cookie sınırı 5120 bayttır. Yeniden yapılandırma için bekleyen cookie ve kaynak paketi işlemlerinin tamamlanması gerekir.
+
+**Doğrulama** — `cargo check --offline -p pumpkin` uyarılarla tamamlandı. Değişen Rust dosyalarında `rustfmt --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi kontroller kullanıcıya ait.
 
 ## Faz 3 · Envanter, menüler ve tarifler (26)
 

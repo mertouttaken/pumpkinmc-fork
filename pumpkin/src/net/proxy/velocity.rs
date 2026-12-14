@@ -47,9 +47,9 @@ pub enum VelocityError {
 }
 
 pub async fn velocity_login(client: &Client) {
-    // TODO: Validate the packet transaction id from the plugin response with this
     let velocity_message_id: i32 = rand::thread_rng().r#gen();
 
+    *client.session.velocity_id.lock().await = Some(velocity_message_id);
     let mut buf = BytesMut::new();
     buf.put_u8(MAX_SUPPORTED_FORWARDING_VERSION);
     client

@@ -261,3 +261,6 @@ pub struct CSimulationDistance {
 pub struct CChunkRadius {
     pub distance: crate::VarInt,
 }
+
+mod session;
+pub use session::*;

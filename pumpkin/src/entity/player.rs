@@ -588,6 +588,12 @@ impl Player {
     }
 
     pub async fn tick(&self, server: &Server) {
+        if self.client.resyncing() {
+            if self.client.configuration_expired() {
+                self.client.close();
+            }
+            return;
+        }
         if self
             .client
             .closed
@@ -680,6 +686,7 @@ impl Player {
 
         let now = Instant::now();
         if now.duration_since(self.last_keep_alive_time.load()) >= Duration::from_secs(15) {
+            self.client.expire_session_requests().await;
             // We never got a response from the last keep alive we sent.
             if self
                 .wait_for_keep_alive
@@ -1051,6 +1058,10 @@ impl Player {
             return;
         }
 
+        if self.client.play_paused() {
+            self.client.kick(reason).await;
+            return;
+        }
         self.client
             .send_packet_now(&CPlayDisconnect::new(&reason))
             .await;
@@ -1715,6 +1726,46 @@ impl Player {
         use crate::plugin::{emit, gameplay::*};
         use pumpkin_data::packet::serverbound as ids;
         use pumpkin_protocol::ser::NetworkReadExt;
+        if self.client.connection_state.load() == pumpkin_protocol::ConnectionState::Config {
+            self.client.handle_packet(server, packet).await?;
+            if self.client.connection_state.load() == pumpkin_protocol::ConnectionState::Play {
+                let world = self.world().await;
+                self.set_client_loaded(false);
+                self.unload_watched_chunks(&world).await;
+                *self.chunk_manager.lock().await = ChunkManager::new(16);
+                if let Some(config) = self.client.config.lock().await.clone() {
+                    *self.config.lock().await = config;
+                }
+                self.wait_for_keep_alive.store(false, Ordering::Release);
+                self.last_keep_alive_time.store(Instant::now());
+                self.last_sent_xp.store(-1, Ordering::Relaxed);
+                world
+                    .spawn_player(&pumpkin_config::BASIC_CONFIG, self.clone(), server)
+                    .await;
+                self.send_health().await;
+                self.tick_experience().await;
+                self.client.finish_resync();
+            }
+            return Ok(());
+        }
+        if packet.id == ids::PLAY_CONFIGURATION_ACKNOWLEDGED {
+            if !packet.payload.is_empty() {
+                return Err(Box::new(pumpkin_protocol::ser::ReadingError::Message(
+                    "Invalid configuration acknowledgement".into(),
+                )));
+            }
+            self.client.acknowledge_configuration(server).await?;
+            if self.open_container.load().is_some() {
+                self.handle_close_container(
+                    server,
+                    SCloseContainer {
+                        window_id: VarInt(0),
+                    },
+                )
+                .await;
+            }
+            return Ok(());
+        }
         if !crate::plugin::network::receive(self, packet).await {
             return Ok(());
         }
@@ -1732,7 +1783,7 @@ impl Player {
             ids::PLAY_RESOURCE_PACK => {
                 let pack = payload.get_uuid()?;
                 let status = payload.get_var_int()?.0;
-                if (0..=7).contains(&status) {
+                if payload.is_empty() && self.client.pack_status(pack, status).await {
                     emit(PlayerResourcePackStatusEvent {
                         player: self.clone(),
                         pack,
@@ -2139,7 +2190,8 @@ impl Player {
                     .await;
             }
             SPCookieResponse::PACKET_ID => {
-                self.handle_cookie_response(&SPCookieResponse::read(payload)?);
+                let reply = SPCookieResponse::read(payload)?;
+                self.client.cookie_answer(reply.key, reply.payload).await?;
             }
             SCloseContainer::PACKET_ID => {
                 let msg = SCloseContainer::read(payload)?;

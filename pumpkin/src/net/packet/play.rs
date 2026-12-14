@@ -33,9 +33,7 @@ use pumpkin_protocol::client::play::{
 };
 use pumpkin_protocol::codec::slot::Slot;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::server::play::{
-    SChunkBatch, SCookieResponse as SPCookieResponse, SUpdateSign,
-};
+use pumpkin_protocol::server::play::{SChunkBatch, SUpdateSign};
 use pumpkin_protocol::{
     client::play::{
         Animation, CCommandSuggestions, CEntityAnimation, CHeadRot, CPingResponse,
@@ -1740,15 +1738,6 @@ impl Player {
         );
 
         self.client.enqueue_packet(&response).await;
-    }
-
-    pub fn handle_cookie_response(&self, packet: &SPCookieResponse) {
-        // TODO: allow plugins to access this
-        log::debug!(
-            "Received cookie_response[play]: key: \"{}\", payload_length: \"{:?}\"",
-            packet.key,
-            packet.payload.as_ref().map(|p| p.len())
-        );
     }
 
     async fn spawn_entity_from_egg(

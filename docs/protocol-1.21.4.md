@@ -1,6 +1,6 @@
 # Minecraft Java 1.21.4 paket denetimi
 
-Pumpkin çatalı • Protokol 769 • 13 Aralık 2026
+Pumpkin çatalı • Protokol 769 • 14 Aralık 2026
 
 [Kimlik listesi](../assets/packets.json) içindeki 234 yön, aşama ve paket birleşimi incelendi. İstemciden sunucuya 78, sunucudan istemciye 156 kayıt var. El sıkışma aşamasında yalnızca istemci paket gönderir. Sayımlar kaynak koduna dayanır. Fazların başlangıç durumları [uygulama planında](packet-phases.md) korunur. Tüm paketler için uçtan uca test yapılmadı.
 
@@ -17,14 +17,14 @@ Pumpkin çatalı • Protokol 769 • 13 Aralık 2026
 |---|---|---:|---:|---:|---:|
 | Sunucuya | handshake | 1 | 0 | 0 | 1 |
 | Sunucuya | status | 2 | 0 | 0 | 2 |
-| Sunucuya | login | 3 | 2 | 0 | 5 |
-| Sunucuya | config | 6 | 2 | 0 | 8 |
-| Sunucuya | play | 21 | 20 | 21 | 62 |
+| Sunucuya | login | 5 | 0 | 0 | 5 |
+| Sunucuya | config | 8 | 0 | 0 | 8 |
+| Sunucuya | play | 24 | 18 | 20 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
-| İstemciye | login | 5 | 1 | 0 | 6 |
-| İstemciye | config | 11 | 3 | 3 | 17 |
-| İstemciye | play | 77 | 11 | 43 | 131 |
-| **Toplam** | Tümü | 128 | 39 | 67 | 234 |
+| İstemciye | login | 6 | 0 | 0 | 6 |
+| İstemciye | config | 16 | 0 | 1 | 17 |
+| İstemciye | play | 85 | 8 | 38 | 131 |
+| **Toplam** | Tümü | 149 | 26 | 59 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -68,17 +68,17 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 |---|---|---|---|---|
 | `0x00` | `hello` | `login_start` | Bağlı | `SLoginStart` · `net/mod.rs` |
 | `0x01` | `key` | `encryption_begin` | Bağlı | `SEncryptionResponse` · `net/mod.rs` |
-| `0x02` | `custom_query_answer` | `login_plugin_response` | Kısmi | `SLoginPluginResponse` · `net/mod.rs` — Velocity ile sınırlı. |
+| `0x02` | `custom_query_answer` | `login_plugin_response` | Bağlı | `Client::query_answer ve Velocity kimlik eşleştirmesi` · `net/session.rs` |
 | `0x03` | `login_acknowledged` | · | Bağlı | `SLoginAcknowledged` · `net/mod.rs` |
-| `0x04` | `cookie_response` | · | Kısmi | `SLoginCookieResponse` · `net/mod.rs` — Yalnız anahtar ve uzunluk kayda geçiyor. |
+| `0x04` | `cookie_response` | · | Bağlı | `Client::cookie_answer` · `net/session.rs` |
 
 ### Sunucuya · config (8)
 
 | Kimlik | Kayıt adı | Şema karşılığı | Durum | Kanıt veya sınır |
 |---|---|---|---|---|
 | `0x00` | `client_information` | `settings` | Bağlı | Parçacık tercihi doğrulanır ve PlayerConfig içinde saklanır. |
-| `0x01` | `cookie_response` | · | Kısmi | `SConfigCookieResponse` · `net/mod.rs` — Yalnız anahtar ve uzunluk kayda geçiyor. |
-| `0x02` | `custom_payload` | · | Kısmi | `SPluginMessage` · `net/mod.rs` — Yalnız istemci markası işleniyor. |
+| `0x01` | `cookie_response` | · | Bağlı | `Client::cookie_answer` · `net/session.rs` |
+| `0x02` | `custom_payload` | · | Bağlı | `SessionMessage::Payload` · `net/session.rs` |
 | `0x03` | `finish_configuration` | · | Bağlı | `SAcknowledgeFinishConfig` · `net/mod.rs` |
 | `0x04` | `keep_alive` | · | Bağlı | Yapılandırma sırasında 64 bit kimlik gönderilir, yanıt eşleştirilir. |
 | `0x05` | `pong` | · | Bağlı | Bekleyen yapılandırma sorgusunun kimliği doğrulanır. |
@@ -103,12 +103,12 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x0B` | `client_tick_end` | `tick_end` | Bağlı | `SClientTickEnd` · `entity/player.rs` |
 | `0x0C` | `client_information` | `settings` | Bağlı | Parçacık tercihi doğrulanır ve PlayerConfig içinde saklanır. |
 | `0x0D` | `command_suggestion` | `tab_complete` | Bağlı | `SCommandSuggestion` · `entity/player.rs` |
-| `0x0E` | `configuration_acknowledged` | · | Eksik | İşleyici yok |
+| `0x0E` | `configuration_acknowledged` | · | Bağlı | `Client::acknowledge_configuration` · `net/mod.rs` |
 | `0x0F` | `container_button_click` | `enchant_item` | Kısmi | `SMenuButton` · `entity/player.rs` — Yalnız büyü masası. |
 | `0x10` | `container_click` | `window_click` | Kısmi | `SClickContainer` · `entity/player.rs` — Menü ve yuva işlemleri var. Sürükleme ve özel menüler için tam uyum doğrulanmadı. |
 | `0x11` | `container_close` | `close_window` | Kısmi | `SCloseContainer` · `entity/player.rs` — Pencere kimliği denetlenmeden kapatılıyor. |
 | `0x12` | `container_slot_state_changed` | `set_slot_state` | Eksik | İşleyici yok |
-| `0x13` | `cookie_response` | · | Kısmi | `SCookieResponse` · `entity/player.rs` — Yalnız anahtar ve uzunluk kayda geçiyor. |
+| `0x13` | `cookie_response` | · | Bağlı | `Client::cookie_answer` · `net/session.rs` |
 | `0x14` | `custom_payload` | · | Bağlı | `PlayerPluginMessageEvent` · `entity/player.rs` |
 | `0x15` | `debug_sample_subscription` | · | Eksik | İşleyici yok |
 | `0x16` | `edit_book` | · | Eksik | İşleyici yok |
@@ -136,7 +136,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x2C` | `recipe_book_change_settings` | `recipe_book` | Kısmi | `PlayerRecipeBookSettingsChangeEvent` · `entity/player.rs` — Dört kitap için oturum ayarı tutuluyor. Kalıcı kayıt yok. |
 | `0x2D` | `recipe_book_seen_recipe` | `displayed_recipe` | Kısmi | `RecipeBookSeenEvent` · `entity/player.rs` — RecipeBookSeenEvent yayımlanıyor, ilerleme saklanmıyor. |
 | `0x2E` | `rename_item` | `name_item` | Eksik | İşleyici yok |
-| `0x2F` | `resource_pack` | `resource_pack_receive` | Kısmi | `PlayerResourcePackStatusEvent` · `entity/player.rs` — Durum ve UUID olaya aktarılıyor, paket takibi yok. |
+| `0x2F` | `resource_pack` | `resource_pack_receive` | Bağlı | `Client::pack_status ve PlayerResourcePackStatusEvent` · `net/session.rs` |
 | `0x30` | `seen_advancements` | `advancement_tab` | Eksik | İşleyici yok |
 | `0x31` | `select_trade` | · | Eksik | İşleyici yok |
 | `0x32` | `set_beacon` | `set_beacon_effect` | Eksik | İşleyici yok |
@@ -168,13 +168,13 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x02` | `login_finished` | `success` | Bağlı | `CLoginSuccess` · `net/packet/login.rs` |
 | `0x03` | `login_compression` | `compress` | Bağlı | `CSetCompression` · `net/packet/login.rs` |
 | `0x04` | `custom_query` | `login_plugin_request` | Bağlı | `CLoginPluginRequest` · `net/proxy/velocity.rs` |
-| `0x05` | `cookie_request` | · | Kısmi | `CLoginCookieRequest` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x05` | `cookie_request` | · | Bağlı | `SessionAction::RequestCookie` · `net/session.rs` |
 
 ### İstemciye · config (17)
 
 | Kimlik | Kayıt adı | Şema karşılığı | Durum | Kanıt veya sınır |
 |---|---|---|---|---|
-| `0x00` | `cookie_request` | · | Kısmi | `CCookieRequest` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x00` | `cookie_request` | · | Bağlı | `SessionAction::RequestCookie` · `net/session.rs` |
 | `0x01` | `custom_payload` | · | Bağlı | `CPluginMessage` · `server/connection_cache.rs` |
 | `0x02` | `disconnect` | · | Bağlı | `CConfigDisconnect` · `net/mod.rs` |
 | `0x03` | `finish_configuration` | · | Bağlı | `CFinishConfig` · `net/packet/config.rs` |
@@ -182,14 +182,14 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x05` | `ping` | · | Bağlı | 32 bit sorgu gönderilir ve yanıt süresi ölçülür. |
 | `0x06` | `reset_chat` | · | Eksik | Gönderim bulunamadı |
 | `0x07` | `registry_data` | · | Bağlı | `CRegistryData` · `net/packet/config.rs` |
-| `0x08` | `resource_pack_pop` | `remove_resource_pack` | Eksik | Gönderim bulunamadı |
+| `0x08` | `resource_pack_pop` | `remove_resource_pack` | Bağlı | `SessionAction::RemovePack` · `net/session.rs` |
 | `0x09` | `resource_pack_push` | `add_resource_pack` | Bağlı | `CConfigAddResourcePack` · `net/packet/login.rs` |
-| `0x0A` | `store_cookie` | · | Kısmi | `CStoreCookie` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
-| `0x0B` | `transfer` | · | Kısmi | `CTransfer` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x0A` | `store_cookie` | · | Bağlı | `SessionAction::StoreCookie` · `net/session.rs` |
+| `0x0B` | `transfer` | · | Bağlı | `SessionAction::Transfer` · `net/session.rs` |
 | `0x0C` | `update_enabled_features` | `feature_flags` | Bağlı | CEnabledFeatures, minecraft:vanilla özelliğini bildirir. |
 | `0x0D` | `update_tags` | `tags` | Bağlı | `CUpdateTags` · `net/packet/config.rs` |
 | `0x0E` | `select_known_packs` | · | Bağlı | `CKnownPacks` · `net/packet/login.rs` |
-| `0x0F` | `custom_report_details` | · | Eksik | Gönderim bulunamadı |
+| `0x0F` | `custom_report_details` | · | Bağlı | `SessionAction::ReportDetails` · `net/session.rs` |
 | `0x10` | `server_links` | · | Bağlı | `CConfigServerLinks` · `net/packet/login.rs` |
 
 ### İstemciye · play (131)
@@ -218,10 +218,10 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x13` | `container_set_content` | `window_items` | Bağlı | `CSetContainerContent` · `net/container.rs` |
 | `0x14` | `container_set_data` | `craft_progress_bar` | Bağlı | `CSetContainerProperty` · `entity/enchanting.rs` |
 | `0x15` | `container_set_slot` | `set_slot` | Bağlı | `CSetContainerSlot` · `entity/use_item.rs` |
-| `0x16` | `cookie_request` | · | Kısmi | `CPlayCookieRequest` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x16` | `cookie_request` | · | Bağlı | `SessionAction::RequestCookie` · `net/session.rs` |
 | `0x17` | `cooldown` | `set_cooldown` | Eksik | Gönderim bulunamadı |
 | `0x18` | `custom_chat_completions` | `chat_suggestions` | Eksik | Gönderim bulunamadı |
-| `0x19` | `custom_payload` | · | Eksik | Gönderim bulunamadı |
+| `0x19` | `custom_payload` | · | Bağlı | `SessionAction::Payload` · `net/session.rs` |
 | `0x1A` | `damage_event` | · | Bağlı | `CDamageEvent` · `entity/living.rs` |
 | `0x1B` | `debug_sample` | · | Eksik | Gönderim bulunamadı |
 | `0x1C` | `delete_chat` | `hide_message` | Eksik | Gönderim bulunamadı |
@@ -270,8 +270,8 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x47` | `remove_entities` | `entity_destroy` | Bağlı | `CRemoveEntities` · `world/mod.rs` |
 | `0x48` | `remove_mob_effect` | `remove_entity_effect` | Bağlı | `CRemoveMobEffect` · `entity/potions.rs` |
 | `0x49` | `reset_score` | · | Kısmi | `CResetScore` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
-| `0x4A` | `resource_pack_pop` | `remove_resource_pack` | Eksik | Gönderim bulunamadı |
-| `0x4B` | `resource_pack_push` | `add_resource_pack` | Eksik | Gönderim bulunamadı |
+| `0x4A` | `resource_pack_pop` | `remove_resource_pack` | Bağlı | `SessionAction::RemovePack` · `net/session.rs` |
+| `0x4B` | `resource_pack_push` | `add_resource_pack` | Bağlı | `Client::push_play_pack` · `net/session.rs` |
 | `0x4C` | `respawn` | · | Bağlı | `CRespawn` · `entity/player.rs` |
 | `0x4D` | `rotate_head` | `entity_head_rotation` | Bağlı | `CHeadRot` · `entity/mod.rs` |
 | `0x4E` | `section_blocks_update` | `multi_block_change` | Bağlı | `CMultiBlockUpdate` · `world/mod.rs` |
@@ -308,9 +308,9 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x6D` | `set_titles_animation` | `set_title_time` | Eksik | Gönderim bulunamadı |
 | `0x6E` | `sound_entity` | `entity_sound_effect` | Kısmi | `CEntitySoundEffect` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
 | `0x6F` | `sound` | `sound_effect` | Bağlı | `CSoundEffect` · `entity/player.rs` |
-| `0x70` | `start_configuration` | · | Eksik | Gönderim bulunamadı |
+| `0x70` | `start_configuration` | · | Bağlı | `Client::start_configuration` · `net/mod.rs` |
 | `0x71` | `stop_sound` | · | Bağlı | `CStopSound` · `entity/player.rs` |
-| `0x72` | `store_cookie` | · | Kısmi | `CStoreCookie` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x72` | `store_cookie` | · | Bağlı | `SessionAction::StoreCookie` · `net/session.rs` |
 | `0x73` | `system_chat` | · | Bağlı | `CSystemChatMessage` · `entity/player.rs` |
 | `0x74` | `tab_list` | `playerlist_header` | Eksik | Gönderim bulunamadı |
 | `0x75` | `tag_query` | `nbt_query_response` | Eksik | Gönderim bulunamadı |
@@ -325,5 +325,5 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x7E` | `update_recipes` | `declare_recipes` | Eksik | Gönderim bulunamadı |
 | `0x7F` | `update_tags` | `tags` | Eksik | Gönderim bulunamadı |
 | `0x80` | `projectile_power` | `set_projectile_power` | Eksik | Gönderim bulunamadı |
-| `0x81` | `custom_report_details` | · | Eksik | Gönderim bulunamadı |
-| `0x82` | `server_links` | · | Kısmi | `CPlayServerLinks` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x81` | `custom_report_details` | · | Bağlı | `SessionAction::ReportDetails` · `net/session.rs` |
+| `0x82` | `server_links` | · | Bağlı | `Client::send_play_links` · `net/packet/login.rs` |

@@ -5,15 +5,12 @@ use crate::{
     net::{Client, PlayerConfig},
     server::Server,
 };
-use core::str;
-use pumpkin_config::advanced_config;
+use pumpkin_protocol::ser::NetworkReadExt;
+
 use pumpkin_protocol::{
     ConnectionState,
     client::config::{CFinishConfig, CRegistryData},
-    server::config::{
-        ResourcePackResponseResult, SClientInformationConfig, SConfigCookieResponse,
-        SConfigResourcePack, SKnownPacks, SPluginMessage,
-    },
+    server::config::{SClientInformationConfig, SConfigResourcePack, SKnownPacks, SPluginMessage},
 };
 use pumpkin_util::text::TextComponent;
 
@@ -83,101 +80,36 @@ impl Client {
     }
 
     pub async fn handle_plugin_message(&self, plugin_message: SPluginMessage) {
-        log::debug!("Handling plugin message");
-        if plugin_message
-            .channel
-            .to_string()
-            .starts_with("minecraft:brand")
-        {
-            log::debug!("Got a client brand");
-            match str::from_utf8(&plugin_message.data) {
-                Ok(brand) => *self.brand.lock().await = Some(brand.to_string()),
-                Err(e) => self.kick(TextComponent::text(e.to_string())).await,
+        if plugin_message.channel.to_string() == "minecraft:brand" {
+            let mut input = &plugin_message.data[..];
+            match input.get_string_bounded(32767) {
+                Ok(brand) if input.is_empty() => *self.brand.lock().await = Some(brand),
+                _ => {
+                    self.kick(TextComponent::text("Invalid client brand")).await;
+                    return;
+                }
             }
         }
+        self.session_event(crate::net::session::SessionMessage::Payload(
+            plugin_message.channel,
+            plugin_message.data,
+        ))
+        .await;
+        self.advance_configuration().await;
     }
 
     pub async fn handle_resource_pack_response(&self, packet: SConfigResourcePack) {
-        let resource_config = &advanced_config().resource_pack;
-        if resource_config.enabled {
-            let expected_uuid =
-                uuid::Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, resource_config.url.as_bytes());
-
-            if packet.uuid == expected_uuid {
-                match packet.response_result() {
-                    ResourcePackResponseResult::DownloadSuccess => {
-                        log::trace!(
-                            "Client {} successfully downloaded the resource pack",
-                            self.id
-                        );
-                    }
-                    ResourcePackResponseResult::DownloadFail => {
-                        log::warn!(
-                            "Client {} failed to downloaded the resource pack. Is it available on the internet?",
-                            self.id
-                        );
-                    }
-                    ResourcePackResponseResult::Downloaded => {
-                        log::trace!("Client {} already has the resource pack", self.id);
-                    }
-                    ResourcePackResponseResult::Accepted => {
-                        log::trace!("Client {} accepted the resource pack", self.id);
-
-                        // Return here to wait for the next response update
-                        return;
-                    }
-                    ResourcePackResponseResult::Declined => {
-                        log::trace!("Client {} declined the resource pack", self.id);
-                    }
-                    ResourcePackResponseResult::InvalidUrl => {
-                        log::warn!(
-                            "Client {} reported that the resource pack URL is invalid!",
-                            self.id
-                        );
-                    }
-                    ResourcePackResponseResult::ReloadFailed => {
-                        log::trace!("Client {} failed to reload the resource pack", self.id);
-                    }
-                    ResourcePackResponseResult::Discarded => {
-                        log::trace!("Client {} discarded the resource pack", self.id);
-                    }
-                    ResourcePackResponseResult::Unknown(result) => {
-                        log::warn!(
-                            "Client {} responded with a bad result: {}!",
-                            self.id,
-                            result
-                        );
-                    }
-                }
-            } else {
-                log::warn!(
-                    "Client {} returned a response for a resource pack we did not set!",
-                    self.id
-                );
-            }
-        } else {
-            log::warn!(
-                "Client {} returned a response for a resource pack that was not enabled!",
-                self.id
-            );
+        if self.pack_status(packet.uuid, packet.result.0).await
+            && !self.closed.load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.advance_configuration().await;
         }
-        self.send_known_packs().await;
-    }
-
-    pub fn handle_config_cookie_response(&self, packet: &SConfigCookieResponse) {
-        // TODO: allow plugins to access this
-        log::debug!(
-            "Received cookie_response[config]: key: \"{}\", has_payload: \"{}\", payload_length: \"{:?}\"",
-            packet.key,
-            packet.has_payload,
-            packet.payload.as_ref().map(|p| p.len()),
-        );
     }
 
     pub async fn handle_known_packs(&self, server: &Server, _config_acknowledged: SKnownPacks) {
         log::debug!("Handling known packs");
         for registry in &server.cached_registry {
-            self.send_packet_now(&CRegistryData::new(
+            self.send_control(&CRegistryData::new(
                 &registry.registry_id,
                 &registry.registry_entries,
             ))
@@ -196,7 +128,7 @@ impl Client {
                     data: None,
                 })
                 .collect();
-            self.send_packet_now(&CRegistryData::new(
+            self.send_control(&CRegistryData::new(
                 &Identifier::vanilla("enchantment"),
                 &entries,
             ))
@@ -215,7 +147,7 @@ impl Client {
         if core {
             tags.push(RegistryKey::Enchantment);
         }
-        self.send_packet_now(&CUpdateTags::new(&tags, |name| {
+        self.send_control(&CUpdateTags::new(&tags, |name| {
             pumpkin_registry::SYNCED_REGISTRIES
                 .enchantment
                 .get_index_of(name)
@@ -223,13 +155,19 @@ impl Client {
         .await;
         // We are done with configuring
         log::debug!("Finished config");
-        self.send_packet_now(&CFinishConfig).await;
+        self.send_control(&CFinishConfig).await;
+        self.session
+            .config_finished
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub async fn handle_config_acknowledged(&self) {
         log::debug!("Handling config acknowledgement");
         self.connection_state.store(ConnectionState::Play);
 
+        if self.play_paused() {
+            return;
+        }
         if let Some(reason) = self.can_not_join().await {
             self.kick(reason).await;
             return;

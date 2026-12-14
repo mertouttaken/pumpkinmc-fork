@@ -5,10 +5,10 @@ use pumpkin_protocol::{
     ConnectionState, KnownPack, Label, Link, LinkType,
     client::{
         config::{CConfigAddResourcePack, CConfigServerLinks, CKnownPacks},
-        login::{CLoginSuccess, CSetCompression},
+        login::CSetCompression,
     },
     codec::var_int::VarInt,
-    server::login::{SEncryptionResponse, SLoginCookieResponse, SLoginPluginResponse, SLoginStart},
+    server::login::{SEncryptionResponse, SLoginPluginResponse, SLoginStart},
 };
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
@@ -170,7 +170,11 @@ impl Client {
         encryption_response: SEncryptionResponse,
     ) {
         log::debug!("Handling encryption");
-        let shared_secret = server.decrypt(&encryption_response.shared_secret).unwrap();
+        let Ok(shared_secret) = server.decrypt(&encryption_response.shared_secret) else {
+            self.kick(TextComponent::text("Invalid encryption response"))
+                .await;
+            return;
+        };
 
         if let Err(error) = self.set_encryption(&shared_secret).await {
             self.kick(TextComponent::text(error.to_string())).await;
@@ -203,6 +207,7 @@ impl Client {
                         e => TextComponent::text(e.to_string()),
                     })
                     .await;
+                    return;
                 }
             }
         }
@@ -255,8 +260,9 @@ impl Client {
     }
 
     async fn finish_login(&self, profile: &GameProfile) {
-        let packet = CLoginSuccess::new(&profile.id, &profile.name, &profile.properties);
-        self.send_packet_now(&packet).await;
+        self.session_event(crate::net::session::SessionMessage::Ready)
+            .await;
+        self.send_login_when_ready(profile).await;
     }
 
     async fn authenticate(
@@ -308,14 +314,6 @@ impl Client {
         Err(AuthError::MissingAuthClient)
     }
 
-    pub fn handle_login_cookie_response(&self, packet: &SLoginCookieResponse) {
-        // TODO: allow plugins to access this
-        log::debug!(
-            "Received cookie_response[login]: key: \"{}\", payload_length: \"{:?}\"",
-            packet.key,
-            packet.payload.as_ref().map(|p| p.len())
-        );
-    }
     pub async fn handle_plugin_response(&self, plugin_response: SLoginPluginResponse) {
         log::debug!("Handling plugin");
         let velocity_config = &advanced_config().networking.proxy.velocity;
@@ -336,27 +334,35 @@ impl Client {
         }
     }
 
+    pub async fn send_play_links(&self) -> bool {
+        use pumpkin_protocol::client::play::CPlayServerLinks;
+        self.try_enqueue_play(&CPlayServerLinks::new(&VarInt(LINKS.len() as i32), &LINKS))
+            .await
+    }
+
     pub async fn handle_login_acknowledged(&self, server: &Server) {
         log::debug!("Handling login acknowledgement");
         self.connection_state.store(ConnectionState::Config);
         use pumpkin_protocol::client::config::{CConfigKeepAlive, CConfigPing, CEnabledFeatures};
         let id = rand::random::<i64>();
         *self.config_keep_alive.lock().await = Some((id, std::time::Instant::now()));
-        self.send_packet_now(&CConfigKeepAlive { id }).await;
+        self.send_control(&CConfigKeepAlive { id }).await;
         let id = rand::random::<i32>();
         *self.config_ping.lock().await = Some((id, std::time::Instant::now()));
-        self.send_packet_now(&CConfigPing { id }).await;
-        self.send_packet_now(&CEnabledFeatures).await;
-        self.send_packet_now(&server.get_branding()).await;
+        self.send_control(&CConfigPing { id }).await;
+        self.send_control(&CEnabledFeatures).await;
+        self.send_control(&server.get_branding()).await;
 
         if advanced_config().server_links.enabled {
-            self.send_packet_now(&CConfigServerLinks::new(
+            self.send_control(&CConfigServerLinks::new(
                 &VarInt(LINKS.len() as i32),
                 &LINKS,
             ))
             .await;
         }
 
+        self.session_event(crate::net::session::SessionMessage::Ready)
+            .await;
         let resource_config = &advanced_config().resource_pack;
         if resource_config.enabled {
             let uuid = Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, resource_config.url.as_bytes());
@@ -372,11 +378,11 @@ impl Client {
                 },
             );
 
-            self.send_packet_now(&resource_pack).await;
-        } else {
-            // This will be invoked by our resource pack handler in the case of the above branch.
-            self.send_known_packs().await;
+            if self.expect_pack(uuid, resource_config.force).await {
+                self.send_control(&resource_pack).await;
+            }
         }
+        self.advance_configuration().await;
         log::debug!("login acknowledged");
     }
 
@@ -388,7 +394,7 @@ impl Client {
         {
             return;
         }
-        self.send_packet_now(&CKnownPacks::new(&[KnownPack {
+        self.send_control(&CKnownPacks::new(&[KnownPack {
             namespace: "minecraft",
             id: "core",
             version: "1.21.4",

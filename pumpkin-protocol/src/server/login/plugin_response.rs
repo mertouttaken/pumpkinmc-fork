@@ -21,7 +21,18 @@ impl ServerPacket for SLoginPluginResponse {
 
         Ok(Self {
             message_id: read.get_var_int()?,
-            data: read.get_option(|v| v.read_remaining_to_boxed_slice(MAX_PAYLOAD_SIZE))?,
+            data: match read.get_u8_be()? {
+                0 => {
+                    read.read_remaining_to_boxed_slice(0)?;
+                    None
+                }
+                1 => Some(read.read_remaining_to_boxed_slice(MAX_PAYLOAD_SIZE)?),
+                _ => {
+                    return Err(ReadingError::Message(
+                        "Invalid login query response flag".into(),
+                    ));
+                }
+            },
         })
     }
 }

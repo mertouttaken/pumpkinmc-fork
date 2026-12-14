@@ -1,6 +1,6 @@
+use crate::ser::{NetworkReadExt, ReadingError};
 use pumpkin_data::packet::serverbound::CONFIG_RESOURCE_PACK;
 use pumpkin_macros::packet;
-use serde::Serialize;
 
 use crate::VarInt;
 
@@ -16,12 +16,10 @@ pub enum ResourcePackResponseResult {
     Unknown(i32),
 }
 
-#[derive(serde::Deserialize, Serialize)]
 #[packet(CONFIG_RESOURCE_PACK)]
 pub struct SConfigResourcePack {
-    #[serde(with = "uuid::serde::compact")]
     pub uuid: uuid::Uuid,
-    result: VarInt,
+    pub result: VarInt,
 }
 
 impl SConfigResourcePack {
@@ -37,5 +35,14 @@ impl SConfigResourcePack {
             7 => ResourcePackResponseResult::Discarded,
             x => ResourcePackResponseResult::Unknown(x),
         }
+    }
+}
+
+impl crate::ServerPacket for SConfigResourcePack {
+    fn read(mut read: impl std::io::Read) -> Result<Self, ReadingError> {
+        let uuid = read.get_uuid()?;
+        let result = read.get_var_int()?;
+        read.read_remaining_to_boxed_slice(0)?;
+        Ok(Self { uuid, result })
     }
 }

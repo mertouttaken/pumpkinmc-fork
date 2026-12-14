@@ -60,6 +60,8 @@ mod authentication;
 mod container;
 pub mod lan_broadcast;
 mod packet;
+pub mod session;
+use std::sync::atomic::Ordering;
 mod proxy;
 pub mod query;
 pub mod rcon;
@@ -129,6 +131,7 @@ pub enum PacketHandlerState {
 /// Everything which makes a Connection with our Server is a `Client`.
 /// Client will become Players when they reach the `Play` state
 pub struct Client {
+    session: session::Session,
     /// The client id. This is good for coorelating a connection with a player
     /// Only used for logging purposes
     pub id: usize,
@@ -175,6 +178,7 @@ impl Client {
         let (send, recv) = tokio::sync::mpsc::channel(128);
         Self {
             id,
+            session: Default::default(),
             config_ping: Default::default(),
             config_keep_alive: Default::default(),
             packs_requested: Default::default(),
@@ -329,9 +333,18 @@ impl Client {
 
     /// Gets the next packet from the network or `None` if the connection has closed
     pub async fn get_packet(&self) -> Option<RawPacket> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         let mut network_reader = self.network_reader.lock().await;
+        let closed = self.close_interrupt.notified();
+        tokio::pin!(closed);
+        closed.as_mut().enable();
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
         tokio::select! {
-            () = self.await_close_interrupt() => {
+            () = closed => {
                 log::debug!("Canceling player packet processing");
                 None
             },
@@ -370,19 +383,105 @@ impl Client {
     }
 
     pub async fn enqueue_packet_data(&self, packet_data: Bytes) {
-        if !crate::plugin::network::send(self, &packet_data).await {
-            return;
+        self.queue_data(packet_data, false).await;
+    }
+
+    async fn try_enqueue_play<P: ClientPacket>(&self, packet: &P) -> bool {
+        let mut bytes = Vec::new();
+        if packet.write(&mut bytes).is_err() {
+            return false;
         }
-        if let Err(err) = self.outgoing_packet_queue_send.send(packet_data).await {
-            // This is expected to fail if we are closed
-            if !self.closed.load(std::sync::atomic::Ordering::Relaxed) {
-                log::error!(
-                    "Failed to add packet to the outgoing packet queue for client {}: {}",
-                    self.id,
-                    err
-                );
-            }
+        self.queue_data(bytes.into(), true).await
+    }
+
+    async fn queue_data(&self, data: Bytes, play_only: bool) -> bool {
+        if self.session.paused.load(Ordering::Acquire)
+            || !crate::plugin::network::send(self, &data).await
+        {
+            return false;
         }
+        let _output = self.session.output.lock().await;
+        if self.session.paused.load(Ordering::Acquire)
+            || (play_only && self.connection_state.load() != ConnectionState::Play)
+        {
+            return false;
+        }
+        self.outgoing_packet_queue_send.send(data).await.is_ok()
+    }
+
+    pub async fn start_configuration(&self) -> bool {
+        use pumpkin_protocol::client::play::CStartConfiguration;
+        let mut bytes = Vec::new();
+        if self.connection_state.load() != ConnectionState::Play
+            || CStartConfiguration.write(&mut bytes).is_err()
+        {
+            return false;
+        }
+        let data = Bytes::from(bytes);
+        if !crate::plugin::network::send(self, &data).await {
+            return false;
+        }
+        // The start packet must follow all previous play traffic, and be the
+        // last play packet until the client acknowledges the new state.
+        let _output = self.session.output.lock().await;
+        if self.resyncing() || self.connection_state.load() != ConnectionState::Play {
+            return false;
+        }
+        let Ok(slot) = self.outgoing_packet_queue_send.reserve().await else {
+            return false;
+        };
+        let _writer = self.network_writer.lock().await;
+        let pending = self.session.cookies.lock().await;
+        if !pending.is_empty() || self.has_active_pack_request().await {
+            return false;
+        }
+        self.session
+            .pause_started
+            .store(Some(std::time::Instant::now()));
+        self.session.waiting_ack.store(true, Ordering::Release);
+        self.session.paused.store(true, Ordering::Release);
+        slot.send(data);
+        true
+    }
+
+    pub(crate) fn resyncing(&self) -> bool {
+        self.session.pause_started.load().is_some()
+    }
+
+    pub(crate) fn finish_resync(&self) {
+        self.session.pause_started.store(None);
+    }
+
+    pub(crate) fn resume_play(&self) {
+        self.session.paused.store(false, Ordering::Release);
+    }
+
+    pub(crate) fn configuration_expired(&self) -> bool {
+        self.session
+            .pause_started
+            .load()
+            .is_some_and(|start| start.elapsed().as_secs() >= 120)
+    }
+
+    pub(crate) fn play_paused(&self) -> bool {
+        self.session.paused.load(Ordering::Acquire)
+    }
+
+    pub(crate) async fn acknowledge_configuration(
+        &self,
+        server: &Server,
+    ) -> Result<(), ReadingError> {
+        if !self.session.waiting_ack.swap(false, Ordering::AcqRel) {
+            return Err(ReadingError::Message(
+                "Unexpected configuration acknowledgement".into(),
+            ));
+        }
+        *self.config.lock().await = None;
+        self.packs_received.store(false, Ordering::Release);
+        self.packs_requested.store(false, Ordering::Release);
+        self.session.config_finished.store(false, Ordering::Release);
+        self.handle_login_acknowledged(server).await;
+        Ok(())
     }
 
     /// Sends a clientbound packet to the connected client and awaits until the packet is sent.
@@ -401,23 +500,32 @@ impl Client {
     ///
     /// Returns an `PacketError` if the packet could not be Send.
     pub async fn send_packet_now<P: ClientPacket>(&self, packet: &P) {
+        self.write_immediate(packet, false).await;
+    }
+
+    pub(crate) async fn send_control<P: ClientPacket>(&self, packet: &P) {
+        self.write_immediate(packet, true).await;
+    }
+
+    async fn write_immediate<P: ClientPacket>(&self, packet: &P, control: bool) {
+        if !control && self.play_paused() {
+            return;
+        }
         let mut packet_buf = Vec::new();
         if let Err(err) = packet.write(&mut packet_buf) {
             log::error!("Failed to serialize packet {}: {}", P::PACKET_ID, err);
             return;
-        };
+        }
 
         let packet_buf = Bytes::from(packet_buf);
-        if !crate::plugin::network::send(self, &packet_buf).await {
+        if !control && !crate::plugin::network::send(self, &packet_buf).await {
             return;
         }
-        if let Err(err) = self
-            .network_writer
-            .lock()
-            .await
-            .write_packet(packet_buf.into())
-            .await
-        {
+        let mut writer = self.network_writer.lock().await;
+        if !control && self.play_paused() {
+            return;
+        }
+        if let Err(err) = writer.write_packet(packet_buf.into()).await {
             // It is expected that the packet will fail if we are closed
             if !self.closed.load(std::sync::atomic::Ordering::Relaxed) {
                 log::warn!("Failed to send packet to client {}: {}", self.id, err);
@@ -443,7 +551,12 @@ impl Client {
     /// * `server`: A reference to the `Server` instance.
     pub async fn process_packets(&self, server: &Server) {
         while !self.make_player.load(std::sync::atomic::Ordering::Relaxed) {
-            let packet = self.get_packet().await;
+            let Ok(packet) =
+                tokio::time::timeout(std::time::Duration::from_secs(120), self.get_packet()).await
+            else {
+                self.close();
+                break;
+            };
             let Some(packet) = packet else { break };
 
             if let Err(error) = self.handle_packet(server, &packet).await {
@@ -561,22 +674,51 @@ impl Client {
         let payload = &packet.payload[..];
         match packet.id {
             SLoginStart::PACKET_ID => {
+                if self.session.login_started.swap(true, Ordering::AcqRel) {
+                    return Err(ReadingError::Message("Duplicate login".into()));
+                }
                 self.handle_login_start(server, SLoginStart::read(payload)?)
                     .await;
             }
             SEncryptionResponse::PACKET_ID => {
+                if !self.session.login_started.load(Ordering::Acquire)
+                    || self.session.login_sent.load(Ordering::Acquire)
+                    || !pumpkin_config::BASIC_CONFIG.encryption
+                    || pumpkin_config::advanced_config().networking.proxy.enabled
+                    || self
+                        .session
+                        .encryption_received
+                        .swap(true, Ordering::AcqRel)
+                {
+                    return Err(ReadingError::Message(
+                        "Unexpected encryption response".into(),
+                    ));
+                }
                 self.handle_encryption_response(server, SEncryptionResponse::read(payload)?)
                     .await;
             }
             SLoginPluginResponse::PACKET_ID => {
-                self.handle_plugin_response(SLoginPluginResponse::read(payload)?)
-                    .await;
+                let response = SLoginPluginResponse::read(payload)?;
+                let mut velocity = self.session.velocity_id.lock().await;
+                if velocity.is_some() && *velocity == Some(response.message_id.0) {
+                    *velocity = None;
+                    drop(velocity);
+                    self.handle_plugin_response(response).await;
+                } else {
+                    drop(velocity);
+                    self.query_answer(response.message_id.0, response.data)
+                        .await?;
+                }
             }
             SLoginAcknowledged::PACKET_ID => {
+                if !self.session.login_sent.load(Ordering::Acquire) || !payload.is_empty() {
+                    return Err(ReadingError::Message("Login not ready".into()));
+                }
                 self.handle_login_acknowledged(server).await;
             }
             SLoginCookieResponse::PACKET_ID => {
-                self.handle_login_cookie_response(&SLoginCookieResponse::read(payload)?);
+                let reply = SLoginCookieResponse::read(payload)?;
+                self.cookie_answer(reply.key, reply.payload).await?;
             }
             _ => {
                 log::error!(
@@ -621,10 +763,7 @@ impl Client {
                     .await;
             }
             SAcknowledgeFinishConfig::PACKET_ID => {
-                if !self
-                    .packs_received
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
+                if !self.session.config_finished.load(Ordering::Acquire) || !payload.is_empty() {
                     return Err(ReadingError::Message("Configuration not ready".into()));
                 }
                 self.handle_config_acknowledged().await;
@@ -643,7 +782,8 @@ impl Client {
                 self.handle_known_packs(server, selection).await;
             }
             SConfigCookieResponse::PACKET_ID => {
-                self.handle_config_cookie_response(&SConfigCookieResponse::read(payload)?);
+                let reply = SConfigCookieResponse::read(payload)?;
+                self.cookie_answer(reply.key, reply.payload).await?;
             }
             SConfigResourcePack::PACKET_ID => {
                 self.handle_resource_pack_response(SConfigResourcePack::read(payload)?)
@@ -668,16 +808,20 @@ impl Client {
     /// * `reason`: A string describing the reason for kicking the client.
     pub async fn kick(&self, reason: TextComponent) {
         match self.connection_state.load() {
-            ConnectionState::Login => {
+            ConnectionState::Login | ConnectionState::Transfer => {
                 // TextComponent implements Serialze and writes in bytes instead of String, thats the reasib we only use content
                 self.send_packet_now(&CLoginDisconnect::new(
                     &serde_json::to_string(&reason.0).unwrap_or_else(|_| String::new()),
                 ))
                 .await;
             }
+            ConnectionState::Play if self.play_paused() => {
+                // The peer may already be decoding configuration packets.
+                self.close();
+                return;
+            }
             ConnectionState::Config => {
-                self.send_packet_now(&CConfigDisconnect::new(&reason.get_text()))
-                    .await;
+                self.send_control(&CConfigDisconnect::new(&reason)).await;
             }
             // This way players get kicked when players using client functions (e.g. poll, send_packet)
             ConnectionState::Play => self.send_packet_now(&CPlayDisconnect::new(&reason)).await,
@@ -766,9 +910,8 @@ impl Client {
     ///
     /// This function does not attempt to send any disconnect packets to the client.
     pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
         self.close_interrupt.notify_waiters();
-        self.closed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         log::debug!("Closed connection for {}", self.id);
     }
 }

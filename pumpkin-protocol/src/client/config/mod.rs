@@ -47,3 +47,6 @@ impl crate::ClientPacket for CEnabledFeatures {
         w.write_string("minecraft:vanilla")
     }
 }
+
+mod session;
+pub use session::*;

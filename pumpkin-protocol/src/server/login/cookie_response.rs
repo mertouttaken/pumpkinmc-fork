@@ -23,9 +23,14 @@ impl ServerPacket for SLoginCookieResponse {
         let mut read = read;
 
         let key = read.get_identifier()?;
-        let has_payload = read.get_bool()?;
+        let has_payload = match read.get_u8_be()? {
+            0 => false,
+            1 => true,
+            _ => return Err(ReadingError::Message("Invalid cookie flag".into())),
+        };
 
         if !has_payload {
+            read.read_remaining_to_boxed_slice(0)?;
             return Ok(Self { key, payload: None });
         }
 
@@ -36,6 +41,7 @@ impl ServerPacket for SLoginCookieResponse {
         }
 
         let payload = read.read_boxed_slice(length)?;
+        read.read_remaining_to_boxed_slice(0)?;
 
         Ok(Self {
             key,
