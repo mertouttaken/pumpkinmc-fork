@@ -95,6 +95,12 @@ impl FallingBlockEntity {
         world
             .play_block_sound(Sound::BlockAnvilLand, SoundCategory::Blocks, land_pos)
             .await;
+        if !pumpkin_config::advanced_config()
+            .world_physics
+            .anvil_fall_damage
+        {
+            return;
+        }
         let fall_dist = (self.start_y - f64::from(land_pos.0.y)).max(0.0);
         if fall_dist <= 1.0 {
             return;

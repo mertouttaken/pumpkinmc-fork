@@ -48,7 +48,11 @@ pub fn can_fall_through(block: &Block, state: &BlockState) -> bool {
 }
 
 pub async fn schedule_if_unsupported(world: &World, block: &Block, pos: &BlockPos) {
-    if pos.0.y <= -64 {
+    if !pumpkin_config::advanced_config()
+        .world_physics
+        .falling_blocks_enabled
+        || pos.0.y <= -64
+    {
         return;
     }
     if world

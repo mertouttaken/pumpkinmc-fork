@@ -192,6 +192,10 @@ async fn schedule_fluid(world: &World, kind: FluidKind, pos: BlockPos) {
 }
 
 async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
+    let phys = &pumpkin_config::advanced_config().world_physics;
+    if !phys.fluid_flow_enabled {
+        return;
+    }
     let Ok((current_block, current_state)) = world.get_block_and_block_state(&pos).await else {
         return;
     };
@@ -202,7 +206,7 @@ async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
         return;
     };
 
-    if react_with_other_fluid(world, pos, kind, level).await {
+    if phys.lava_water_reactions && react_with_other_fluid(world, pos, kind, level).await {
         return;
     }
 
@@ -236,29 +240,30 @@ async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
             .await
             .is_ok_and(|b| b.id == kind.block().id);
 
-        let new_level = if kind == FluidKind::Water && source_neighbors >= 2 {
-            // Infinite water source when supported by a solid block or another water source.
-            let supported = world
-                .get_block_and_block_state(&pos.down())
-                .await
-                .is_ok_and(|(b, s)| {
-                    s.is_solid
-                        || (b.id == Block::WATER.id && FluidKind::Water.level(s.id) == Some(0))
-                });
-            if supported {
-                Some(0u8)
+        let new_level =
+            if phys.infinite_water_sources && kind == FluidKind::Water && source_neighbors >= 2 {
+                // Infinite water source when supported by a solid block or another water source.
+                let supported = world
+                    .get_block_and_block_state(&pos.down())
+                    .await
+                    .is_ok_and(|(b, s)| {
+                        s.is_solid
+                            || (b.id == Block::WATER.id && FluidKind::Water.level(s.id) == Some(0))
+                    });
+                if supported {
+                    Some(0u8)
+                } else if same_above {
+                    Some(8u8)
+                } else {
+                    let candidate = best_horizontal.saturating_add(step);
+                    (candidate <= 7).then_some(candidate)
+                }
             } else if same_above {
                 Some(8u8)
             } else {
                 let candidate = best_horizontal.saturating_add(step);
                 (candidate <= 7).then_some(candidate)
-            }
-        } else if same_above {
-            Some(8u8)
-        } else {
-            let candidate = best_horizontal.saturating_add(step);
-            (candidate <= 7).then_some(candidate)
-        };
+            };
 
         match new_level {
             None => {

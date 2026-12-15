@@ -616,7 +616,8 @@ impl World {
         self.tick_brewing(server).await;
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
-        if tick % 80 == 0 {
+        let phys = &pumpkin_config::advanced_config().world_physics;
+        if phys.beacon_aoe_enabled && tick % i64::from(phys.beacon_pulse_interval_ticks) == 0 {
             self.tick_beacons(&ticking_players).await;
         }
         if tick % 40 == 0 {

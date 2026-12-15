@@ -52,6 +52,60 @@ raids_enabled = true
 # Number of waves per village raid (1-7).
 raid_waves = 3
 
+[redstone]
+# Redstone Comparator analog signal reading and compare/subtract modes.
+comparator_enabled = true
+# Redstone-triggered Dispenser automation.
+dispenser_enabled = true
+# Redstone-triggered Dropper container and item ejection.
+dropper_enabled = true
+# Redstone-triggered 3x3 Crafter auto-crafting.
+crafter_enabled = true
+# Trigger delay in ticks for Dispenser, Dropper, and Crafter (1-40).
+dispenser_trigger_delay_ticks = 4
+# Allow Dispensers to prime TNT, pour/scoop water and lava buckets, and ignite fire.
+dispenser_tnt_and_fluids = true
+# Enable Slime/Honey sticky piston structures and movable unextended pistons.
+slime_honey_pistons = true
+
+[world_physics]
+# Gravity for sand, gravel, anvils, concrete powder, and dragon eggs.
+falling_blocks_enabled = true
+# Falling anvil impact damage to players and mobs below.
+anvil_fall_damage = true
+# Water and lava spreading and draining physics.
+fluid_flow_enabled = true
+# Allow 2+ adjacent water sources to form an infinite water source.
+infinite_water_sources = true
+# Lava + water reactions (cobblestone, obsidian, and stone generation).
+lava_water_reactions = true
+# Global toggle for fire spread and burnout (works alongside gamerule doFireTick).
+fire_spread_enabled = true
+# Continuous area-of-effect Beacon pulsing.
+beacon_aoe_enabled = true
+# Ticks between Beacon area effect pulses (20-600; vanilla is 80).
+beacon_pulse_interval_ticks = 80
+
+[survival]
+# Underwater air supply drain and drowning damage.
+drowning_enabled = true
+# Fire, lava, campfire, and magma block environmental hazards.
+fire_and_lava_hazards = true
+# Powder snow freezing progression and freeze damage.
+powder_snow_freezing = true
+# Cactus and sweet berry bush contact damage.
+cactus_and_berry_damage = true
+# Suffocation damage inside solid opaque blocks.
+suffocation_damage = true
+# Void damage below Y = -64.
+void_damage_enabled = true
+# Active Shield blocking against melee attacks and projectiles.
+shield_blocking_enabled = true
+# Totem of Undying lethal-damage rescue.
+totem_of_undying_enabled = true
+# Full vanilla armor defense + toughness + specialized protection formula.
+vanilla_armor_formula = true
+
 [messages]
 server_full = "Sunucu dolu."
 restart = "Sunucu yeniden başlatılıyor."

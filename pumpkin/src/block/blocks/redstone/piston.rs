@@ -81,10 +81,13 @@ fn movable(block: &Block, state: &pumpkin_data::block::BlockState) -> bool {
         return false;
     }
     if matches!(block.name, "piston" | "sticky_piston") {
-        // Unextended pistons are movable (required for slime/honey flying machines).
-        return !PistonProps::from_state_id(state.id, block)
-            .extended
-            .to_bool();
+        // Unextended pistons are movable when slime/honey piston structures are enabled.
+        return pumpkin_config::advanced_config()
+            .redstone
+            .slime_honey_pistons
+            && !PistonProps::from_state_id(state.id, block)
+                .extended
+                .to_bool();
     }
     !matches!(
         block.name,
@@ -191,7 +194,11 @@ async fn movement(
         seen.push(pos);
         group.push((pos, s.id));
         todo.push((pos.offset(travel.to_offset()), true, None));
-        if matches!(b.name, "slime_block" | "honey_block") {
+        if pumpkin_config::advanced_config()
+            .redstone
+            .slime_honey_pistons
+            && matches!(b.name, "slime_block" | "honey_block")
+        {
             for side in BlockDirection::all() {
                 if side != travel {
                     todo.push((pos.offset(side.to_offset()), false, Some(b.name)));

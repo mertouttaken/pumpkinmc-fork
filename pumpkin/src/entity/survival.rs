@@ -204,11 +204,12 @@ impl Player {
             return;
         }
 
+        let cfg = &pumpkin_config::advanced_config().survival;
         let pos = self.position();
         let tick = self.tick_counter.load(Relaxed);
 
         // Vanilla void damage below Y = -64 (applies to Survival, Adventure, and Creative).
-        if pos.y < -64.0 && tick % 10 == 0 {
+        if cfg.void_damage_enabled && pos.y < -64.0 && tick % 10 == 0 {
             self.damage(4.0, DamageType::OUT_OF_WORLD).await;
             return;
         }
@@ -233,7 +234,7 @@ impl Player {
 
         let old_air = self.survival.air_supply.load(Relaxed);
         let mut new_air = old_air;
-        if in_water_head {
+        if cfg.drowning_enabled && in_water_head {
             let water_breathing = self
                 .living_entity
                 .get_effect(EffectType::WaterBreathing)
@@ -289,7 +290,7 @@ impl Player {
 
         // Powder snow freezing
         let old_freeze = self.survival.freeze_ticks.load(Relaxed);
-        let new_freeze = if in_powder_snow {
+        let new_freeze = if cfg.powder_snow_freezing && in_powder_snow {
             (old_freeze + 1).min(140)
         } else {
             old_freeze.saturating_sub(2)
@@ -330,14 +331,14 @@ impl Player {
 
         if let Some((fb, fs)) = &feet_block {
             match fb.name {
-                "lava" => {
+                "lava" if cfg.fire_and_lava_hazards => {
                     fire_ticks = fire_ticks.max(300);
                     if env_cd == 0 {
                         self.survival.env_damage_ticks.store(10, Relaxed);
                         self.damage(4.0, DamageType::LAVA).await;
                     }
                 }
-                "fire" | "soul_fire" => {
+                "fire" | "soul_fire" if cfg.fire_and_lava_hazards => {
                     fire_ticks = fire_ticks.max(160);
                     if env_cd == 0 {
                         self.survival.env_damage_ticks.store(10, Relaxed);
@@ -345,20 +346,22 @@ impl Player {
                         self.damage(dmg, DamageType::IN_FIRE).await;
                     }
                 }
-                "campfire" | "soul_campfire" if prop(fb, fs.id, "lit") == "true" => {
+                "campfire" | "soul_campfire"
+                    if cfg.fire_and_lava_hazards && prop(fb, fs.id, "lit") == "true" =>
+                {
                     if env_cd == 0 {
                         self.survival.env_damage_ticks.store(10, Relaxed);
                         let dmg = if fb.name == "soul_campfire" { 2.0 } else { 1.0 };
                         self.damage(dmg, DamageType::CAMPFIRE).await;
                     }
                 }
-                "cactus" => {
+                "cactus" if cfg.cactus_and_berry_damage => {
                     if env_cd == 0 {
                         self.survival.env_damage_ticks.store(10, Relaxed);
                         self.damage(1.0, DamageType::CACTUS).await;
                     }
                 }
-                "sweet_berry_bush" => {
+                "sweet_berry_bush" if cfg.cactus_and_berry_damage => {
                     if env_cd == 0 {
                         self.survival.env_damage_ticks.store(10, Relaxed);
                         self.damage(1.0, DamageType::SWEET_BERRY_BUSH).await;
@@ -368,7 +371,8 @@ impl Player {
             }
         }
 
-        if !sneaking
+        if cfg.fire_and_lava_hazards
+            && !sneaking
             && below_block
                 .as_ref()
                 .is_some_and(|b| b.name == "magma_block")
@@ -387,7 +391,8 @@ impl Player {
         }
 
         // Suffocation inside full opaque solid blocks
-        if let Some((hb, hs)) = &head_block_state
+        if cfg.suffocation_damage
+            && let Some((hb, hs)) = &head_block_state
             && is_suffocating_block(hb, hs.is_solid)
             && self.survival.env_damage_ticks.load(Relaxed) == 0
         {
@@ -413,6 +418,8 @@ impl Player {
     /// Enchantment Protection Factor (EPF), and Resistance potion mitigation.
     /// Returns `None` if the damage was completely negated (blocked or immune).
     pub async fn mitigate_damage(&self, mut amount: f32, damage_type: DamageType) -> Option<f32> {
+        let cfg = &pumpkin_config::advanced_config().survival;
+
         // Fire Resistance immunity
         if is_fire_damage(damage_type)
             && self
@@ -425,7 +432,10 @@ impl Player {
         }
 
         // Shield blocking
-        if self.survival.blocking.load(Relaxed) && is_shield_blockable(damage_type) {
+        if cfg.shield_blocking_enabled
+            && self.survival.blocking.load(Relaxed)
+            && is_shield_blockable(damage_type)
+        {
             let world = self.world().await;
             world
                 .play_sound(
@@ -479,7 +489,7 @@ impl Player {
             (def, tough, epf.min(20))
         };
 
-        if !bypasses_armor(damage_type) && defense > 0.0 {
+        if cfg.vanilla_armor_formula && !bypasses_armor(damage_type) && defense > 0.0 {
             let effective_def =
                 (defense - (4.0 * amount) / (toughness + 8.0)).clamp(defense / 5.0, 20.0);
             amount *= 1.0 - effective_def / 25.0;
@@ -503,10 +513,14 @@ impl Player {
 
     /// Consumes a Totem of Undying from main hand or offhand to prevent lethal damage.
     pub async fn try_trigger_totem(&self, damage_type: DamageType) -> bool {
-        if matches!(
-            damage_type,
-            DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL
-        ) {
+        if !pumpkin_config::advanced_config()
+            .survival
+            .totem_of_undying_enabled
+            || matches!(
+                damage_type,
+                DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL
+            )
+        {
             return false;
         }
         let consumed_slot = {

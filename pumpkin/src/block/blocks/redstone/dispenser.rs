@@ -228,6 +228,10 @@ impl PumpkinBlock for CrafterBlock {
         _source_block: &Block,
         _notify: bool,
     ) {
+        let rs = &pumpkin_config::advanced_config().redstone;
+        if !rs.crafter_enabled {
+            return;
+        }
         let Ok(state) = world.get_block_state(pos).await else {
             return;
         };
@@ -242,7 +246,12 @@ impl PumpkinBlock for CrafterBlock {
                 .set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS)
                 .await;
             world
-                .schedule_block_tick(block, *pos, 4, TickPriority::Normal)
+                .schedule_block_tick(
+                    block,
+                    *pos,
+                    rs.dispenser_trigger_delay_ticks,
+                    TickPriority::Normal,
+                )
                 .await;
         } else if !powered && triggered {
             props.triggered = Boolean::False;
@@ -259,6 +268,12 @@ impl PumpkinBlock for CrafterBlock {
 }
 
 async fn update_dispenser_trigger(world: &Arc<World>, block: &Block, pos: &BlockPos) {
+    let rs = &pumpkin_config::advanced_config().redstone;
+    if (block.name == "dispenser" && !rs.dispenser_enabled)
+        || (block.name == "dropper" && !rs.dropper_enabled)
+    {
+        return;
+    }
     let Ok(state) = world.get_block_state(pos).await else {
         return;
     };
@@ -274,7 +289,12 @@ async fn update_dispenser_trigger(world: &Arc<World>, block: &Block, pos: &Block
             .set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS)
             .await;
         world
-            .schedule_block_tick(block, *pos, 4, TickPriority::Normal)
+            .schedule_block_tick(
+                block,
+                *pos,
+                rs.dispenser_trigger_delay_ticks,
+                TickPriority::Normal,
+            )
             .await;
     } else if !powered && triggered {
         props.triggered = Boolean::False;
@@ -452,9 +472,12 @@ async fn trigger_dispenser_or_dropper(
     }
 
     // Dispenser special item behaviors before default item ejection.
+    let allow_tnt_fluids = pumpkin_config::advanced_config()
+        .redstone
+        .dispenser_tnt_and_fluids;
     let key = chosen_stack.item.registry_key;
     match key {
-        "tnt" => {
+        "tnt" if allow_tnt_fluids => {
             decrement_slot(&container, slot_idx, None).await;
             let spawn_pos = Vector3::new(
                 f64::from(front.0.x) + 0.5,
@@ -471,7 +494,7 @@ async fn trigger_dispenser_or_dropper(
             world.update_comparators(pos).await;
             return;
         }
-        "water_bucket" | "lava_bucket" => {
+        "water_bucket" | "lava_bucket" if allow_tnt_fluids => {
             if world
                 .get_block_state(&front)
                 .await
@@ -494,7 +517,7 @@ async fn trigger_dispenser_or_dropper(
                 return;
             }
         }
-        "bucket" => {
+        "bucket" if allow_tnt_fluids => {
             if let Ok((fb, fs)) = world.get_block_and_block_state(&front).await
                 && matches!(fb.name, "water" | "lava")
                 && prop(&fb, fs.id, "level") == "0"
@@ -525,7 +548,7 @@ async fn trigger_dispenser_or_dropper(
                 return;
             }
         }
-        "flint_and_steel" => {
+        "flint_and_steel" if allow_tnt_fluids => {
             if let Ok((fb, fs)) = world.get_block_and_block_state(&front).await {
                 if fb.id == Block::TNT.id {
                     TNTBlock::prime(world, &front).await;

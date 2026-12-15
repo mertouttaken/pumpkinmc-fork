@@ -241,6 +241,12 @@ impl PumpkinBlock for FireBlock {
     }
 
     async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, pos: &BlockPos) {
+        if !pumpkin_config::advanced_config()
+            .world_physics
+            .fire_spread_enabled
+        {
+            return;
+        }
         let do_fire_tick = world
             .gamerules
             .read()

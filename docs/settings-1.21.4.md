@@ -42,6 +42,12 @@ Doğal doğum bu sürümde yüklü yüzeylerde inek, koyun, domuz, tavuk, zombi,
 
 `[mob_ai]` bölümü gelişmiş mob yapay zekasını ince ayarlar: 3B A* yol bulma (`astar_enabled`, `astar_max_expansions`, `astar_repath_interval_ticks`), uçan/suda yaşayan 3B hareket (`flying_and_aquatic_ai`), özgün düşman mekanikleri (`skeleton_strafing`, `spider_climbing_and_leap`, `enderman_teleport`, `blaze_volley_count`, `boss_and_ghast_griefing`), boss yapay zekası (`boss_ai_enabled`, `warden_sonic_boom`) ve köylü meslek/seviyeli ticaret/raid sistemi (`villager_professions_and_leveling`, `villager_trade_limit`, `raids_enabled`, `raid_waves`).
 
+`[redstone]` bölümü Comparator, Dispenser, Dropper, Crafter tetikleme gecikmeleri (`dispenser_trigger_delay_ticks`), dağıtıcı TNT/sıvı izinleri (`dispenser_tnt_and_fluids`) ve Slime/Honey piston mekaniklerini (`slime_honey_pistons`) kontrol eder.
+
+`[world_physics]` bölümü düşen bloklar (`falling_blocks_enabled`, `anvil_fall_damage`), sıvı fiziği (`fluid_flow_enabled`, `infinite_water_sources`, `lava_water_reactions`), ateş yayılımı (`fire_spread_enabled`) ve sürekli Beacon alan etkisini (`beacon_aoe_enabled`, `beacon_pulse_interval_ticks`) yönetir.
+
+`[survival]` bölümü su altı boğulma (`drowning_enabled`), ateş/lav/kamp ateşi/magma (`fire_and_lava_hazards`), toz kar donması (`powder_snow_freezing`), kaktüs/tatlı orman meyvesi (`cactus_and_berry_damage`), blok içi boğulma (`suffocation_damage`), void hasarı (`void_damage_enabled`), kalkan bloklama (`shield_blocking_enabled`), Ölümsüzlük Totemi (`totem_of_undying_enabled`) ve vanilla zırh/toughness formülünü (`vanilla_armor_formula`) ayrı ayrı açıp kapatır.
+
 `messages` komut, whitelist, ban, IP ban, sürüm, kapasite, kapanma ve yeniden başlatma metinlerini içerir. `{command}`, `{version}` ve `{reason}` alanları otomatik doldurulur. Whitelist başlangıçta kapalıdır. `/restart` seviye 4 gerektirir ve aynı programı yeniden başlatır. `save_on_restart` toplu oyuncu kaydını yönetir. Dünya kapanış kaydı her zaman çalışır.
 
 ## Protokol ve eklenti kapsamı

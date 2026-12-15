@@ -239,6 +239,12 @@ async fn maybe_schedule_tick(
     block: &Block,
     pos: &BlockPos,
 ) {
+    if !pumpkin_config::advanced_config()
+        .redstone
+        .comparator_enabled
+    {
+        return;
+    }
     if world.is_block_tick_scheduled(pos, block).await {
         return;
     }

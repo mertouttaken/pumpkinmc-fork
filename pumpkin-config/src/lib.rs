@@ -105,6 +105,9 @@ pub struct AdvancedConfiguration {
     pub hopper: HopperConfig,
     pub auto_piston: AutoPistonConfig,
     pub mob_ai: MobAiConfig,
+    pub redstone: RedstoneConfig,
+    pub world_physics: WorldPhysicsConfig,
+    pub survival: SurvivalConfig,
     pub logging: LoggingConfig,
     pub resource_pack: ResourcePackConfig,
     pub chunk: ChunkConfig,
@@ -292,6 +295,14 @@ impl LoadConfiguration for AdvancedConfiguration {
                 && (1..=64).contains(&ai.villager_trade_limit)
                 && (1..=7).contains(&ai.raid_waves),
             "Invalid mob_ai configuration"
+        );
+        assert!(
+            (1..=40).contains(&self.redstone.dispenser_trigger_delay_ticks),
+            "Invalid redstone dispenser_trigger_delay_ticks (must be 1..=40)"
+        );
+        assert!(
+            (20..=600).contains(&self.world_physics.beacon_pulse_interval_ticks),
+            "Invalid world_physics beacon_pulse_interval_ticks (must be 20..=600)"
         );
         assert!(
             self.hopper.items_per_second.is_finite()
@@ -682,6 +693,114 @@ impl Default for MobAiConfig {
             villager_trade_limit: 16,
             raids_enabled: true,
             raid_waves: 3,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct RedstoneConfig {
+    /// Enable Redstone Comparator analog signal reading and compare/subtract modes.
+    pub comparator_enabled: bool,
+    /// Enable redstone-triggered Dispenser automation.
+    pub dispenser_enabled: bool,
+    /// Enable redstone-triggered Dropper container/item ejection.
+    pub dropper_enabled: bool,
+    /// Enable redstone-triggered 3x3 Crafter auto-crafting.
+    pub crafter_enabled: bool,
+    /// Trigger delay in ticks for Dispenser, Dropper, and Crafter (1-40).
+    pub dispenser_trigger_delay_ticks: u16,
+    /// Allow Dispensers to prime TNT, pour/scoop water and lava buckets, and ignite fire.
+    pub dispenser_tnt_and_fluids: bool,
+    /// Enable Slime/Honey sticky block pushing/pulling and movable unextended pistons.
+    pub slime_honey_pistons: bool,
+}
+
+impl Default for RedstoneConfig {
+    fn default() -> Self {
+        Self {
+            comparator_enabled: true,
+            dispenser_enabled: true,
+            dropper_enabled: true,
+            crafter_enabled: true,
+            dispenser_trigger_delay_ticks: 4,
+            dispenser_tnt_and_fluids: true,
+            slime_honey_pistons: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldPhysicsConfig {
+    /// Enable gravity for sand, gravel, anvils, concrete powder, and dragon eggs.
+    pub falling_blocks_enabled: bool,
+    /// Deal falling anvil impact damage to entities below.
+    pub anvil_fall_damage: bool,
+    /// Enable water and lava spreading and draining physics.
+    pub fluid_flow_enabled: bool,
+    /// Allow two or more adjacent water sources to form an infinite water source.
+    pub infinite_water_sources: bool,
+    /// Enable lava + water reactions (cobblestone, obsidian, and stone generation).
+    pub lava_water_reactions: bool,
+    /// Global toggle for fire spread and burnout (works alongside gamerule doFireTick).
+    pub fire_spread_enabled: bool,
+    /// Enable continuous area-of-effect Beacon pulsing.
+    pub beacon_aoe_enabled: bool,
+    /// Ticks between Beacon area effect pulses (20-600; vanilla is 80).
+    pub beacon_pulse_interval_ticks: u16,
+}
+
+impl Default for WorldPhysicsConfig {
+    fn default() -> Self {
+        Self {
+            falling_blocks_enabled: true,
+            anvil_fall_damage: true,
+            fluid_flow_enabled: true,
+            infinite_water_sources: true,
+            lava_water_reactions: true,
+            fire_spread_enabled: true,
+            beacon_aoe_enabled: true,
+            beacon_pulse_interval_ticks: 80,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurvivalConfig {
+    /// Enable underwater air supply drain and drowning damage.
+    pub drowning_enabled: bool,
+    /// Enable fire, lava, campfire, and magma block environmental hazards.
+    pub fire_and_lava_hazards: bool,
+    /// Enable powder snow freezing progression and freeze damage.
+    pub powder_snow_freezing: bool,
+    /// Enable cactus and sweet berry bush contact damage.
+    pub cactus_and_berry_damage: bool,
+    /// Enable suffocation damage inside solid opaque blocks.
+    pub suffocation_damage: bool,
+    /// Enable void damage below Y = -64.
+    pub void_damage_enabled: bool,
+    /// Enable active Shield blocking against attacks and projectiles.
+    pub shield_blocking_enabled: bool,
+    /// Enable Totem of Undying lethal-damage rescue.
+    pub totem_of_undying_enabled: bool,
+    /// Use full vanilla armor defense + toughness + specialized protection formula.
+    pub vanilla_armor_formula: bool,
+}
+
+impl Default for SurvivalConfig {
+    fn default() -> Self {
+        Self {
+            drowning_enabled: true,
+            fire_and_lava_hazards: true,
+            powder_snow_freezing: true,
+            cactus_and_berry_damage: true,
+            suffocation_damage: true,
+            void_damage_enabled: true,
+            shield_blocking_enabled: true,
+            totem_of_undying_enabled: true,
+            vanilla_armor_formula: true,
         }
     }
 }
