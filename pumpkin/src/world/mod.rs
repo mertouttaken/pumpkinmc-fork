@@ -182,6 +182,16 @@ impl World {
             .get(&GeneratorSetting::Overworld)
             .unwrap();
         let border = Worldborder::from_level(&level.level_info);
+        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        let scoreboard = Scoreboard::load(&world_path).unwrap_or_else(|err| {
+            log::error!("Cannot load scoreboard state: {err}");
+            Scoreboard::new()
+        });
+        let admin =
+            crate::net::world_admin::WorldAdminState::load(&world_path).unwrap_or_else(|err| {
+                log::error!("Cannot load world admin state: {err}");
+                crate::net::world_admin::WorldAdminState::default()
+            });
         Self {
             level: Arc::new(level),
             maps: Mutex::new(crate::entity::maps::load().expect("Cannot restore maps safely")),
@@ -192,13 +202,13 @@ impl World {
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
-            scoreboard: Mutex::new(Scoreboard::new()),
+            scoreboard: Mutex::new(scoreboard),
             tab_list: RwLock::new(None),
             difficulty: std::sync::atomic::AtomicU8::new(
                 pumpkin_config::BASIC_CONFIG.default_difficulty.clone() as u8,
             ),
             difficulty_locked: std::sync::atomic::AtomicBool::new(false),
-            admin: RwLock::new(crate::net::world_admin::WorldAdminState::default()),
+            admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
             dimension_type,
@@ -283,6 +293,13 @@ impl World {
         }
         if let Err(e) = self.save_signs().await {
             log::error!("Cannot save signs: {e}");
+        }
+        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        if let Err(err) = self.scoreboard.lock().await.save(&world_path) {
+            log::error!("Cannot save scoreboard state: {err}");
+        }
+        if let Err(err) = self.admin.read().await.save(&world_path) {
+            log::error!("Cannot save world admin state: {err}");
         }
         let mut info = self.level.level_info.clone();
         self.worldborder.lock().await.save(&mut info);
@@ -1007,11 +1024,14 @@ impl World {
         // Spawn in initial chunks
         chunker::player_join(&player).await;
 
-        // if let Some(bossbars) = self..lock().await.get_player_bars(&player.gameprofile.id) {
-        //     for bossbar in bossbars {
-        //         player.send_bossbar(bossbar).await;
-        //     }
-        // }
+        let bossbars = server
+            .bossbars
+            .lock()
+            .await
+            .get_visible_player_bars(&player.gameprofile.id);
+        for bossbar in &bossbars {
+            player.send_bossbar(bossbar).await;
+        }
 
         player.has_played_before.store(true, Ordering::Relaxed);
         if resuming {

@@ -1,9 +1,10 @@
 use crate::entity::player::Player;
 use pumpkin_protocol::client::play::{BosseventAction, CBossEvent};
 use pumpkin_util::text::TextComponent;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum BossbarColor {
     Pink,
     Blue,
@@ -14,7 +15,7 @@ pub enum BossbarColor {
     White,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum BossbarDivisions {
     NoDivision,
     Notches6,
@@ -23,7 +24,7 @@ pub enum BossbarDivisions {
     Notches20,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum BossbarFlags {
     NoFlags,
     DarkenSky = 0x01,
@@ -31,7 +32,7 @@ pub enum BossbarFlags {
     CreateFog = 0x04,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Bossbar {
     pub uuid: Uuid,
     pub title: TextComponent,

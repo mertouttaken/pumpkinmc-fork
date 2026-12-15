@@ -3,10 +3,15 @@ use crate::entity::player::Player;
 use crate::server::Server;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 use pumpkin_util::text::TextComponent;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
+use std::{fs, io};
 use thiserror::Error;
 use uuid::Uuid;
+
+const BOSSBARS_FILE: &str = "pumpkin-bossbars-v1.json";
 
 #[derive(Debug, Error)]
 pub enum BossbarUpdateError<'a> {
@@ -17,7 +22,7 @@ pub enum BossbarUpdateError<'a> {
 }
 
 /// Representing the stored custom boss bars from level.dat
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CustomBossbar {
     pub namespace: String,
     pub bossbar_data: Bossbar,
@@ -58,6 +63,38 @@ impl CustomBossbars {
         Self {
             custom_bossbars: HashMap::new(),
         }
+    }
+
+    pub fn load(world_path: &Path) -> io::Result<Self> {
+        let path = world_path.join(BOSSBARS_FILE);
+        let data = match fs::read(&path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::new()),
+            res => res?,
+        };
+        let custom_bossbars: HashMap<String, CustomBossbar> = serde_json::from_slice(&data)?;
+        Ok(Self { custom_bossbars })
+    }
+
+    pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        let path = world_path.join(BOSSBARS_FILE);
+        if self.custom_bossbars.is_empty() {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+            return Ok(());
+        }
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(&self.custom_bossbars)?)?;
+        fs::rename(tmp, path)
+    }
+
+    #[must_use]
+    pub fn get_visible_player_bars(&self, uuid: &Uuid) -> Vec<Bossbar> {
+        self.custom_bossbars
+            .values()
+            .filter(|bar| bar.visible && bar.player.contains(uuid))
+            .map(|bar| bar.bossbar_data.clone())
+            .collect()
     }
 
     #[must_use]

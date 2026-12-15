@@ -103,3 +103,11 @@
 - `PlayerProgression` stores player statistics (`PumpkinStats`), advancement progress timestamps (`PumpkinAdvancements`) and selected tab (`PumpkinAdvancementTab`) in player NBT and restores them on reconnect.
 - `SClientCommand` action 1 responds with `CAwardStats`; `PLAY_SEEN_ADVANCEMENTS` updates the persisted tab; `CUpdateAdvancements` and `CSelectAdvancementsTab` sync on join; `CServerData` sends MOTD + raw PNG favicon bytes on join; `CSetTitleAnimation` is wired into `/title <targets> times <fadeIn> <stay> <fadeOut>`.
 - Phase 7 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
+
+## Audit hardening, optimizations, persistence and commands
+
+- Removed duplicate `pub mod` declarations and duplicate `PLUGIN_MANAGER` static from `pumpkin/src/main.rs`, cutting `cargo check` time roughly in half and eliminating split-static risk.
+- Guarded high-risk panic/DoS paths across `Player::tick`, loot tables, `World` neighbor/block/explosion/tick paths, redstone/block chunk boundaries, `net/query.rs`, `Anvil` `Compression::Custom`, `PluginManager`, `entity/tracker.rs`, `net/packet/play.rs`, `Entity::read_nbt`, and double-encryption upgrades; released `World::players` locks before awaiting packet delivery.
+- Implemented real `Single`/`Indirect`/`Direct` chunk block-state palettes, zero-allocation `SubchunkRef` reading, O(1) `STATE_LUMINANCE` table, shared `World::chunk_packet_cache`, async chunk batch queueing, watched-chunk `flush_block_updates`, single player snapshot in `World::tick`, and dirty-row `MapPatch` updates. Eliminated all Rust compiler warnings across workspace crates (`tauri-winres` kept for Windows release `build.rs`).
+- Added atomic sidecar persistence on graceful shutdown for scoreboard (`pumpkin-scoreboard-v1.json`), custom bossbars (`pumpkin-bossbars-v1.json`, replayed on player join), and world admin blocks/biomes (`pumpkin-admin-v1.json`). Include these files in world backups.
+- Added level-two `/scoreboard` (objectives & players) and `/team` (list, add, remove, empty, join, leave, modify) commands backed by `World::scoreboard`. Gameplay verification remains with the user.

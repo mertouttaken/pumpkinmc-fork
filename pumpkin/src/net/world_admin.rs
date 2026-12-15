@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 use std::time::Instant;
+use std::{fs, io};
 
 use pumpkin_data::tag::RegistryKey;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -20,7 +22,10 @@ use pumpkin_world::{
     block::registry::{get_block, get_state_by_state_id},
     chunk::SUBCHUNKS_COUNT,
 };
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+const ADMIN_FILE: &str = "pumpkin-admin-v1.json";
 
 use crate::{
     entity::player::Player,
@@ -28,7 +33,7 @@ use crate::{
     world::{BlockFlags, World},
 };
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum AdminBlockData {
     Command {
         command: String,
@@ -156,11 +161,75 @@ impl AdminBlockData {
     }
 }
 
+#[derive(Serialize, Deserialize, Default)]
+struct SavedWorldAdmin {
+    blocks: Vec<([i32; 3], AdminBlockData)>,
+    command_minecarts: Vec<(Uuid, String, bool)>,
+    chunk_biomes: Vec<([i32; 2], Vec<i32>)>,
+}
+
 #[derive(Default)]
 pub struct WorldAdminState {
     pub blocks: HashMap<BlockPos, AdminBlockData>,
     pub command_minecarts: HashMap<Uuid, (String, bool)>,
     pub chunk_biomes: HashMap<Vector2<i32>, [i32; SUBCHUNKS_COUNT]>,
+}
+
+impl WorldAdminState {
+    pub fn load(world_path: &Path) -> io::Result<Self> {
+        let path = world_path.join(ADMIN_FILE);
+        let data = match fs::read(&path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            res => res?,
+        };
+        let saved: SavedWorldAdmin = serde_json::from_slice(&data)?;
+        let mut state = Self::default();
+        for ([x, y, z], block_data) in saved.blocks {
+            state.blocks.insert(BlockPos::new(x, y, z), block_data);
+        }
+        for (uuid, cmd, track) in saved.command_minecarts {
+            state.command_minecarts.insert(uuid, (cmd, track));
+        }
+        for ([cx, cz], biomes) in saved.chunk_biomes {
+            if let Ok(sections) = <[i32; SUBCHUNKS_COUNT]>::try_from(biomes) {
+                state.chunk_biomes.insert(Vector2::new(cx, cz), sections);
+            }
+        }
+        Ok(state)
+    }
+
+    pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        let path = world_path.join(ADMIN_FILE);
+        if self.blocks.is_empty()
+            && self.command_minecarts.is_empty()
+            && self.chunk_biomes.is_empty()
+        {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+            return Ok(());
+        }
+        let saved = SavedWorldAdmin {
+            blocks: self
+                .blocks
+                .iter()
+                .map(|(pos, data)| ([pos.0.x, pos.0.y, pos.0.z], data.clone()))
+                .collect(),
+            command_minecarts: self
+                .command_minecarts
+                .iter()
+                .map(|(&uuid, (cmd, track))| (uuid, cmd.clone(), *track))
+                .collect(),
+            chunk_biomes: self
+                .chunk_biomes
+                .iter()
+                .map(|(pos, sections)| ([pos.x, pos.z], sections.to_vec()))
+                .collect(),
+        };
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(&saved)?)?;
+        fs::rename(tmp, path)
+    }
 }
 
 fn invalid() -> ReadingError {

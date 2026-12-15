@@ -30,12 +30,14 @@ mod plugin;
 mod plugins;
 mod pumpkin;
 mod say;
+mod scoreboard;
 mod seed;
 mod setblock;
 mod spawner;
 mod stop;
 mod stopsound;
 mod summon;
+mod team;
 mod teleport;
 mod time;
 mod title;
@@ -80,6 +82,8 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(gamemode::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(stopsound::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(defaultgamemode::init_command_tree(), PermissionLvl::Two);
+    dispatcher.register(scoreboard::init_command_tree(), PermissionLvl::Two);
+    dispatcher.register(team::init_command_tree(), PermissionLvl::Two);
     // Three
     dispatcher.register(op::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(deop::init_command_tree(), PermissionLvl::Three);

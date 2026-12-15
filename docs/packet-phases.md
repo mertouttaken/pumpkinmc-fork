@@ -168,7 +168,7 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 [Sohbet doğrulama](../pumpkin/src/net/chat.rs), [skor tablosu](../pumpkin/src/world/scoreboard.rs) ve [sohbet/TAB paketleri](../pumpkin-protocol/src/client/play/chat.rs) üzerinden 13 paket yolu bağlandı. `chat_session_update` çevrimiçi modda Mojang `playerCertificateKeys` ile RSA-SHA1 doğrulaması yapar; doğrulanmamış imzalar hiçbir zaman güvenli sohbet olarak iletilmez ve çevrimdışı/imzasız mesajlar `disguised_chat` üzerinden gönderilir.
 
-**Kapsam sınırları** — Güvenli sohbet sertifika doğrulaması `online_mode` ve `api.minecraftservices.com/publickeys` erişimine bağlıdır. Skor tablosu ve takımlar çalışma zamanında senkronize edilir, dünya kaydında kalıcı tutulmaz. `/scoreboard` ve `/team` oyun içi komutları ayrıca eklenebilir; sunucu ve eklenti API yolları hazırdır.
+**Kapsam sınırları** — Güvenli sohbet sertifika doğrulaması `online_mode` ve `api.minecraftservices.com/publickeys` erişimine bağlıdır. Skor tablosu, hedefler, gösterim yuvaları ve takımlar dünya klasöründe `pumpkin-scoreboard-v1.json` olarak kalıcı tutulur; `/scoreboard` ve `/team` komutları (seviye 2) etkindir.
 
 **Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 
@@ -203,7 +203,7 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 [Dünya/yönetim işleyicileri](../pumpkin/src/net/world_admin.rs), [chunk/ışık paketleri](../pumpkin-protocol/src/client/play/chunk_data.rs) ve [yönetim paketleri](../pumpkin-protocol/src/client/play/world_admin.rs) üzerinden 22 paket yolu bağlandı. Yönetim blokları, NBT sorguları, zorluk ve tanılama abonelikleri seviye-2 yetki ve dünya sınırı denetiminden geçer.
 
-**Kapsam sınırları** — Yönetim bloğu NBT verileri (komut, jigsaw, yapı bloğu, komut vagonu) ve özel chunk biyomları çalışma zamanında tutulur, disk kaydına henüz yazılmaz. Işık hesaplaması sütun gökyüzü açıklığı ve yerel blok ışık kaynağı parlaklığını gönderir; tam 3B yayılım motoru kapsam dışındadır. Yapı/jigsaw şablon dosyası üretimi ve otomatik redstone komut bloğu yürütmesi ayrıca geliştirilebilir.
+**Kapsam sınırları** — Yönetim bloğu NBT verileri (komut, jigsaw, yapı bloğu, komut vagonu) ve özel chunk biyomları dünya klasöründe `pumpkin-admin-v1.json` olarak kalıcı tutulur. Işık hesaplaması sütun gökyüzü açıklığı ve yerel blok ışık kaynağı parlaklığını gönderir; tam 3B yayılım motoru kapsam dışındadır. Yapı/jigsaw şablon dosyası üretimi ve otomatik redstone komut bloğu yürütmesi ayrıca geliştirilebilir.
 
 **Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 

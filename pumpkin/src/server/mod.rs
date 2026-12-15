@@ -148,7 +148,10 @@ impl Server {
             key_store: KeyStore::new(),
             server_listing: Mutex::new(CachedStatus::new()),
             server_branding: CachedBranding::new(),
-            bossbars: Mutex::new(CustomBossbars::new()),
+            bossbars: Mutex::new(CustomBossbars::load(&world_path).unwrap_or_else(|err| {
+                log::error!("Cannot load custom bossbars: {err}");
+                CustomBossbars::new()
+            })),
             defaultgamemode: Mutex::new(DefaultGamemode {
                 gamemode: BASIC_CONFIG.default_gamemode,
             }),
@@ -271,6 +274,14 @@ impl Server {
         .await
         {
             log::error!("Failed to save furnace inventories: {err}");
+        }
+        if let Err(err) = self
+            .bossbars
+            .lock()
+            .await
+            .save(&BASIC_CONFIG.get_world_path())
+        {
+            log::error!("Failed to save custom bossbars: {err}");
         }
         log::info!("Starting worlds");
         for world in self.worlds.read().await.iter() {
