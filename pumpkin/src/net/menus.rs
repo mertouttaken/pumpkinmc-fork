@@ -675,34 +675,7 @@ impl Player {
     }
 
     async fn beacon_level(&self, pos: BlockPos) -> i16 {
-        let world = self.world().await;
-        if !world
-            .get_block(&pos)
-            .await
-            .is_ok_and(|b| b.name == "beacon")
-        {
-            return 0;
-        }
-        for layer in 1..=4 {
-            for x in -layer..=layer {
-                for z in -layer..=layer {
-                    let below = BlockPos::new(pos.0.x + x, pos.0.y - layer, pos.0.z + z);
-                    if !world.get_block(&below).await.is_ok_and(|b| {
-                        matches!(
-                            b.name,
-                            "iron_block"
-                                | "gold_block"
-                                | "emerald_block"
-                                | "diamond_block"
-                                | "netherite_block"
-                        )
-                    }) {
-                        return (layer - 1) as i16;
-                    }
-                }
-            }
-        }
-        4
+        self.world().await.beacon_pyramid_level(pos).await
     }
     pub(super) async fn show_beacon(&self, server: &Server) {
         let Some(key) = self.open_container.load() else {
@@ -715,7 +688,14 @@ impl Player {
             .get(&key)
             .and_then(|v| v.get_location());
         if let Some(pos) = pos {
-            self.property(0, self.beacon_level(pos).await).await;
+            let world = self.world().await;
+            self.property(0, world.beacon_pyramid_level(pos).await)
+                .await;
+            if let Some(active) = world.get_beacon(&pos) {
+                self.property(1, active.primary as i16).await;
+                self.property(2, active.secondary.unwrap_or(-1) as i16)
+                    .await;
+            }
         }
     }
     async fn beacon(
@@ -749,6 +729,8 @@ impl Player {
             return;
         }
         *menu.all_slots()[0] = None;
+        let world = self.world().await;
+        world.set_beacon(pos, id, secondary);
         let duration = 180 + i32::from(level) * 40;
         self.receive_effect(kind, duration, u8::from(secondary == Some(id)), 1.)
             .await;

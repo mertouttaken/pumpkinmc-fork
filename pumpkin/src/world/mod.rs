@@ -73,6 +73,7 @@ use tokio::{
     sync::{Mutex, mpsc::UnboundedReceiver},
 };
 
+pub mod beacons;
 pub mod border;
 pub mod bossbar;
 pub mod custom_bossbar;
@@ -155,6 +156,8 @@ pub struct World {
     pub gamerules: std::sync::RwLock<gamerules::GameRules>,
     /// Analog output strength (`0..=15`) cached per redstone comparator position.
     pub comparator_outputs: std::sync::RwLock<HashMap<BlockPos, u8>>,
+    /// Active configured beacons persisted to `pumpkin-beacons-v1.json`.
+    pub beacons: std::sync::RwLock<beacons::BeaconStore>,
     /// Runtime admin block NBT, command minecarts and custom chunk biomes.
     pub admin: RwLock<crate::net::world_admin::WorldAdminState>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -203,6 +206,10 @@ impl World {
             log::error!("Cannot load gamerules: {err}");
             gamerules::GameRules::default()
         });
+        let beacons = beacons::BeaconStore::load(&world_path).unwrap_or_else(|err| {
+            log::error!("Cannot load beacons: {err}");
+            beacons::BeaconStore::default()
+        });
         let saved_difficulty = u8::try_from(level.level_info.difficulty)
             .ok()
             .filter(|&d| d <= 3)
@@ -224,6 +231,7 @@ impl World {
             difficulty_locked: std::sync::atomic::AtomicBool::new(saved_difficulty_locked),
             gamerules: std::sync::RwLock::new(rules),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
+            beacons: std::sync::RwLock::new(beacons),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
@@ -605,6 +613,9 @@ impl World {
         self.tick_brewing(server).await;
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
+        if tick % 80 == 0 {
+            self.tick_beacons(&ticking_players).await;
+        }
         for player in &ticking_players {
             player.follow_camera().await;
             player.tick(server).await;
@@ -1936,6 +1947,9 @@ impl World {
 
             if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
                 self.update_neighbors(position, None).await;
+                if old_block.name == "beacon" && new_block.name != "beacon" {
+                    self.remove_beacon(position);
+                }
                 if crate::block::blocks::redstone::comparator::has_comparator_output(old_block.name)
                     || crate::block::blocks::redstone::comparator::has_comparator_output(
                         new_block.name,

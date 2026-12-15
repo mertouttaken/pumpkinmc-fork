@@ -4,6 +4,7 @@ use blocks::falling::register_falling_blocks;
 use blocks::farmland::FarmLandBlock;
 use blocks::fence_gates::register_fence_gate_blocks;
 use blocks::fences::register_fence_blocks;
+use blocks::fire::FireBlock;
 use blocks::fluids::register_fluid_blocks;
 use blocks::logs::register_log_blocks;
 use blocks::redstone::buttons::register_button_blocks;
@@ -83,6 +84,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
         }
     }
     manager.register(TNTBlock);
+    manager.register(FireBlock);
     manager.register(LeverBlock);
     manager.register(DirtPathBlock);
     manager.register(FarmLandBlock);
