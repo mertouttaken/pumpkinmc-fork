@@ -30,43 +30,21 @@
 #![expect(clippy::missing_errors_doc)]
 #![expect(clippy::module_name_repetitions)]
 #![expect(clippy::struct_excessive_bools)]
-// Don't warn on event sending macros
-#![expect(unused_labels)]
 
 #[cfg(target_os = "wasi")]
 compile_error!("Compiling for WASI targets is not supported!");
 
-use plugin::PluginManager;
-use std::{
-    io::{self},
-    sync::LazyLock,
-};
+use std::io;
 #[cfg(not(unix))]
 use tokio::signal::ctrl_c;
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::Mutex;
 
-use crate::server::CURRENT_MC_VERSION;
-use pumpkin::{PumpkinServer, RESTART, SHOULD_STOP, STOP_INTERRUPT, init_log, stop_server};
+use pumpkin::server::CURRENT_MC_VERSION;
+use pumpkin::{PumpkinServer, init_log, stop_server};
 use pumpkin_protocol::CURRENT_MC_PROTOCOL;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use std::time::Instant;
-// Setup some tokens to allow us to identify which event is for which socket.
-
-pub mod block;
-pub mod command;
-pub mod data;
-pub mod entity;
-pub mod error;
-pub mod item;
-pub mod net;
-pub mod plugin;
-pub mod server;
-pub mod world;
-
-pub static PLUGIN_MANAGER: LazyLock<Mutex<PluginManager>> =
-    LazyLock::new(|| Mutex::new(PluginManager::new()));
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GIT_VERSION: &str = env!("GIT_VERSION");

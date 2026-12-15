@@ -215,7 +215,9 @@ impl PumpkinServer {
         if rcon.enabled {
             let rcon_server = server.clone();
             server.spawn_task(async move {
-                RCONServer::run(&rcon, rcon_server).await.unwrap();
+                if let Err(err) = RCONServer::run(&rcon, rcon_server).await {
+                    log::error!("RCON server stopped with error: {err}");
+                }
             });
         }
 
@@ -263,14 +265,21 @@ impl PumpkinServer {
                 let t2 = STOP_INTERRUPT.notified();
 
                 select! {
-                    client = t1 => Some(client.unwrap()),
+                    client = t1 => Some(client),
                     () = t2 => None,
                 }
             };
 
             // Asynchronously wait for an inbound socket.
-            let Some((connection, client_addr)) = await_new_client().await else {
+            let Some(accept_result) = await_new_client().await else {
                 break;
+            };
+            let (connection, client_addr) = match accept_result {
+                Ok(pair) => pair,
+                Err(err) => {
+                    log::warn!("Failed to accept inbound TCP connection: {err}");
+                    continue;
+                }
             };
 
             if let Err(e) = connection.set_nodelay(true) {
@@ -399,7 +408,7 @@ fn setup_console(rl: Readline, server: Arc<Server>) {
                             dispatcher
                                 .handle_command(&mut command::CommandSender::Console, &server, &line)
                                 .await;
-                            rl.add_history_entry(line).unwrap();
+                            let _ = rl.add_history_entry(line);
                         }
                     }}
                 }

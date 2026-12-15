@@ -685,27 +685,31 @@ impl Player {
         self.finish_combat(false).await;
 
         if self.mining.load(Ordering::Relaxed) {
-            let pos = self.mining_pos.lock().await;
+            let pos = *self.mining_pos.lock().await;
             let world = self.world().await;
-            let block = world.get_block(&pos).await.unwrap();
-            let state = world.get_block_state(&pos).await.unwrap();
-            // Is the block broken?
-            if state.air {
-                world
-                    .set_block_breaking(&self.living_entity.entity, *pos, -1)
+            if let Ok((block, state)) = world.get_block_and_block_state(&pos).await {
+                // Is the block broken?
+                if state.air {
+                    world
+                        .set_block_breaking(&self.living_entity.entity, pos, -1)
+                        .await;
+                    self.current_block_destroy_stage
+                        .store(-1, Ordering::Relaxed);
+                    self.mining.store(false, Ordering::Relaxed);
+                } else {
+                    self.continue_mining(
+                        pos,
+                        &world,
+                        &state,
+                        block.name,
+                        self.start_mining_time.load(Ordering::Relaxed),
+                    )
                     .await;
+                }
+            } else {
                 self.current_block_destroy_stage
                     .store(-1, Ordering::Relaxed);
                 self.mining.store(false, Ordering::Relaxed);
-            } else {
-                self.continue_mining(
-                    *pos,
-                    &world,
-                    &state,
-                    block.name,
-                    self.start_mining_time.load(Ordering::Relaxed),
-                )
-                .await;
             }
         }
 

@@ -291,8 +291,15 @@ impl World {
         }
         let packet_data: Bytes = packet_buf.into();
 
-        let current_players = self.players.read().await;
-        for (_, player) in current_players.iter().filter(|c| !except.contains(c.0)) {
+        let recipients: Vec<Arc<Player>> = {
+            let current_players = self.players.read().await;
+            current_players
+                .iter()
+                .filter(|(uuid, _)| !except.contains(uuid))
+                .map(|(_, player)| player.clone())
+                .collect()
+        };
+        for player in recipients {
             player.client.enqueue_packet_data(packet_data.clone()).await;
         }
     }
@@ -305,8 +312,8 @@ impl World {
         particle_count: i32,
         pariticle: Particle,
     ) {
-        let players = self.players.read().await;
-        for (_, player) in players.iter() {
+        let players: Vec<Arc<Player>> = self.players.read().await.values().cloned().collect();
+        for player in players {
             player
                 .spawn_particle(position, offset, max_speed, particle_count, pariticle)
                 .await;
@@ -427,14 +434,13 @@ impl World {
         }
 
         let entities_to_tick: Vec<_> = self.entities.read().await.values().cloned().collect();
-        if tick
-            % i64::from(
-                pumpkin_config::advanced_config()
-                    .entity_tracking_range
-                    .update_interval_ticks,
-            )
-            == 0
-        {
+        let tracking_interval = i64::from(
+            pumpkin_config::advanced_config()
+                .entity_tracking_range
+                .update_interval_ticks,
+        )
+        .max(1);
+        if tick % tracking_interval == 0 {
             self.refresh_viewers(&entities_to_tick).await;
         }
 
@@ -525,7 +531,9 @@ impl World {
         let blocks_to_tick = self.level.get_and_tick_block_ticks().await;
 
         for scheduled_tick in blocks_to_tick {
-            let block = self.get_block(&scheduled_tick.block_pos).await.unwrap();
+            let Ok(block) = self.get_block(&scheduled_tick.block_pos).await else {
+                continue;
+            };
             if scheduled_tick.target_block_id != block.id {
                 continue;
             }
@@ -1295,14 +1303,13 @@ impl World {
                     .pos
                     .load()
                     .squared_distance_to_vec(pos)
-                    .partial_cmp(
+                    .total_cmp(
                         &b.1.living_entity
                             .entity
                             .pos
                             .load()
                             .squared_distance_to_vec(pos),
                     )
-                    .unwrap()
             })
             .map(|p| p.1.clone())
     }
@@ -1339,9 +1346,9 @@ impl World {
                 .await;
 
             if !event.cancelled {
-                let current_players = current_players.clone();
-                let players = current_players.read().await;
-                for player in players.values() {
+                let players: Vec<Arc<Player>> =
+                    current_players.read().await.values().cloned().collect();
+                for player in players {
                     player.send_system_message(&event.join_message).await;
                 }
                 log::info!("{}", event.join_message.clone().to_pretty_console());
@@ -1369,11 +1376,15 @@ impl World {
     /// - This function assumes `broadcast_packet_expect` and `remove_entity` are defined elsewhere.
     /// - The disconnect message sending is currently optional. Consider making it a configurable option.
     pub async fn remove_player(&self, player: &Arc<Player>, fire_event: bool) {
-        self.players
+        if self
+            .players
             .write()
             .await
             .remove(&player.gameprofile.id)
-            .unwrap();
+            .is_none()
+        {
+            return;
+        }
         let uuid = player.gameprofile.id;
         if !pumpkin_config::advanced_config()
             .entity_tracking_range
@@ -1412,8 +1423,9 @@ impl World {
                 .await;
 
             if !event.cancelled {
-                let players = self.players.read().await;
-                for player in players.values() {
+                let players: Vec<Arc<Player>> =
+                    self.players.read().await.values().cloned().collect();
+                for player in players {
                     player.send_system_message(&event.leave_message).await;
                 }
                 log::info!("{}", event.leave_message.clone().to_pretty_console());
@@ -1528,8 +1540,12 @@ impl World {
         drop(changes);
         drop(chunk);
 
-        let old_block = Block::from_state_id(replaced_block_state_id).unwrap();
-        let new_block = Block::from_state_id(block_state_id).unwrap();
+        let Some(old_block) = Block::from_state_id(replaced_block_state_id) else {
+            return replaced_block_state_id;
+        };
+        let Some(new_block) = Block::from_state_id(block_state_id) else {
+            return replaced_block_state_id;
+        };
 
         let old_lum =
             pumpkin_world::block::registry::get_state_by_state_id(replaced_block_state_id)
@@ -1611,8 +1627,9 @@ impl World {
                 .await;
         }
 
-        let block_state = self.get_block_state(position).await.unwrap();
-        let new_block = Block::from_state_id(block_state_id).unwrap();
+        let Ok(block_state) = self.get_block_state(position).await else {
+            return replaced_block_state_id;
+        };
 
         // WorldChunk.java line 318
         if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) && new_block != old_block {
@@ -1647,27 +1664,16 @@ impl World {
                     .prepare(
                         self,
                         position,
-                        &Block::from_state_id(replaced_block_state_id).unwrap(),
+                        &old_block,
                         replaced_block_state_id,
                         new_flags,
                     )
                     .await;
                 self.block_registry
-                    .update_neighbors(
-                        self,
-                        position,
-                        &Block::from_state_id(block_state_id).unwrap(),
-                        new_flags,
-                    )
+                    .update_neighbors(self, position, &new_block, new_flags)
                     .await;
                 self.block_registry
-                    .prepare(
-                        self,
-                        position,
-                        &Block::from_state_id(block_state_id).unwrap(),
-                        block_state_id,
-                        new_flags,
-                    )
+                    .prepare(self, position, &new_block, block_state_id, new_flags)
                     .await;
             }
         }
@@ -1733,7 +1739,9 @@ impl World {
         cause: Option<Arc<Player>>,
         flags: BlockFlags,
     ) {
-        let block = self.get_block(position).await.unwrap();
+        let Ok(block) = self.get_block(position).await else {
+            return;
+        };
         let event = BlockBreakEvent::new(cause.clone(), block.clone(), 0, false);
 
         let event = PLUGIN_MANAGER

@@ -220,8 +220,8 @@ trait ItemEntryExt {
 
 impl ItemEntryExt for ItemEntry {
     fn get_items(&self) -> Vec<ItemStack> {
-        let item = &self.name.replace("minecraft:", "");
-        vec![ItemStack::new(1, Item::from_registry_key(item).unwrap())]
+        let item = self.name.strip_prefix("minecraft:").unwrap_or(self.name);
+        Item::from_registry_key(item).map_or_else(Vec::new, |item| vec![ItemStack::new(1, item)])
     }
 }
 
@@ -252,14 +252,14 @@ trait LootPoolEntryTypesExt {
 impl LootPoolEntryTypesExt for LootPoolEntryTypes {
     fn get_items(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack> {
         match self {
-            Self::Empty => todo!(),
             Self::Item(item_entry) => item_entry.get_items(),
-            Self::LootTable => todo!(),
-            Self::Dynamic => todo!(),
-            Self::Tag => todo!(),
             Self::Alternatives(alternative) => alternative.get_items(block_props),
-            Self::Sequence => todo!(),
-            Self::Group => todo!(),
+            Self::Empty
+            | Self::LootTable
+            | Self::Dynamic
+            | Self::Tag
+            | Self::Sequence
+            | Self::Group => Vec::new(),
         }
     }
 }
