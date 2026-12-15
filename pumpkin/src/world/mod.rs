@@ -6,6 +6,7 @@ use std::{
 mod bubbles;
 pub mod chunker;
 pub mod explosion;
+pub mod gamerules;
 pub mod time;
 
 use crate::{
@@ -150,6 +151,8 @@ pub struct World {
     /// World difficulty (`0..=3`) and lock state.
     pub difficulty: std::sync::atomic::AtomicU8,
     pub difficulty_locked: std::sync::atomic::AtomicBool,
+    /// Per-world game rules persisted to `pumpkin-gamerules-v1.json`.
+    pub gamerules: std::sync::RwLock<gamerules::GameRules>,
     /// Runtime admin block NBT, command minecarts and custom chunk biomes.
     pub admin: RwLock<crate::net::world_admin::WorldAdminState>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -194,6 +197,15 @@ impl World {
                 log::error!("Cannot load world admin state: {err}");
                 crate::net::world_admin::WorldAdminState::default()
             });
+        let rules = gamerules::GameRules::load(&world_path).unwrap_or_else(|err| {
+            log::error!("Cannot load gamerules: {err}");
+            gamerules::GameRules::default()
+        });
+        let saved_difficulty = u8::try_from(level.level_info.difficulty)
+            .ok()
+            .filter(|&d| d <= 3)
+            .unwrap_or(pumpkin_config::BASIC_CONFIG.default_difficulty.clone() as u8);
+        let saved_difficulty_locked = level.level_info.difficulty_locked;
         Self {
             level: Arc::new(level),
             maps: Mutex::new(crate::entity::maps::load().expect("Cannot restore maps safely")),
@@ -206,10 +218,9 @@ impl World {
             entities: Arc::new(RwLock::new(HashMap::new())),
             scoreboard: Mutex::new(scoreboard),
             tab_list: RwLock::new(None),
-            difficulty: std::sync::atomic::AtomicU8::new(
-                pumpkin_config::BASIC_CONFIG.default_difficulty.clone() as u8,
-            ),
-            difficulty_locked: std::sync::atomic::AtomicBool::new(false),
+            difficulty: std::sync::atomic::AtomicU8::new(saved_difficulty),
+            difficulty_locked: std::sync::atomic::AtomicBool::new(saved_difficulty_locked),
+            gamerules: std::sync::RwLock::new(rules),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
@@ -284,6 +295,16 @@ impl World {
         Some(packet_bytes)
     }
 
+    #[must_use]
+    pub fn current_difficulty(&self) -> pumpkin_util::Difficulty {
+        match self.difficulty.load(Ordering::Relaxed) {
+            0 => pumpkin_util::Difficulty::Peaceful,
+            1 => pumpkin_util::Difficulty::Easy,
+            3 => pumpkin_util::Difficulty::Hard,
+            _ => pumpkin_util::Difficulty::Normal,
+        }
+    }
+
     pub async fn shutdown(&self) {
         if let Err(err) = self.save_spawners().await {
             log::error!("Cannot save spawners: {err}");
@@ -304,7 +325,17 @@ impl World {
         if let Err(err) = self.admin.read().await.save(&world_path) {
             log::error!("Cannot save world admin state: {err}");
         }
+        if let Err(err) = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .save(&world_path)
+        {
+            log::error!("Cannot save gamerules: {err}");
+        }
         let mut info = self.level.level_info.clone();
+        info.difficulty = self.difficulty.load(Ordering::Relaxed) as i8;
+        info.difficulty_locked = self.difficulty_locked.load(Ordering::Relaxed);
         self.worldborder.lock().await.save(&mut info);
         self.level.shutdown_with_info(info).await;
     }
@@ -468,8 +499,13 @@ impl World {
 
         // world ticks
         {
+            let advance_daylight = self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_daylight_cycle;
             let mut level_time = self.level_time.lock().await;
-            level_time.tick_time();
+            level_time.tick_time_with_cycle(advance_daylight);
             if level_time.world_age % 20 == 0 {
                 level_time.send_time(self).await;
             }
@@ -1056,6 +1092,22 @@ impl World {
         server.send_server_data(&player).await;
         player.send_advancements(true).await;
         server.sync_tick_state_to_player(&player).await;
+        let (immediate_respawn, limited_crafting) = {
+            let rules = self.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            (rules.do_immediate_respawn, rules.do_limited_crafting)
+        };
+        if immediate_respawn {
+            player
+                .client
+                .enqueue_packet(&CGameEvent::new(GameEvent::EnabledRespawnScreen, 1.0))
+                .await;
+        }
+        if limited_crafting {
+            player
+                .client
+                .enqueue_packet(&CGameEvent::new(GameEvent::LimitedCrafting, 1.0))
+                .await;
+        }
         player.send_play_ping().await;
     }
 
@@ -1873,7 +1925,12 @@ impl World {
                 false,
             );
 
-            if !flags.contains(BlockFlags::SKIP_DROPS) {
+            let do_tile_drops = self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_tile_drops;
+            if !flags.contains(BlockFlags::SKIP_DROPS) && do_tile_drops {
                 block::drop_loot(self, &block, position, true, broken_block_state_id).await;
             }
 

@@ -1811,8 +1811,25 @@ impl NBTStorage for PlayerInventory {
 #[async_trait]
 impl EntityBase for Player {
     async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
-        self.world()
-            .await
+        let world = self.world().await;
+        {
+            let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            if (damage_type == DamageType::FALL && !rules.fall_damage)
+                || (matches!(
+                    damage_type,
+                    DamageType::IN_FIRE
+                        | DamageType::ON_FIRE
+                        | DamageType::LAVA
+                        | DamageType::CAMPFIRE
+                ) && !rules.fire_damage)
+                || (damage_type == DamageType::DROWN && !rules.drowning_damage)
+                || (damage_type == DamageType::FREEZE && !rules.freeze_damage)
+                || (damage_type == DamageType::PLAYER_ATTACK && !rules.pvp)
+            {
+                return false;
+            }
+        }
+        world
             .play_sound(
                 Sound::EntityPlayerHurt,
                 SoundCategory::Players,

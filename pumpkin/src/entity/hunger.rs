@@ -39,8 +39,15 @@ impl HungerManager {
                 player.send_health().await;
             }
         }
-        // Heal when hunger is full
-        if saturation > 0.0 && player.can_food_heal() && level >= 20 {
+        // Heal when hunger is full and naturalRegeneration is enabled
+        let natural_regen = player
+            .world()
+            .await
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .natural_regeneration;
+        if natural_regen && saturation > 0.0 && player.can_food_heal() && level >= 20 {
             self.tick_timer.fetch_add(1);
             if self.tick_timer.load() >= 10 {
                 let saturation = saturation.min(6.0);

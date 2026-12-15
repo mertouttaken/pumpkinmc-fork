@@ -25,14 +25,29 @@ impl LevelTime {
     }
 
     pub fn tick_time(&mut self) {
+        self.tick_time_with_cycle(true);
+    }
+
+    pub fn tick_time_with_cycle(&mut self, advance_daylight: bool) {
         self.world_age += 1;
-        self.time_of_day += 1;
+        if advance_daylight {
+            self.time_of_day += 1;
+        }
         self.rain_time += 1;
     }
 
     pub async fn send_time(&self, world: &World) {
+        let do_daylight_cycle = world
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_daylight_cycle;
         world
-            .broadcast_packet_all(&CUpdateTime::new(self.world_age, self.time_of_day, true))
+            .broadcast_packet_all(&CUpdateTime::new(
+                self.world_age,
+                self.time_of_day,
+                do_daylight_cycle,
+            ))
             .await;
     }
 

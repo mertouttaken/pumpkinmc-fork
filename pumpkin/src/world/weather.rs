@@ -82,7 +82,12 @@ impl Weather {
     }
 
     pub async fn tick_weather(&mut self, world: &World) {
-        if !self.weather_cycle_enabled {
+        let rule_enabled = world
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_weather_cycle;
+        if self.weather_cycle_enabled && rule_enabled {
             self.advance_weather_cycle();
         }
 

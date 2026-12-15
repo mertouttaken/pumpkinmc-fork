@@ -181,7 +181,7 @@ impl World {
                     | "phantom"
                     | "zombie_villager"
             );
-            if hostile && pumpkin_config::BASIC_CONFIG.default_difficulty == Difficulty::Peaceful {
+            if hostile && self.current_difficulty() == Difficulty::Peaceful {
                 continue;
             }
             let center = pos.0.to_f64().add_raw(0.5, 0.5, 0.5);
@@ -326,6 +326,14 @@ impl World {
             ai::{goal::target_goal::TargetGoal, path::loaded_state},
             animals::animal_kind,
         };
+        if !self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_mob_spawning
+        {
+            return;
+        }
         let cfg = pumpkin_config::advanced_config();
         let perf = &cfg.performance;
         let range = perf
@@ -356,7 +364,7 @@ impl World {
                 continue;
             }
             if !passive
-                && (pumpkin_config::BASIC_CONFIG.default_difficulty == Difficulty::Peaceful
+                && (self.current_difficulty() == Difficulty::Peaceful
                     || !(12542..=23459).contains(&self.level_time.lock().await.query_daytime()))
             {
                 continue;

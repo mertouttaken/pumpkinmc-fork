@@ -1,6 +1,5 @@
 use super::{Entity, EntityBase, living::LivingEntity, mob::MobEntity, player::Player};
 use crate::{server::Server, world::World};
-use pumpkin_config::BASIC_CONFIG;
 use pumpkin_data::{
     damage::DamageType,
     entity::{EffectType, EntityType},
@@ -127,7 +126,7 @@ impl MobEntity {
             e.send_meta_data(&[Metadata::new(16, MetaDataType::Facing, VarInt(face as i32))])
                 .await;
         }
-        if BASIC_CONFIG.default_difficulty == Difficulty::Peaceful {
+        if w.current_difficulty() == Difficulty::Peaceful {
             self.peek(false).await;
             return;
         }
