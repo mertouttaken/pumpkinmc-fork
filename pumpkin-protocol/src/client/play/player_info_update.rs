@@ -44,12 +44,24 @@ impl ClientPacket for CPlayerInfoUpdate<'_> {
                             p.write_option(&v.signature, |p, v| p.write_string(v))
                         })?;
                     }
-                    PlayerAction::InitializeChat(_) => todo!(),
+                    PlayerAction::InitializeChat(session) => {
+                        p.write_option(session, |p, s| {
+                            p.write_uuid(&s.session_id)?;
+                            p.write_i64_be(s.expires_at)?;
+                            p.write_var_int(&s.public_key.len().into())?;
+                            p.write_slice(s.public_key)?;
+                            p.write_var_int(&s.key_signature.len().into())?;
+                            p.write_slice(s.key_signature)
+                        })?;
+                    }
                     PlayerAction::UpdateGameMode(gamemode) => p.write_var_int(gamemode)?,
                     PlayerAction::UpdateListed(listed) => p.write_bool(*listed)?,
-                    PlayerAction::UpdateLatency(_) => todo!(),
-                    PlayerAction::UpdateDisplayName(_) => todo!(),
-                    PlayerAction::UpdateListOrder => todo!(),
+                    PlayerAction::UpdateLatency(latency) => p.write_var_int(latency)?,
+                    PlayerAction::UpdateDisplayName(name) => {
+                        p.write_option(name, |p, text| p.write_slice(&text.encode()))?;
+                    }
+                    PlayerAction::UpdateListOrder(order) => p.write_var_int(order)?,
+                    PlayerAction::UpdateHat(visible) => p.write_bool(*visible)?,
                 }
             }
 

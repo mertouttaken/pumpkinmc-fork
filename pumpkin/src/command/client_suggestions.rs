@@ -70,6 +70,7 @@ impl<'a> ProtoNodeBuilder<'a> {
         buffer.push(ProtoNode {
             children,
             node_type: self.node_type,
+            redirect_node: None,
         });
         i
     }

@@ -23,8 +23,15 @@ pub use transfer::*;
 pub use update_tags::*;
 
 use pumpkin_data::packet::clientbound::{
-    CONFIG_KEEP_ALIVE, CONFIG_PING, CONFIG_UPDATE_ENABLED_FEATURES,
+    CONFIG_KEEP_ALIVE, CONFIG_PING, CONFIG_RESET_CHAT, CONFIG_UPDATE_ENABLED_FEATURES,
 };
+#[pumpkin_macros::packet(CONFIG_RESET_CHAT)]
+pub struct CResetChat;
+impl crate::ClientPacket for CResetChat {
+    fn write_packet_data(&self, _: impl std::io::Write) -> Result<(), crate::ser::WritingError> {
+        Ok(())
+    }
+}
 #[derive(serde::Serialize)]
 #[pumpkin_macros::packet(CONFIG_KEEP_ALIVE)]
 pub struct CConfigKeepAlive {

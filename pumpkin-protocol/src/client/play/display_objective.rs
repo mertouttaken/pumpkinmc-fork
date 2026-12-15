@@ -20,4 +20,11 @@ impl CDisplayObjective {
             score_name,
         }
     }
+
+    pub fn from_raw(position: VarInt, score_name: String) -> Self {
+        Self {
+            position,
+            score_name,
+        }
+    }
 }

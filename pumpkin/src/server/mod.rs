@@ -73,6 +73,8 @@ pub struct Server {
     container_id: AtomicU32,
     /// Manages authentication with an authentication server, if enabled.
     pub auth_client: Option<reqwest::Client>,
+    /// Cached Mojang public keys used to verify player chat certificates.
+    pub(crate) mojang_keys: crate::net::chat::MojangKeyCache,
     /// The server's custom bossbars
     pub bossbars: Mutex<CustomBossbars>,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -141,6 +143,7 @@ impl Server {
             block_registry,
             item_registry: super::item::items::default_registry(),
             auth_client,
+            mojang_keys: Default::default(),
             key_store: KeyStore::new(),
             server_listing: Mutex::new(CachedStatus::new()),
             server_branding: CachedBranding::new(),

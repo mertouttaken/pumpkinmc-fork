@@ -36,6 +36,7 @@ impl ClientPacket for CCommands<'_> {
 pub struct ProtoNode<'a> {
     pub children: Vec<VarInt>,
     pub node_type: ProtoNodeType<'a>,
+    pub redirect_node: Option<VarInt>,
 }
 
 #[derive(Debug)]
@@ -60,7 +61,7 @@ impl ProtoNode<'_> {
 
     pub fn write_to(&self, write: &mut impl Write) -> Result<(), WritingError> {
         // flags
-        let flags = match self.node_type {
+        let mut flags = match self.node_type {
             ProtoNodeType::Root => 0,
             ProtoNodeType::Literal {
                 name: _,
@@ -88,6 +89,9 @@ impl ProtoNode<'_> {
                 n
             }
         };
+        if self.redirect_node.is_some() {
+            flags |= Self::FLAG_HAS_REDIRECT;
+        }
         write.write_u8_be(flags)?;
 
         // child count + children
@@ -96,8 +100,8 @@ impl ProtoNode<'_> {
         })?;
 
         // redirect node
-        if flags & Self::FLAG_HAS_REDIRECT != 0 {
-            write.write_var_int(&1.into())?;
+        if let Some(redirect) = self.redirect_node {
+            write.write_var_int(&redirect)?;
         }
 
         // name
@@ -122,18 +126,16 @@ impl ProtoNode<'_> {
         if flags & Self::FLAG_HAS_SUGGESTION_TYPE != 0 {
             match &self.node_type {
                 ProtoNodeType::Argument {
-                    name: _,
-                    is_executable: _,
-                    parser: _,
-                    override_suggestion_type,
+                    override_suggestion_type: Some(suggestion_type),
+                    ..
                 } => {
-                    // suggestion type
-                    let suggestion_type = &override_suggestion_type.expect("ProtoNode::FLAG_HAS_SUGGESTION_TYPE should only be set if override_suggestion_type is not `None`.");
                     write.write_string(suggestion_type.identifier())?;
                 }
-                _ => unimplemented!(
-                    "`ProtoNode::FLAG_HAS_SUGGESTION_TYPE` is only implemented for `ProtoNodeType::Argument`"
-                ),
+                _ => {
+                    return Err(WritingError::Message(
+                        "Suggestion provider is only valid for argument command nodes".into(),
+                    ));
+                }
             }
         }
 
@@ -206,9 +208,67 @@ impl ArgumentType<'_> {
 
     pub const SCORE_HOLDER_FLAG_ALLOW_MULTIPLE: u8 = 1;
 
+    pub const fn id(&self) -> i32 {
+        match self {
+            Self::Bool => 0,
+            Self::Float { .. } => 1,
+            Self::Double { .. } => 2,
+            Self::Integer { .. } => 3,
+            Self::Long { .. } => 4,
+            Self::String(_) => 5,
+            Self::Entity { .. } => 6,
+            Self::GameProfile => 7,
+            Self::BlockPos => 8,
+            Self::ColumnPos => 9,
+            Self::Vec3 => 10,
+            Self::Vec2 => 11,
+            Self::BlockState => 12,
+            Self::BlockPredicate => 13,
+            Self::ItemStack => 14,
+            Self::ItemPredicate => 15,
+            Self::Color => 16,
+            Self::Component => 17,
+            Self::Style => 18,
+            Self::Message => 19,
+            Self::Nbt => 20,
+            Self::NbtTag => 21,
+            Self::NbtPath => 22,
+            Self::Objective => 23,
+            Self::ObjectiveCriteria => 24,
+            Self::Operation => 25,
+            Self::Particle => 26,
+            Self::Angle => 27,
+            Self::Rotation => 28,
+            Self::ScoreboardSlot => 29,
+            Self::ScoreHolder { .. } => 30,
+            Self::Swizzle => 31,
+            Self::Team => 32,
+            Self::ItemSlot => 33,
+            Self::ItemSlots => 34,
+            Self::ResourceLocation => 35,
+            Self::Function => 36,
+            Self::EntityAnchor => 37,
+            Self::IntRange => 38,
+            Self::FloatRange => 39,
+            Self::Dimension => 40,
+            Self::Gamemode => 41,
+            Self::Time { .. } => 42,
+            Self::ResourceOrTag { .. } => 43,
+            Self::ResourceOrTagKey { .. } => 44,
+            Self::Resource { .. } => 45,
+            Self::ResourceKey { .. } => 46,
+            Self::TemplateMirror => 47,
+            Self::TemplateRotation => 48,
+            Self::Heightmap => 49,
+            Self::LootTable => 50,
+            Self::LootPredicate => 51,
+            Self::LootModifier => 52,
+            Self::Uuid => 53,
+        }
+    }
+
     pub fn write_to_buffer(&self, write: &mut impl Write) -> Result<(), WritingError> {
-        let id = unsafe { *(self as *const Self as *const i32) };
-        write.write_var_int(&(id).into())?;
+        write.write_var_int(&self.id().into())?;
         match self {
             Self::Float { min, max } => Self::write_number_arg(*min, *max, write),
             Self::Double { min, max } => Self::write_number_arg(*min, *max, write),

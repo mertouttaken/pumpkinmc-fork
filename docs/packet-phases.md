@@ -6,7 +6,7 @@
 | ✅ 2 | Oturum, eklentiler ve kaynak paketleri | 21    |
 | ✅ 3 | Envanter, menüler ve tarifler          | 26    |
 | ✅ 4 | Entity, araçlar ve kamera              | 17    |
-| 5   | Sohbet, TAB ve scoreboard              | 13    |
+| ✅ 5 | Sohbet, TAB ve scoreboard              | 13    |
 | 6   | Dünya, yönetim ve tanılama             | 22    |
 | 7   | İstatistikler ve ilerlemeler           | 7     |
 
@@ -14,9 +14,9 @@ Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 k
 
 ## Devralacak geliştirici için
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. İlk dört faz kodlandı. Faz 5–7 için 42 kayıt bekliyor. Bunların 30’u eksik, 12’si kısmi.
+Minecraft Java 1.21.4, protokol 769, dal `master`. İlk beş faz kodlandı. Faz 6–7 için 29 kayıt bekliyor. Bunların 24’ü eksik, 5’i kısmi.
 
-**Başlangıç noktası** — Faz 5’te sohbet, oyuncu listesi ve skorlarla devam et. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+**Başlangıç noktası** — Faz 6’da dünya, yönetim blokları, ışık/biyom ve tanılama paketleriyle devam et. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
 
 Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
 
@@ -152,19 +152,25 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 | Yön | Aşama | ID | Paket | Başlangıç | Durum |
 |---|---|---|---|---|---|
-| Sunucuya | play | `0x04` | `chat_ack` | Eksik | Bekliyor |
-| Sunucuya | play | `0x06` | `chat_command_signed` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x07` | `chat` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x08` | `chat_session_update` | Eksik | Bekliyor |
-| İstemciye | config | `0x06` | `reset_chat` | Eksik | Bekliyor |
-| İstemciye | play | `0x11` | `commands` | Kısmi | Bekliyor |
-| İstemciye | play | `0x18` | `custom_chat_completions` | Eksik | Bekliyor |
-| İstemciye | play | `0x1C` | `delete_chat` | Eksik | Bekliyor |
-| İstemciye | play | `0x3B` | `player_chat` | Kısmi | Bekliyor |
-| İstemciye | play | `0x40` | `player_info_update` | Kısmi | Bekliyor |
-| İstemciye | play | `0x49` | `reset_score` | Kısmi | Bekliyor |
-| İstemciye | play | `0x67` | `set_player_team` | Kısmi | Bekliyor |
-| İstemciye | play | `0x74` | `tab_list` | Eksik | Bekliyor |
+| Sunucuya | play | `0x04` | `chat_ack` | Eksik | Kodlandı |
+| Sunucuya | play | `0x06` | `chat_command_signed` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x07` | `chat` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x08` | `chat_session_update` | Eksik | Kodlandı |
+| İstemciye | config | `0x06` | `reset_chat` | Eksik | Kodlandı |
+| İstemciye | play | `0x11` | `commands` | Kısmi | Kodlandı |
+| İstemciye | play | `0x18` | `custom_chat_completions` | Eksik | Kodlandı |
+| İstemciye | play | `0x1C` | `delete_chat` | Eksik | Kodlandı |
+| İstemciye | play | `0x3B` | `player_chat` | Kısmi | Kodlandı |
+| İstemciye | play | `0x40` | `player_info_update` | Kısmi | Kodlandı |
+| İstemciye | play | `0x49` | `reset_score` | Kısmi | Kodlandı |
+| İstemciye | play | `0x67` | `set_player_team` | Kısmi | Kodlandı |
+| İstemciye | play | `0x74` | `tab_list` | Eksik | Kodlandı |
+
+[Sohbet doğrulama](../pumpkin/src/net/chat.rs), [skor tablosu](../pumpkin/src/world/scoreboard.rs) ve [sohbet/TAB paketleri](../pumpkin-protocol/src/client/play/chat.rs) üzerinden 13 paket yolu bağlandı. `chat_session_update` çevrimiçi modda Mojang `playerCertificateKeys` ile RSA-SHA1 doğrulaması yapar; doğrulanmamış imzalar hiçbir zaman güvenli sohbet olarak iletilmez ve çevrimdışı/imzasız mesajlar `disguised_chat` üzerinden gönderilir.
+
+**Kapsam sınırları** — Güvenli sohbet sertifika doğrulaması `online_mode` ve `api.minecraftservices.com/publickeys` erişimine bağlıdır. Skor tablosu ve takımlar çalışma zamanında senkronize edilir, dünya kaydında kalıcı tutulmaz. `/scoreboard` ve `/team` oyun içi komutları ayrıca eklenebilir; sunucu ve eklenti API yolları hazırdır.
+
+**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 
 ## Faz 6 · Dünya, yönetim ve tanılama (22)
 

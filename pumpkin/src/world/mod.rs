@@ -145,6 +145,8 @@ pub struct World {
     pub entities: Arc<RwLock<HashMap<uuid::Uuid, Arc<dyn EntityBase>>>>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: Mutex<Scoreboard>,
+    /// Optional TAB list header and footer for players in this world.
+    pub tab_list: RwLock<Option<(TextComponent, TextComponent)>>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -184,6 +186,7 @@ impl World {
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
             scoreboard: Mutex::new(Scoreboard::new()),
+            tab_list: RwLock::new(None),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
             dimension_type,
@@ -210,6 +213,22 @@ impl World {
         let mut info = self.level.level_info.clone();
         self.worldborder.lock().await.save(&mut info);
         self.level.shutdown_with_info(info).await;
+    }
+
+    pub async fn set_tab_list(&self, header: TextComponent, footer: TextComponent) {
+        *self.tab_list.write().await = Some((header.clone(), footer.clone()));
+        self.broadcast_packet_all(&pumpkin_protocol::client::play::CTabList {
+            header: &header,
+            footer: &footer,
+        })
+        .await;
+    }
+
+    pub async fn delete_chat_message(&self, signature: &[u8; 256]) {
+        let players: Vec<Arc<Player>> = self.players.read().await.values().cloned().collect();
+        for player in players {
+            player.delete_chat_message(signature).await;
+        }
     }
 
     pub async fn send_entity_status(&self, entity: &Entity, status: EntityStatus) {
@@ -639,23 +658,39 @@ impl World {
             .entity_tracking_range
             .player_collisions
         {
-            use pumpkin_protocol::client::play::CPlayerCollisionTeam;
-            let players = self
+            use pumpkin_protocol::client::play::{CSetPlayerTeam, TeamInfo, TeamMethod};
+            let players: Vec<String> = self
                 .players
                 .read()
                 .await
                 .values()
                 .map(|p| p.gameprofile.name.clone())
                 .collect();
+            let info = TeamInfo {
+                display_name: TextComponent::text(""),
+                friendly_flags: 1,
+                name_tag_visibility: "always".to_string(),
+                collision_rule: "pushOwnTeam".to_string(),
+                color: VarInt(21),
+                prefix: TextComponent::text(""),
+                suffix: TextComponent::text(""),
+            };
             player
                 .client
-                .enqueue_packet(&CPlayerCollisionTeam { mode: 0, players })
+                .enqueue_packet(&CSetPlayerTeam {
+                    name: "pumpkin_nopush",
+                    method: TeamMethod::Create {
+                        info: &info,
+                        entities: &players,
+                    },
+                })
                 .await;
+            let added = [gameprofile.name.clone()];
             self.broadcast_packet_except(
                 &[gameprofile.id],
-                &CPlayerCollisionTeam {
-                    mode: 3,
-                    players: vec![gameprofile.name.clone()],
+                &CSetPlayerTeam {
+                    name: "pumpkin_nopush",
+                    method: TeamMethod::AddEntities(&added),
                 },
             )
             .await;
@@ -663,9 +698,21 @@ impl World {
         // Firstly, send an info update to our new player, so they can see their skin
         // and also send their info to everyone else.
         log::debug!("Broadcasting player info for {}", player.gameprofile.name);
+        let full_actions = PlayerAction::ADD_PLAYER
+            | PlayerAction::INITIALIZE_CHAT
+            | PlayerAction::UPDATE_GAME_MODE
+            | PlayerAction::UPDATE_LISTED
+            | PlayerAction::UPDATE_LATENCY
+            | PlayerAction::UPDATE_DISPLAY_NAME
+            | PlayerAction::UPDATE_LIST_ORDER
+            | PlayerAction::UPDATE_HAT;
+        let own_session = player.chat.lock().await.session.clone();
+        let own_display = player.display_name.lock().await.clone();
+        let own_latency = player.latency.load(std::sync::atomic::Ordering::Relaxed);
+        let own_order = player.list_order.load(std::sync::atomic::Ordering::Relaxed);
+        let own_hat = player.show_hat.load(std::sync::atomic::Ordering::Relaxed);
         self.broadcast_packet_all(&CPlayerInfoUpdate::new(
-            // TODO: Remove magic numbers
-            0x01 | 0x04 | 0x08,
+            full_actions,
             &[pumpkin_protocol::client::play::Player {
                 uuid: gameprofile.id,
                 actions: &[
@@ -673,9 +720,15 @@ impl World {
                         name: &gameprofile.name,
                         properties: &gameprofile.properties,
                     },
-                    // Player info fields follow the action bits in protocol order.
+                    PlayerAction::InitializeChat(
+                        own_session.as_ref().map(|s| s.as_protocol_data()),
+                    ),
                     PlayerAction::UpdateGameMode(VarInt(gamemode as i32)),
                     PlayerAction::UpdateListed(true),
+                    PlayerAction::UpdateLatency(VarInt(own_latency)),
+                    PlayerAction::UpdateDisplayName(own_display.as_ref()),
+                    PlayerAction::UpdateListOrder(VarInt(own_order)),
+                    PlayerAction::UpdateHat(own_hat),
                 ],
             }],
         ))
@@ -683,39 +736,82 @@ impl World {
 
         // Here, we send all the infos of players who already joined.
         {
-            let current_players = self.players.read().await;
+            let existing: Vec<Arc<Player>> = self
+                .players
+                .read()
+                .await
+                .values()
+                .filter(|other| other.gameprofile.id != player.gameprofile.id)
+                .cloned()
+                .collect();
 
-            let current_player_data = current_players
-                .iter()
-                .filter(|(c, _)| **c != player.gameprofile.id)
-                .map(|(_, player)| {
-                    (
-                        &player.gameprofile.id,
+            if !existing.is_empty() {
+                let mut snapshots = Vec::with_capacity(existing.len());
+                for other in &existing {
+                    snapshots.push((
+                        other.gameprofile.id,
+                        other.chat.lock().await.session.clone(),
+                        other.gamemode.load(),
+                        other.latency.load(std::sync::atomic::Ordering::Relaxed),
+                        other.display_name.lock().await.clone(),
+                        other.list_order.load(std::sync::atomic::Ordering::Relaxed),
+                        other.show_hat.load(std::sync::atomic::Ordering::Relaxed),
+                    ));
+                }
+                let action_rows: Vec<[PlayerAction<'_>; 8]> = existing
+                    .iter()
+                    .zip(snapshots.iter())
+                    .map(|(other, (_, session, gm, latency, display, order, hat))| {
                         [
                             PlayerAction::AddPlayer {
-                                name: &player.gameprofile.name,
-                                properties: &player.gameprofile.properties,
+                                name: &other.gameprofile.name,
+                                properties: &other.gameprofile.properties,
                             },
+                            PlayerAction::InitializeChat(
+                                session.as_ref().map(|s| s.as_protocol_data()),
+                            ),
+                            PlayerAction::UpdateGameMode(VarInt(*gm as i32)),
                             PlayerAction::UpdateListed(true),
-                        ],
+                            PlayerAction::UpdateLatency(VarInt(*latency)),
+                            PlayerAction::UpdateDisplayName(display.as_ref()),
+                            PlayerAction::UpdateListOrder(VarInt(*order)),
+                            PlayerAction::UpdateHat(*hat),
+                        ]
+                    })
+                    .collect();
+                let entries: Vec<pumpkin_protocol::client::play::Player<'_>> = snapshots
+                    .iter()
+                    .zip(action_rows.iter())
+                    .map(
+                        |((id, ..), actions)| pumpkin_protocol::client::play::Player {
+                            uuid: *id,
+                            actions,
+                        },
                     )
-                })
-                .collect::<Vec<_>>();
+                    .collect();
 
-            let entries = current_player_data
-                .iter()
-                .map(|(id, actions)| pumpkin_protocol::client::play::Player {
-                    uuid: **id,
-                    actions,
-                })
-                .collect::<Vec<_>>();
+                log::debug!("Sending player info to {}", player.gameprofile.name);
+                player
+                    .client
+                    .enqueue_packet(&CPlayerInfoUpdate::new(full_actions, &entries))
+                    .await;
+            }
+        };
 
-            log::debug!("Sending player info to {}", player.gameprofile.name);
+        self.scoreboard.lock().await.sync_to_player(&player).await;
+        if let Some((header, footer)) = self.tab_list.read().await.as_ref().cloned() {
+            player.set_tab_list_header_footer(&header, &footer).await;
+        }
+        let completions = player.chat.lock().await.completions.clone();
+        if !completions.is_empty() {
             player
                 .client
-                .enqueue_packet(&CPlayerInfoUpdate::new(0x01 | 0x08, &entries))
+                .enqueue_packet(&pumpkin_protocol::client::play::CCustomChatCompletions {
+                    action: pumpkin_protocol::client::play::ChatCompletionAction::Set,
+                    entries: &completions,
+                })
                 .await;
-        };
+        }
 
         let gameprofile = &player.gameprofile;
 
@@ -1269,11 +1365,12 @@ impl World {
             .entity_tracking_range
             .player_collisions
         {
+            let removed = [player.gameprofile.name.clone()];
             self.broadcast_packet_except(
                 &[uuid],
-                &pumpkin_protocol::client::play::CPlayerCollisionTeam {
-                    mode: 4,
-                    players: vec![player.gameprofile.name.clone()],
+                &pumpkin_protocol::client::play::CSetPlayerTeam {
+                    name: "pumpkin_nopush",
+                    method: pumpkin_protocol::client::play::TeamMethod::RemoveEntities(&removed),
                 },
             )
             .await;

@@ -19,12 +19,12 @@ Pumpkin çatalı • Protokol 769 • 15 Aralık 2026
 | Sunucuya | status | 2 | 0 | 0 | 2 |
 | Sunucuya | login | 5 | 0 | 0 | 5 |
 | Sunucuya | config | 8 | 0 | 0 | 8 |
-| Sunucuya | play | 44 | 5 | 13 | 62 |
+| Sunucuya | play | 48 | 3 | 11 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
 | İstemciye | login | 6 | 0 | 0 | 6 |
-| İstemciye | config | 16 | 0 | 1 | 17 |
-| İstemciye | play | 108 | 7 | 16 | 131 |
-| **Toplam** | Tümü | 192 | 12 | 30 | 234 |
+| İstemciye | config | 17 | 0 | 0 | 17 |
+| İstemciye | play | 116 | 2 | 13 | 131 |
+| **Toplam** | Tümü | 205 | 5 | 24 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -93,11 +93,11 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x01` | `block_entity_tag_query` | `query_block_nbt` | Eksik | İşleyici yok |
 | `0x02` | `bundle_item_selected` | `select_bundle_item` | Bağlı | handle_bundle_selection · net/extra_play.rs — Seçim pencereye bağlı ve kullanımda yeniden denetleniyor. |
 | `0x03` | `change_difficulty` | `set_difficulty` | Eksik | İşleyici yok |
-| `0x04` | `chat_ack` | `message_acknowledgement` | Eksik | İşleyici yok |
+| `0x04` | `chat_ack` | `message_acknowledgement` | Bağlı | `handle_chat_ack` · `net/chat.rs` — Onay ofsetini `LastSeenValidator` ile doğrular. |
 | `0x05` | `chat_command` | · | Bağlı | `SChatCommand` · `entity/player.rs` |
-| `0x06` | `chat_command_signed` | · | Kısmi | `handle_signed_command` · `net/extra_play.rs` — Zarf doğrulanıyor. İmzasız argüman listesi normal komut yoluna giriyor. İmzalı argümanlar doğrulanamadığı için reddediliyor. |
-| `0x07` | `chat` | `chat_message` | Kısmi | `SChatMessage` · `entity/player.rs` — Metin süzülüyor, güvenli sohbet zinciri doğrulanmıyor. |
-| `0x08` | `chat_session_update` | · | Eksik | İşleyici yok |
+| `0x06` | `chat_command_signed` | · | Bağlı | `handle_signed_command` · `net/extra_play.rs` — Onay zinciri ve RSA-SHA256 argüman imza doğrulaması. |
+| `0x07` | `chat` | `chat_message` | Bağlı | `handle_chat_message` · `net/packet/play.rs` — Onay zinciri, RSA-SHA256 doğrulaması ve imzasızlarda `disguised_chat`. |
+| `0x08` | `chat_session_update` | · | Bağlı | `handle_chat_session_update` · `net/chat.rs` — Mojang sertifika anahtarıyla RSA-SHA1 oturum doğrulaması ve yayını. |
 | `0x09` | `chunk_batch_received` | · | Bağlı | `SChunkBatch` · `entity/player.rs` |
 | `0x0A` | `client_command` | · | Kısmi | `SClientCommand` · `entity/player.rs` — Yeniden doğma çalışıyor. İstatistik isteği yalnız günlük kaydı üretiyor. |
 | `0x0B` | `client_tick_end` | `tick_end` | Bağlı | `SClientTickEnd` · `entity/player.rs` |
@@ -180,7 +180,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x03` | `finish_configuration` | · | Bağlı | `CFinishConfig` · `net/packet/config.rs` |
 | `0x04` | `keep_alive` | · | Bağlı | Yapılandırma sırasında 64 bit kimlik gönderilir, yanıt eşleştirilir. |
 | `0x05` | `ping` | · | Bağlı | 32 bit sorgu gönderilir ve yanıt süresi ölçülür. |
-| `0x06` | `reset_chat` | · | Eksik | Gönderim bulunamadı |
+| `0x06` | `reset_chat` | · | Bağlı | `CResetChat` · `net/mod.rs` — Yeniden yapılandırma geçişinde istemci sohbet oturumunu sıfırlar. |
 | `0x07` | `registry_data` | · | Bağlı | `CRegistryData` · `net/packet/config.rs` |
 | `0x08` | `resource_pack_pop` | `remove_resource_pack` | Bağlı | `SessionAction::RemovePack` · `net/session.rs` |
 | `0x09` | `resource_pack_push` | `add_resource_pack` | Bağlı | `CConfigAddResourcePack` · `net/packet/login.rs` |
@@ -213,18 +213,18 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x0E` | `chunks_biomes` | `chunk_biomes` | Eksik | Gönderim bulunamadı |
 | `0x0F` | `clear_titles` | · | Bağlı | `CClearTitle` · `command/commands/title.rs` |
 | `0x10` | `command_suggestions` | `tab_complete` | Bağlı | `CCommandSuggestions` · `net/packet/play.rs` |
-| `0x11` | `commands` | `declare_commands` | Kısmi | `CCommands` · `command/client_suggestions.rs` — Bazı argüman türleri için unimplemented! dalı var. |
+| `0x11` | `commands` | `declare_commands` | Bağlı | `CCommands` · `command/client_suggestions.rs` — Tüm argüman kimlikleri, yönlendirme ve güvenli hata dönüşü. |
 | `0x12` | `container_close` | `close_window` | Bağlı | `CCloseContainer` · `net/container.rs` |
 | `0x13` | `container_set_content` | `window_items` | Bağlı | `CSetContainerContent` · `net/container.rs` |
 | `0x14` | `container_set_data` | `craft_progress_bar` | Bağlı | `CSetContainerProperty` · `entity/enchanting.rs` |
 | `0x15` | `container_set_slot` | `set_slot` | Bağlı | `CSetContainerSlot` · `entity/use_item.rs` |
 | `0x16` | `cookie_request` | · | Bağlı | `SessionAction::RequestCookie` · `net/session.rs` |
 | `0x17` | `cooldown` | `set_cooldown` | Bağlı | CCooldown · net/menus.rs — Yumurta ve ateş topu için sunucu ve istemci süreleri. |
-| `0x18` | `custom_chat_completions` | `chat_suggestions` | Eksik | Gönderim bulunamadı |
+| `0x18` | `custom_chat_completions` | `chat_suggestions` | Bağlı | `CCustomChatCompletions` · `entity/player.rs` — Ekleme, kaldırma, atama ve girişte tekrar gönderim. |
 | `0x19` | `custom_payload` | · | Bağlı | `SessionAction::Payload` · `net/session.rs` |
 | `0x1A` | `damage_event` | · | Bağlı | `CDamageEvent` · `entity/living.rs` |
 | `0x1B` | `debug_sample` | · | Eksik | Gönderim bulunamadı |
-| `0x1C` | `delete_chat` | `hide_message` | Eksik | Gönderim bulunamadı |
+| `0x1C` | `delete_chat` | `hide_message` | Bağlı | `CDeleteChat` · `net/chat.rs` — Önbellek indeksi veya tam imzayla sohbet mesajı gizleme. |
 | `0x1D` | `disconnect` | `kick_disconnect` | Bağlı | `CPlayDisconnect` · `entity/player.rs` |
 | `0x1E` | `disguised_chat` | `profileless_chat` | Bağlı | `CDisguisedChatMessage` · `entity/player.rs` |
 | `0x1F` | `entity_event` | `entity_status` | Bağlı | `CEntityStatus` · `world/mod.rs` |
@@ -255,12 +255,12 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x38` | `pong_response` | `ping_response` | Bağlı | `CPingResponse` · `net/packet/play.rs` |
 | `0x39` | `place_ghost_recipe` | `craft_recipe_response` | Bağlı | CGhost · net/recipes.rs — Yerleştirilemeyen tarifin önizlemesi. |
 | `0x3A` | `player_abilities` | `abilities` | Bağlı | `CPlayerAbilities` · `entity/player.rs` |
-| `0x3B` | `player_chat` | · | Kısmi | `CPlayerChatMessage` · `net/packet/play.rs` — Önceki mesajların zinciri tamamlanmıyor. |
+| `0x3B` | `player_chat` | · | Bağlı | `CPlayerChatMessage` · `net/chat.rs` — Alıcı başına imza önbelleği ve önceki mesaj zinciri paketlemesi. |
 | `0x3C` | `player_combat_end` | `end_combat_event` | Bağlı | `CCombatEnd` · `entity/sync.rs` — Zaman aşımı, ölüm ve dünya değişiminde savaş bitişi. |
 | `0x3D` | `player_combat_enter` | `enter_combat_event` | Bağlı | `CCombatEnter` · `entity/sync.rs` — Saldırı ve savaş hasarında savaş başlangıcı. |
 | `0x3E` | `player_combat_kill` | `death_combat_event` | Bağlı | `CCombatDeath` · `entity/player.rs` |
 | `0x3F` | `player_info_remove` | `player_remove` | Bağlı | `CRemovePlayerInfo` · `world/mod.rs` |
-| `0x40` | `player_info_update` | `player_info` | Kısmi | `CPlayerInfoUpdate` · `entity/player.rs` — Gecikme, görünen isim, sıra ve sohbet başlatma dalları todo! içeriyor. |
+| `0x40` | `player_info_update` | `player_info` | Bağlı | `CPlayerInfoUpdate` · `world/mod.rs` — 8 eylem biti (`AddPlayer`, `InitializeChat`, oyun modu, liste, gecikme, ad, sıra, şapka). |
 | `0x41` | `player_look_at` | `face_player` | Bağlı | `CLookAt` · `entity/sync.rs` — İzleyici kamerası hedef varlığa odaklanırken bakış hizalama. |
 | `0x42` | `player_position` | `position` | Bağlı | `CPlayerPosition` · `entity/player.rs` |
 | `0x43` | `player_rotation` | · | Bağlı | `CPlayerRotation` · `entity/sync.rs` — İzleyici kamerası sıfırlanırken oyuncu yönü eşitlemesi. |
@@ -269,7 +269,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x46` | `recipe_book_settings` | · | Bağlı | CBookSettings · net/recipes.rs — Girişte ve ayar değişikliğinde sekiz bayrak. |
 | `0x47` | `remove_entities` | `entity_destroy` | Bağlı | `CRemoveEntities` · `world/mod.rs` |
 | `0x48` | `remove_mob_effect` | `remove_entity_effect` | Bağlı | `CRemoveMobEffect` · `entity/potions.rs` |
-| `0x49` | `reset_score` | · | Kısmi | `CResetScore` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x49` | `reset_score` | · | Bağlı | `CResetScore` · `world/scoreboard.rs` — `Scoreboard::reset_score` ile skor silme ve yayınlama. |
 | `0x4A` | `resource_pack_pop` | `remove_resource_pack` | Bağlı | `SessionAction::RemovePack` · `net/session.rs` |
 | `0x4B` | `resource_pack_push` | `add_resource_pack` | Bağlı | `Client::push_play_pack` · `net/session.rs` |
 | `0x4C` | `respawn` | · | Bağlı | `CRespawn` · `entity/player.rs` |
@@ -299,7 +299,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x64` | `set_objective` | `scoreboard_objective` | Bağlı | `CUpdateObjectives` · `world/scoreboard.rs` |
 | `0x65` | `set_passengers` | · | Bağlı | `CPassengers` · `entity/riding.rs` |
 | `0x66` | `set_player_inventory` | · | Bağlı | CInventorySlot · net/menus.rs — Kitap ve eşya seçiminde ham envanter indeksi. |
-| `0x67` | `set_player_team` | `teams` | Kısmi | Oyuncu çarpışması için takım oluşturma, üye ekleme ve çıkarma |
+| `0x67` | `set_player_team` | `teams` | Bağlı | `CSetPlayerTeam` · `world/scoreboard.rs` — 5 takım kipinin tamamı, üye yönetimi ve giriş senkronizasyonu. |
 | `0x68` | `set_score` | `scoreboard_score` | Bağlı | `CUpdateScore` · `world/scoreboard.rs` |
 | `0x69` | `set_simulation_distance` | `simulation_distance` | Bağlı | CSimulationDistance sunucu ayarını bildirir. |
 | `0x6A` | `set_subtitle_text` | `set_title_subtitle` | Bağlı | `CSubtitle` · `entity/player.rs` |
@@ -312,7 +312,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x71` | `stop_sound` | · | Bağlı | `CStopSound` · `entity/player.rs` |
 | `0x72` | `store_cookie` | · | Bağlı | `SessionAction::StoreCookie` · `net/session.rs` |
 | `0x73` | `system_chat` | · | Bağlı | `CSystemChatMessage` · `entity/player.rs` |
-| `0x74` | `tab_list` | `playerlist_header` | Eksik | Gönderim bulunamadı |
+| `0x74` | `tab_list` | `playerlist_header` | Bağlı | `CTabList` · `world/mod.rs` — Dünya/oyuncu TAB üst-alt bilgisi ve girişte tekrar gönderim. |
 | `0x75` | `tag_query` | `nbt_query_response` | Eksik | Gönderim bulunamadı |
 | `0x76` | `take_item_entity` | `collect` | Bağlı | `CTakeItemEntity` · `entity/item.rs` |
 | `0x77` | `teleport_entity` | `entity_teleport` | Bağlı | `CTeleportEntity` · `entity/mod.rs` |

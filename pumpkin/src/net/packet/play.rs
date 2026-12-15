@@ -22,7 +22,6 @@ use pumpkin_data::entity::{EntityType, entity_from_egg};
 use pumpkin_data::item::Item;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::sound::SoundCategory;
-use pumpkin_data::world::CHAT;
 use pumpkin_inventory::InventoryError;
 use pumpkin_inventory::player::{PlayerInventory, SLOT_OFFHAND};
 use pumpkin_macros::{block_entity, send_cancellable};
@@ -35,7 +34,7 @@ use pumpkin_protocol::server::play::{SChunkBatch, SUpdateSign};
 use pumpkin_protocol::{
     client::play::{
         Animation, CCommandSuggestions, CEntityAnimation, CHeadRot, CPingResponse,
-        CPlayerChatMessage, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot, FilterType,
+        CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot,
     },
     server::play::{
         Action, ActionType, SChatCommand, SChatMessage, SClientCommand, SClientInformationPlay,
@@ -718,7 +717,7 @@ impl Player {
 
     pub async fn handle_chat_message(self: &Arc<Self>, chat_message: SChatMessage) {
         let message = chat_message.message;
-        if message.len() > 256 {
+        if message.len() > 256 || message.encode_utf16().count() > 256 {
             self.kick(TextComponent::text("Oversized message")).await;
             return;
         }
@@ -732,6 +731,62 @@ impl Player {
             return;
         }
 
+        let (last_seen, verified_sig) = {
+            let mut state = self.chat.lock().await;
+            let last_seen = match state
+                .validator
+                .apply_update(chat_message.message_count.0, &chat_message.acknowledged)
+            {
+                Ok(seen) => seen,
+                Err(_) => {
+                    drop(state);
+                    self.kick(TextComponent::translate(
+                        "multiplayer.disconnect.chat_validation_failed",
+                        [],
+                    ))
+                    .await;
+                    return;
+                }
+            };
+            let verified = if let Some(raw_sig) = chat_message.signature.as_deref() {
+                let Ok(sig) = <[u8; 256]>::try_from(raw_sig) else {
+                    drop(state);
+                    self.kick(TextComponent::translate(
+                        "multiplayer.disconnect.chat_validation_failed",
+                        [],
+                    ))
+                    .await;
+                    return;
+                };
+                if let Some(session) = state.session.as_mut() {
+                    if let Some(index) = session.verify_and_advance(
+                        self.gameprofile.id,
+                        chat_message.timestamp,
+                        chat_message.salt,
+                        &message,
+                        &last_seen,
+                        &sig,
+                    ) {
+                        Some((index, sig))
+                    } else {
+                        drop(state);
+                        self.kick(TextComponent::translate(
+                            "multiplayer.disconnect.chat_validation_failed",
+                            [],
+                        ))
+                        .await;
+                        return;
+                    }
+                } else {
+                    // Never forward an unverified signature when no chat session is verified.
+                    None
+                }
+            } else {
+                None
+            };
+            (last_seen, verified)
+        };
+
         let gameprofile = &self.gameprofile;
         send_cancellable! {{
             PlayerChatEvent::new(self.clone(), message.clone(), vec![]);
@@ -739,59 +794,41 @@ impl Player {
             'after: {
                 log::info!("<chat>{}: {}", gameprofile.name, event.message);
 
-                let entity = &self.living_entity.entity;
-                if event.recipients.is_empty() {
-                    let world = &entity.world.read().await;
-                    world
-                        .broadcast_packet_all(&CPlayerChatMessage::new(
-                            gameprofile.id,
-                            1.into(),
-                            chat_message.signature,
-                            event.message.clone(),
-                            chat_message.timestamp,
-                            chat_message.salt,
-                            // TODO: Previous messages
-                            Box::new([]),
-                            Some(TextComponent::text(event.message)),
-                            FilterType::PassThrough,
-                            (CHAT + 1).into(),
-                            TextComponent::text(gameprofile.name.clone()),
-                            None,
-                        ))
-                        .await;
+                let recipients: Vec<Arc<Player>> = if event.recipients.is_empty() {
+                    let world = self.living_entity.entity.world.read().await;
+                    let list = world.players.read().await.values().cloned().collect();
+                    list
                 } else {
-                    let packet =
-                        CPlayerChatMessage::new(
-                            gameprofile.id,
-                            1.into(),
-                            chat_message.signature,
-                            event.message.clone(),
-                            chat_message.timestamp,
-                            chat_message.salt,
-                            Box::new([]),
-                            Some(TextComponent::text(event.message)),
-                            FilterType::PassThrough,
-                            (CHAT + 1).into(),
-                            TextComponent::text(gameprofile.name.clone()),
-                            None,
-                        );
+                    event.recipients
+                };
 
-                    for recipient in event.recipients {
-                        recipient.client.enqueue_packet(&packet).await;
+                if let Some((index, sig)) = verified_sig {
+                    let unsigned = (event.message != message)
+                        .then(|| TextComponent::text(event.message.clone()));
+                    for recipient in recipients {
+                        recipient
+                            .deliver_signed_chat(
+                                gameprofile.id,
+                                &gameprofile.name,
+                                index,
+                                sig,
+                                &message,
+                                unsigned.clone(),
+                                chat_message.timestamp,
+                                chat_message.salt,
+                                &last_seen,
+                            )
+                            .await;
+                    }
+                } else {
+                    for recipient in recipients {
+                        recipient
+                            .send_unsigned_chat(&gameprofile.name, &event.message)
+                            .await;
                     }
                 }
             }
         }}
-
-        /* server.broadcast_packet(
-            self,
-            &CDisguisedChatMessage::new(
-                TextComponent::from(message.clone()),
-                VarInt(0),
-               gameprofile.name.clone().into(),
-                None,
-            ),
-        ) */
     }
 
     pub async fn handle_client_information(
@@ -1278,6 +1315,13 @@ impl Player {
         {
             self.wait_for_keep_alive
                 .store(false, std::sync::atomic::Ordering::Relaxed);
+            let rtt = self
+                .last_keep_alive_time
+                .load()
+                .elapsed()
+                .as_millis()
+                .min(i32::MAX as u128) as i32;
+            self.send_latency_update(rtt).await;
         } else {
             self.kick(TextComponent::text("Timeout")).await;
         }

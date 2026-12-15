@@ -218,6 +218,11 @@ pub struct Player {
     pub riding: AtomicI32,
     pub(crate) camera: AtomicCell<Option<(uuid::Uuid, i32)>>,
     pub(crate) combat_time: Mutex<Option<(i32, i32)>>,
+    pub chat: Mutex<crate::net::chat::PlayerChatState>,
+    pub latency: AtomicI32,
+    pub display_name: Mutex<Option<TextComponent>>,
+    pub list_order: AtomicI32,
+    pub show_hat: AtomicBool,
     pub bundle_selection: std::sync::Mutex<Option<(Option<u64>, usize, usize)>>,
     pub controls: AtomicI32,
     pub menus: crate::net::menus::MenuState,
@@ -308,6 +313,11 @@ impl Player {
             riding: AtomicI32::new(-1),
             camera: AtomicCell::new(None),
             combat_time: Default::default(),
+            chat: Default::default(),
+            latency: AtomicI32::new(0),
+            display_name: Mutex::new(None),
+            list_order: AtomicI32::new(0),
+            show_hat: AtomicBool::new(true),
             bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
             menus: Default::default(),
@@ -1366,6 +1376,117 @@ impl Player {
             .await;
     }
 
+    pub async fn set_tab_list_header_footer(&self, header: &TextComponent, footer: &TextComponent) {
+        self.client
+            .enqueue_packet(&pumpkin_protocol::client::play::CTabList { header, footer })
+            .await;
+    }
+
+    pub async fn add_chat_completions(&self, entries: &[String]) {
+        if entries.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.chat.lock().await;
+            for entry in entries {
+                if !state.completions.contains(entry) {
+                    state.completions.push(entry.clone());
+                }
+            }
+        }
+        self.client
+            .enqueue_packet(&pumpkin_protocol::client::play::CCustomChatCompletions {
+                action: pumpkin_protocol::client::play::ChatCompletionAction::Add,
+                entries,
+            })
+            .await;
+    }
+
+    pub async fn remove_chat_completions(&self, entries: &[String]) {
+        if entries.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.chat.lock().await;
+            state.completions.retain(|item| !entries.contains(item));
+        }
+        self.client
+            .enqueue_packet(&pumpkin_protocol::client::play::CCustomChatCompletions {
+                action: pumpkin_protocol::client::play::ChatCompletionAction::Remove,
+                entries,
+            })
+            .await;
+    }
+
+    pub async fn set_chat_completions(&self, entries: Vec<String>) {
+        self.chat.lock().await.completions = entries.clone();
+        self.client
+            .enqueue_packet(&pumpkin_protocol::client::play::CCustomChatCompletions {
+                action: pumpkin_protocol::client::play::ChatCompletionAction::Set,
+                entries: &entries,
+            })
+            .await;
+    }
+
+    pub async fn set_display_name(&self, name: Option<TextComponent>) {
+        *self.display_name.lock().await = name.clone();
+        self.world()
+            .await
+            .broadcast_packet_all(&CPlayerInfoUpdate::new(
+                PlayerAction::UPDATE_DISPLAY_NAME,
+                &[pumpkin_protocol::client::play::Player {
+                    uuid: self.gameprofile.id,
+                    actions: &[PlayerAction::UpdateDisplayName(name.as_ref())],
+                }],
+            ))
+            .await;
+    }
+
+    pub async fn set_list_order(&self, order: i32) {
+        self.list_order.store(order, Ordering::Relaxed);
+        self.world()
+            .await
+            .broadcast_packet_all(&CPlayerInfoUpdate::new(
+                PlayerAction::UPDATE_LIST_ORDER,
+                &[pumpkin_protocol::client::play::Player {
+                    uuid: self.gameprofile.id,
+                    actions: &[PlayerAction::UpdateListOrder(VarInt(order))],
+                }],
+            ))
+            .await;
+    }
+
+    pub async fn set_hat_visible(&self, visible: bool) {
+        self.show_hat.store(visible, Ordering::Relaxed);
+        self.world()
+            .await
+            .broadcast_packet_all(&CPlayerInfoUpdate::new(
+                PlayerAction::UPDATE_HAT,
+                &[pumpkin_protocol::client::play::Player {
+                    uuid: self.gameprofile.id,
+                    actions: &[PlayerAction::UpdateHat(visible)],
+                }],
+            ))
+            .await;
+    }
+
+    pub async fn send_latency_update(&self, latency_ms: i32) {
+        let clamped = latency_ms.max(0);
+        let prev = self.latency.swap(clamped, Ordering::Relaxed);
+        if prev != clamped {
+            self.world()
+                .await
+                .broadcast_packet_all(&CPlayerInfoUpdate::new(
+                    PlayerAction::UPDATE_LATENCY,
+                    &[pumpkin_protocol::client::play::Player {
+                        uuid: self.gameprofile.id,
+                        actions: &[PlayerAction::UpdateLatency(VarInt(clamped))],
+                    }],
+                ))
+                .await;
+        }
+    }
+
     pub async fn tick_experience(&self) {
         let level = self.experience_level.load(Ordering::Relaxed);
         if self.last_sent_xp.load(Ordering::Relaxed) != level {
@@ -1800,6 +1921,7 @@ impl Player {
             }
             self.camera.store(None);
             self.combat_time.lock().await.take();
+            self.chat.lock().await.reset();
             self.client.acknowledge_configuration(server).await?;
             self.finish_menu(server).await;
             return Ok(());
@@ -1826,6 +1948,10 @@ impl Player {
         }
         let mut payload = &packet.payload[..];
         match packet.id {
+            ids::PLAY_CHAT_ACK => self.handle_chat_ack(payload).await?,
+            ids::PLAY_CHAT_SESSION_UPDATE => {
+                self.handle_chat_session_update(server, payload).await?;
+            }
             ids::PLAY_TELEPORT_TO_ENTITY => {
                 let target = payload.get_uuid()?;
                 if payload.is_empty() {

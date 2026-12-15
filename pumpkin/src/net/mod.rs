@@ -57,6 +57,7 @@ use thiserror::Error;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 mod authentication;
+pub mod chat;
 mod container;
 pub mod lan_broadcast;
 mod packet;
@@ -535,6 +536,9 @@ impl Client {
         self.packs_received.store(false, Ordering::Release);
         self.packs_requested.store(false, Ordering::Release);
         self.session.config_finished.store(false, Ordering::Release);
+        self.connection_state.store(ConnectionState::Config);
+        self.send_control(&pumpkin_protocol::client::config::CResetChat)
+            .await;
         self.handle_login_acknowledged(server).await;
         Ok(())
     }

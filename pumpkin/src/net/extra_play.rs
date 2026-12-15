@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
+    command::{dispatcher::CommandDispatcher, tree::NodeType},
     entity::player::Player,
     error::PumpkinError,
     net::workstations,
@@ -30,25 +31,101 @@ fn command_text(input: &mut &[u8], max: usize) -> Result<String, ReadingError> {
     Ok(value)
 }
 
-// A client without a chat session can also send this envelope with zero signatures.
-// Never downgrade signed arguments to a plain command without verifying their chain.
-fn read_command(mut input: &[u8]) -> Result<Option<String>, ReadingError> {
+struct SignedCommandEnvelope {
+    command: String,
+    timestamp: i64,
+    salt: i64,
+    signatures: Vec<(String, [u8; 256])>,
+    offset: i32,
+    acknowledged: [u8; 3],
+}
+
+fn read_signed_command(mut input: &[u8]) -> Result<SignedCommandEnvelope, ReadingError> {
     let command = command_text(&mut input, 256)?;
-    let _timestamp = input.get_i64_be()?;
-    let _salt = input.get_i64_be()?;
+    let timestamp = input.get_i64_be()?;
+    let salt = input.get_i64_be()?;
     let count = input.get_var_int()?.0;
     if !(0..=8).contains(&count) {
         return Err(invalid());
     }
+    let mut signatures = Vec::with_capacity(count as usize);
     for _ in 0..count {
-        let _name = command_text(&mut input, 16)?;
-        let _signature = input.read_boxed_slice(256)?;
+        let name = command_text(&mut input, 16)?;
+        let raw = input.read_boxed_slice(256)?;
+        let sig: [u8; 256] = raw.as_ref().try_into().map_err(|_| invalid())?;
+        signatures.push((name, sig));
     }
     let offset = input.get_var_int()?.0;
     if offset < 0 || input.len() != 3 || input[2] & 0xf0 != 0 {
         return Err(invalid());
     }
-    Ok((count == 0).then_some(command))
+    let acknowledged = [input[0], input[1], input[2]];
+    Ok(SignedCommandEnvelope {
+        command,
+        timestamp,
+        salt,
+        signatures,
+        offset,
+        acknowledged,
+    })
+}
+
+/// Resolves the raw signed argument substring for `arg_name` from a command line
+/// using the registered command tree structure.
+fn extract_signed_argument<'a>(
+    dispatcher: &CommandDispatcher,
+    command: &'a str,
+    arg_name: &str,
+) -> Option<&'a str> {
+    let trimmed = command.strip_prefix('/').unwrap_or(command);
+    let first_space = trimmed.find(' ')?;
+    let label = &trimmed[..first_space];
+    let tree = dispatcher.get_tree(label).ok()?;
+    let rest = trimmed[first_space..].trim_start_matches(' ');
+    walk_command_arg(&tree.nodes, &tree.children, rest, arg_name)
+}
+
+fn walk_command_arg<'a>(
+    nodes: &[crate::command::tree::Node],
+    children: &[usize],
+    remaining: &'a str,
+    target_name: &str,
+) -> Option<&'a str> {
+    if remaining.is_empty() {
+        return None;
+    }
+    let (token, after) = match remaining.find(' ') {
+        Some(idx) => (&remaining[..idx], remaining[idx..].trim_start_matches(' ')),
+        None => (remaining, ""),
+    };
+    for &idx in children {
+        let node = &nodes[idx];
+        match &node.node_type {
+            NodeType::Literal { string, .. } => {
+                if *string == token
+                    && let Some(found) = walk_command_arg(nodes, &node.children, after, target_name)
+                {
+                    return Some(found);
+                }
+            }
+            NodeType::Argument { name, .. } => {
+                if *name == target_name {
+                    return Some(remaining);
+                }
+                if let Some(found) = walk_command_arg(nodes, &node.children, after, target_name) {
+                    return Some(found);
+                }
+            }
+            NodeType::Require { .. } => {
+                if let Some(found) = walk_command_arg(nodes, &node.children, remaining, target_name)
+                {
+                    return Some(found);
+                }
+            }
+            NodeType::ExecuteLeaf { .. } => {}
+        }
+    }
+    None
 }
 
 impl Player {
@@ -57,16 +134,79 @@ impl Player {
         server: &Arc<Server>,
         payload: &[u8],
     ) -> Result<(), Box<dyn PumpkinError>> {
-        let Some(command) = read_command(payload)? else {
-            self.send_system_message(&TextComponent::text(
-                "This server cannot verify signed command arguments.",
-            ))
-            .await;
-            return Ok(());
+        let envelope = read_signed_command(payload)?;
+        let last_seen = {
+            let mut state = self.chat.lock().await;
+            match state
+                .validator
+                .apply_update(envelope.offset, &envelope.acknowledged)
+            {
+                Ok(seen) => seen,
+                Err(_) => {
+                    drop(state);
+                    self.kick(TextComponent::translate(
+                        "multiplayer.disconnect.chat_validation_failed",
+                        [],
+                    ))
+                    .await;
+                    return Ok(());
+                }
+            }
         };
+
+        if !envelope.signatures.is_empty() {
+            let dispatcher = server.command_dispatcher.read().await;
+            let mut resolved = Vec::with_capacity(envelope.signatures.len());
+            for (name, sig) in &envelope.signatures {
+                let Some(value) = extract_signed_argument(&dispatcher, &envelope.command, name)
+                else {
+                    self.send_system_message(&TextComponent::text(
+                        "Could not verify signed command argument.",
+                    ))
+                    .await;
+                    return Ok(());
+                };
+                resolved.push((value.to_string(), *sig));
+            }
+            drop(dispatcher);
+
+            let verified = {
+                let mut state = self.chat.lock().await;
+                if let Some(mut candidate) = state.session.clone() {
+                    let all_ok = resolved.iter().all(|(value, sig)| {
+                        candidate
+                            .verify_and_advance(
+                                self.gameprofile.id,
+                                envelope.timestamp,
+                                envelope.salt,
+                                value,
+                                &last_seen,
+                                sig,
+                            )
+                            .is_some()
+                    });
+                    if all_ok {
+                        state.session = Some(candidate);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if !verified {
+                self.send_system_message(&TextComponent::text(
+                    "Signed command signature verification failed.",
+                ))
+                .await;
+                return Ok(());
+            }
+        }
+
         let event = emit(PlayerCommandPreprocessEvent {
             player: self.clone(),
-            command,
+            command: envelope.command,
             cancelled: false,
         })
         .await;
@@ -135,21 +275,25 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
-    use super::read_command;
+    use super::read_signed_command;
 
     #[test]
-    fn command_requires_complete_envelope_and_no_unverified_signatures() {
+    fn command_requires_complete_envelope_and_bounds() {
         let mut packet = vec![1, b'x'];
         packet.extend([0; 16]);
         packet.extend([0; 5]);
-        assert_eq!(read_command(&packet).unwrap().as_deref(), Some("x"));
+        let env = read_signed_command(&packet).unwrap();
+        assert_eq!(env.command, "x");
+        assert!(env.signatures.is_empty());
         for end in 0..packet.len() {
-            assert!(read_command(&packet[..end]).is_err());
+            assert!(read_signed_command(&packet[..end]).is_err());
         }
         packet[18] = 1;
         packet.splice(19..19, [1, b'a'].into_iter().chain([0; 256]));
-        assert!(read_command(&packet).unwrap().is_none());
+        let signed = read_signed_command(&packet).unwrap();
+        assert_eq!(signed.signatures.len(), 1);
+        assert_eq!(signed.signatures[0].0, "a");
         packet.push(0);
-        assert!(read_command(&packet).is_err());
+        assert!(read_signed_command(&packet).is_err());
     }
 }

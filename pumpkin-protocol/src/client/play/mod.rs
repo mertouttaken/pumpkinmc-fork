@@ -262,7 +262,9 @@ pub struct CChunkRadius {
     pub distance: crate::VarInt,
 }
 
+pub mod chat;
 pub mod inventory;
 mod session;
 pub mod tracking;
+pub use chat::*;
 pub use session::*;

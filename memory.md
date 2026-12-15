@@ -80,3 +80,11 @@
 - `Entity::play_sound` sends `CEntitySoundEffect` to tracked viewers (`i64` seed). Detonation plays explosion sound before removing the entity so viewers receive it.
 - `move_minecart_along_track` is gated behind `advanced_config().minecart_improvements` (advertised in `CEnabledFeatures`) and clamps step weight above zero.
 - Phase 4 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
+
+## Protocol 769 phase 5
+
+- The packet audit now lists 205 wired, 5 partial and 24 missing entries. All 17 clientbound config packets are wired; 29 entries remain across phases 6–7.
+- `chat_session_update` verifies Mojang `playerCertificateKeys` (fetched in online mode from `api.minecraftservices.com/publickeys`) using RSA-PKCS1v15-SHA1 over `(uuid || expires_at || public_key_der)`. Signed chat and signed command arguments verify RSA-PKCS1v15-SHA256 against the verified session and per-player `LastSeenValidator` (20-slot ack window) and `SignatureCache` (128-entry cache). Unverified or offline chat uses `CDisguisedChatMessage`.
+- `CPlayerChatMessage` fixes `PreviousMessage` wire encoding (no stray boolean before inline 256-byte signatures) and holds the recipient chat lock across enqueue so cache indices match wire order. `CResetChat` is sent during Play→Config reconfiguration.
+- `CPlayerInfoUpdate` implements all 8 Java 1.21.4 actions (including `InitializeChat`, `UpdateLatency` on keep-alive RTT, `UpdateDisplayName`, `UpdateListOrder`, `UpdateHat`). `CCommands` removes `unimplemented!` and supports `redirect_node`. `Scoreboard` now tracks objectives, display slots, scores (`CResetScore`), teams (`CSetPlayerTeam` all 5 modes) and replays state + `CTabList` + `CCustomChatCompletions` on join.
+- Phase 5 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.

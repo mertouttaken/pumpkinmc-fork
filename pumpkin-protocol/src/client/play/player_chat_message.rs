@@ -1,26 +1,27 @@
+use std::io::Write;
+
 use pumpkin_data::packet::clientbound::PLAY_PLAYER_CHAT;
+use pumpkin_macros::packet;
 use pumpkin_util::text::TextComponent;
 
-use pumpkin_macros::packet;
-use serde::Serialize;
+use crate::{
+    ClientPacket, VarInt,
+    codec::bit_set::BitSet,
+    ser::{NetworkWriteExt, WritingError},
+};
 
-use crate::{VarInt, codec::bit_set::BitSet};
-
-#[derive(Serialize)]
 #[packet(PLAY_PLAYER_CHAT)]
 pub struct CPlayerChatMessage {
-    #[serde(with = "uuid::serde::compact")]
     sender: uuid::Uuid,
     index: VarInt,
-    message_signature: Option<Box<[u8]>>, // always 256
+    message_signature: Option<Box<[u8]>>, // always 256 when Some
     message: String,
     timestamp: i64,
     salt: i64,
-    previous_messages_count: VarInt,
     previous_messages: Box<[PreviousMessage]>, // max 20
     unsigned_content: Option<TextComponent>,
     filter_type: FilterType,
-    /// This should not be zero, (index + 1)
+    /// Registry ID + 1 (0 is reserved for inline chat type)
     chat_type: VarInt,
     sender_name: TextComponent,
     target_name: Option<TextComponent>,
@@ -49,7 +50,6 @@ impl CPlayerChatMessage {
             message,
             timestamp,
             salt,
-            previous_messages_count: previous_messages.len().into(),
             previous_messages,
             unsigned_content,
             filter_type,
@@ -60,13 +60,62 @@ impl CPlayerChatMessage {
     }
 }
 
-#[derive(Serialize)]
-pub struct PreviousMessage {
-    message_id: VarInt,
-    signature: Option<Box<[u8]>>, // Always 256
+impl ClientPacket for CPlayerChatMessage {
+    fn write_packet_data(&self, mut write: impl Write) -> Result<(), WritingError> {
+        write.write_uuid(&self.sender)?;
+        write.write_var_int(&self.index)?;
+        write.write_option(&self.message_signature, |w, sig| {
+            if sig.len() != 256 {
+                return Err(WritingError::Message(
+                    "Invalid chat message signature length".into(),
+                ));
+            }
+            w.write_slice(sig)
+        })?;
+        write.write_string(&self.message)?;
+        write.write_i64_be(self.timestamp)?;
+        write.write_i64_be(self.salt)?;
+        write.write_list(&self.previous_messages, |w, prev| prev.write(w))?;
+        write.write_option(&self.unsigned_content, |w, text| {
+            w.write_slice(&text.encode())
+        })?;
+        match &self.filter_type {
+            FilterType::PassThrough => write.write_var_int(&VarInt(0))?,
+            FilterType::FullyFiltered => write.write_var_int(&VarInt(1))?,
+            FilterType::PartiallyFiltered(bits) => {
+                write.write_var_int(&VarInt(2))?;
+                write.write_var_int(&bits.0.len().into())?;
+                for word in bits.0.iter() {
+                    write.write_i64_be(*word)?;
+                }
+            }
+        }
+        write.write_var_int(&self.chat_type)?;
+        write.write_slice(&self.sender_name.encode())?;
+        write.write_option(&self.target_name, |w, text| w.write_slice(&text.encode()))
+    }
 }
 
-#[derive(Serialize)]
+#[derive(Clone)]
+pub enum PreviousMessage {
+    /// Cached signature reference (`cache_id + 1`).
+    Indexed(VarInt),
+    /// Full inline 256-byte signature (`id = 0` on the wire).
+    Full([u8; 256]),
+}
+
+impl PreviousMessage {
+    pub fn write(&self, write: &mut impl Write) -> Result<(), WritingError> {
+        match self {
+            Self::Indexed(id) => write.write_var_int(id),
+            Self::Full(sig) => {
+                write.write_var_int(&VarInt(0))?;
+                write.write_slice(sig)
+            }
+        }
+    }
+}
+
 pub enum FilterType {
     /// Message is not filtered at all
     PassThrough,
