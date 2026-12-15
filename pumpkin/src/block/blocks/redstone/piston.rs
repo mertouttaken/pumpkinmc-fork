@@ -30,27 +30,77 @@ impl BlockMetadata for PistonBlock {
     }
 }
 
+fn breaks_on_push(block: &Block) -> bool {
+    let n = block.name;
+    matches!(
+        n,
+        "sugar_cane"
+            | "bamboo"
+            | "cactus"
+            | "melon"
+            | "pumpkin"
+            | "carved_pumpkin"
+            | "jack_o_lantern"
+            | "torch"
+            | "wall_torch"
+            | "soul_torch"
+            | "soul_wall_torch"
+            | "redstone_torch"
+            | "redstone_wall_torch"
+            | "redstone_wire"
+            | "repeater"
+            | "comparator"
+            | "lever"
+            | "tripwire_hook"
+            | "cobweb"
+            | "flower_pot"
+            | "short_grass"
+            | "tall_grass"
+            | "fern"
+            | "large_fern"
+            | "poppy"
+            | "dandelion"
+            | "wheat"
+            | "carrots"
+            | "potatoes"
+            | "beetroots"
+            | "snow"
+            | "kelp"
+            | "kelp_plant"
+    ) || n.ends_with("_button")
+        || n.ends_with("_pressure_plate")
+        || n.ends_with("_sapling")
+        || n.ends_with("_bed")
+        || n.ends_with("_door")
+        || n.ends_with("_carpet")
+        || n.ends_with("_banner")
+}
+
 fn movable(block: &Block, state: &pumpkin_data::block::BlockState) -> bool {
-    !state.air
-        && state.hardness >= 0.0
-        && state.block_entity_type.is_none()
-        && !matches!(
-            block.name,
-            "obsidian"
-                | "crying_obsidian"
-                | "respawn_anchor"
-                | "reinforced_deepslate"
-                | "piston_head"
-                | "moving_piston"
-                | "piston"
-                | "sticky_piston"
-                | "water"
-                | "lava"
-                | "nether_portal"
-                | "end_portal"
-                | "end_portal_frame"
-                | "budding_amethyst"
-        )
+    if state.air || state.hardness < 0.0 || state.block_entity_type.is_some() {
+        return false;
+    }
+    if matches!(block.name, "piston" | "sticky_piston") {
+        // Unextended pistons are movable (required for slime/honey flying machines).
+        return !PistonProps::from_state_id(state.id, block)
+            .extended
+            .to_bool();
+    }
+    !matches!(
+        block.name,
+        "obsidian"
+            | "crying_obsidian"
+            | "respawn_anchor"
+            | "reinforced_deepslate"
+            | "piston_head"
+            | "moving_piston"
+            | "water"
+            | "lava"
+            | "nether_portal"
+            | "end_portal"
+            | "end_portal_frame"
+            | "budding_amethyst"
+    )
 }
 
 fn head_state(dir: BlockDirection, sticky: bool) -> u16 {
@@ -70,19 +120,30 @@ const MOVE: BlockFlags = BlockFlags::NOTIFY_LISTENERS
     .union(BlockFlags::FORCE_STATE)
     .union(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK);
 
+struct PistonPlan {
+    changes: Vec<(BlockPos, u16)>,
+    to_break: Vec<BlockPos>,
+}
+
 // Resolve the complete moving group before modifying any blocks. A solid
-// obstruction on any branch cancels the entire extension.
+// obstruction on any branch cancels the entire extension/retraction.
 async fn movement(
     w: &World,
     base: BlockPos,
     first: BlockPos,
     travel: BlockDirection,
     pull: bool,
-) -> Option<Vec<(BlockPos, u16)>> {
+) -> Option<PistonPlan> {
+    let push_limit = pumpkin_config::advanced_config()
+        .performance
+        .piston_push_limit;
     let head = first.offset(travel.to_offset());
-    let mut todo = vec![(first, true, None)];
-    let mut group = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut todo = Vec::with_capacity(push_limit.min(32));
+    todo.push((first, !pull, None));
+    let mut group: Vec<(BlockPos, u16)> = Vec::with_capacity(push_limit.min(32));
+    let mut seen: Vec<BlockPos> = Vec::with_capacity(push_limit.min(32));
+    let mut to_break: Vec<BlockPos> = Vec::new();
+
     while let Some((pos, required, adhesive)) = todo.pop() {
         if pull && pos == head {
             continue;
@@ -100,10 +161,22 @@ async fn movement(
         if s.air || s.replaceable {
             continue;
         }
+        // Slime and honey blocks do not stick to each other.
         if matches!(
             (adhesive, b.name),
             (Some("slime_block"), "honey_block") | (Some("honey_block"), "slime_block")
         ) {
+            continue;
+        }
+        // Glazed terracotta can be pushed directly, but never sticks to slime/honey or pulls.
+        if (adhesive.is_some() || pull && pos == first) && b.name.ends_with("glazed_terracotta") {
+            continue;
+        }
+        if breaks_on_push(&b) {
+            // Fragile blocks break when pushed into, and are ignored when pulled/dragged by slime/honey.
+            if adhesive.is_none() && !(pull && pos == first) && !to_break.contains(&pos) {
+                to_break.push(pos);
+            }
             continue;
         }
         if !movable(&b, &s) {
@@ -112,14 +185,10 @@ async fn movement(
             }
             continue;
         }
-        seen.insert(pos);
-        if seen.len()
-            > pumpkin_config::advanced_config()
-                .performance
-                .piston_push_limit
-        {
+        if seen.len() >= push_limit {
             return None;
         }
+        seen.push(pos);
         group.push((pos, s.id));
         todo.push((pos.offset(travel.to_offset()), true, None));
         if matches!(b.name, "slime_block" | "honey_block") {
@@ -130,7 +199,7 @@ async fn movement(
             }
         }
     }
-    let mut changes = Vec::new();
+    let mut changes = Vec::with_capacity(group.len() * 2);
     for &(p, _) in &group {
         if !seen.contains(&p.offset(travel.opposite().to_offset())) {
             changes.push((p, Block::AIR.default_state_id));
@@ -139,7 +208,7 @@ async fn movement(
     for (p, id) in group {
         changes.push((p.offset(travel.to_offset()), id));
     }
-    Some(changes)
+    Some(PistonPlan { changes, to_break })
 }
 
 async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
@@ -170,11 +239,13 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     }
     let front = pos.offset(dir.to_offset());
     let mut changes = Vec::new();
+    let mut to_break = Vec::new();
     if powered {
-        let Some(line) = movement(world, *pos, front, dir, false).await else {
+        let Some(plan) = movement(world, *pos, front, dir, false).await else {
             return;
         };
-        changes.extend(line);
+        changes.extend(plan.changes);
+        to_break.extend(plan.to_break);
         changes.push((front, head_state(dir, sticky)));
     } else if world
         .get_block(&front)
@@ -183,7 +254,7 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     {
         changes.push((front, Block::AIR.default_state_id));
         if sticky
-            && let Some(line) = movement(
+            && let Some(plan) = movement(
                 world,
                 *pos,
                 front.offset(dir.to_offset()),
@@ -192,8 +263,14 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
             )
             .await
         {
-            changes.extend(line);
+            changes.extend(plan.changes);
+            to_break.extend(plan.to_break);
         }
+    }
+    for break_pos in to_break {
+        world
+            .break_block(&break_pos, None, BlockFlags::NOTIFY_ALL)
+            .await;
     }
     props.extended = Boolean::from_bool(powered);
     world

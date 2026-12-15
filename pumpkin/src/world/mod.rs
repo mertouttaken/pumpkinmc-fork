@@ -153,6 +153,8 @@ pub struct World {
     pub difficulty_locked: std::sync::atomic::AtomicBool,
     /// Per-world game rules persisted to `pumpkin-gamerules-v1.json`.
     pub gamerules: std::sync::RwLock<gamerules::GameRules>,
+    /// Analog output strength (`0..=15`) cached per redstone comparator position.
+    pub comparator_outputs: std::sync::RwLock<HashMap<BlockPos, u8>>,
     /// Runtime admin block NBT, command minecarts and custom chunk biomes.
     pub admin: RwLock<crate::net::world_admin::WorldAdminState>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -221,6 +223,7 @@ impl World {
             difficulty: std::sync::atomic::AtomicU8::new(saved_difficulty),
             difficulty_locked: std::sync::atomic::AtomicBool::new(saved_difficulty_locked),
             gamerules: std::sync::RwLock::new(rules),
+            comparator_outputs: std::sync::RwLock::new(HashMap::new()),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
@@ -239,6 +242,58 @@ impl World {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&pos);
+    }
+
+    pub fn get_comparator_output(&self, pos: &BlockPos) -> u8 {
+        self.comparator_outputs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pos)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn set_comparator_output(&self, pos: BlockPos, value: u8) {
+        let mut map = self
+            .comparator_outputs
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if value == 0 {
+            map.remove(&pos);
+        } else {
+            map.insert(pos, value.min(15));
+        }
+    }
+
+    pub fn remove_comparator_output(&self, pos: &BlockPos) -> u8 {
+        self.comparator_outputs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(pos)
+            .unwrap_or(0)
+    }
+
+    pub async fn update_comparators(self: &Arc<Self>, pos: &BlockPos) {
+        for dir in BlockDirection::horizontal() {
+            let neighbor = pos.offset(dir.to_offset());
+            let Ok((block, state)) = self.get_block_and_block_state(&neighbor).await else {
+                continue;
+            };
+            if block == Block::COMPARATOR {
+                self.block_registry
+                    .on_neighbor_update(self, &block, &neighbor, &Block::COMPARATOR, false)
+                    .await;
+            } else if state.is_solid {
+                let far = neighbor.offset(dir.to_offset());
+                if let Ok(far_block) = self.get_block(&far).await
+                    && far_block == Block::COMPARATOR
+                {
+                    self.block_registry
+                        .on_neighbor_update(self, &far_block, &far, &Block::COMPARATOR, false)
+                        .await;
+                }
+            }
+        }
     }
 
     pub fn invalidate_chunk_caches(&self, chunks: &[Vector2<i32>]) {
@@ -1881,7 +1936,13 @@ impl World {
 
             if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
                 self.update_neighbors(position, None).await;
-                // TODO: updateComparators
+                if crate::block::blocks::redstone::comparator::has_comparator_output(old_block.name)
+                    || crate::block::blocks::redstone::comparator::has_comparator_output(
+                        new_block.name,
+                    )
+                {
+                    self.update_comparators(position).await;
+                }
             }
 
             if !flags.contains(BlockFlags::FORCE_STATE) {

@@ -7,6 +7,8 @@ use blocks::fences::register_fence_blocks;
 use blocks::fluids::register_fluid_blocks;
 use blocks::logs::register_log_blocks;
 use blocks::redstone::buttons::register_button_blocks;
+use blocks::redstone::comparator::ComparatorBlock;
+use blocks::redstone::dispenser::{CrafterBlock, DispenserBlock, DropperBlock};
 use blocks::redstone::observer::ObserverBlock;
 use blocks::redstone::piston::PistonBlock;
 use blocks::redstone::redstone_block::RedstoneBlock;
@@ -56,8 +58,6 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(FurnaceBlock("smoker"));
     manager.register(FurnaceBlock("blast_furnace"));
     for name in [
-        "dispenser",
-        "dropper",
         "brewing_stand",
         "enchanting_table",
         "smithing_table",
@@ -66,7 +66,6 @@ pub fn default_registry() -> Arc<BlockRegistry> {
         "anvil",
         "chipped_anvil",
         "damaged_anvil",
-        "crafter",
     ] {
         manager.register(blocks::chest::StorageBlock(name));
     }
@@ -91,6 +90,10 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(RedstoneBlock);
     manager.register(RedstoneLamp);
     manager.register(RepeaterBlock);
+    manager.register(ComparatorBlock);
+    manager.register(DispenserBlock);
+    manager.register(DropperBlock);
+    manager.register(CrafterBlock);
     manager.register(ObserverBlock);
     manager.register(PistonBlock("piston"));
     manager.register(PistonBlock("sticky_piston"));

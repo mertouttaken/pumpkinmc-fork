@@ -12,7 +12,7 @@ use pumpkin_data::{
     screen::WindowType,
     sound::{Sound, SoundCategory},
 };
-use pumpkin_inventory::{Chest, Container, DoubleChest, Hopper, OpenContainer};
+use pumpkin_inventory::{Chest, Container, Crafter, Dispenser, DoubleChest, Hopper, OpenContainer};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{block::BlockDirection as D, item::ItemStack};
 use std::sync::Arc;
@@ -25,12 +25,22 @@ fn filled<C: Container + Default>(items: Vec<Option<ItemStack>>) -> C {
     out
 }
 fn transfer(src: &mut dyn Container, dst: &mut dyn Container) -> bool {
+    let dst_limit = if *dst.window_type() == WindowType::Crafter3x3 {
+        9
+    } else {
+        usize::MAX
+    };
+    let src_limit = if *src.window_type() == WindowType::Crafter3x3 {
+        9
+    } else {
+        usize::MAX
+    };
     let mut targets = dst.all_slots();
-    for s in src.all_slots().iter_mut() {
+    for s in src.all_slots().iter_mut().take(src_limit) {
         let Some(item) = s.as_mut() else {
             continue;
         };
-        for t in targets.iter_mut() {
+        for t in targets.iter_mut().take(dst_limit) {
             if let Some(d) = t.as_mut() {
                 if d != item || d.item_count >= d.item.components.max_stack_size {
                     continue;
@@ -76,6 +86,20 @@ impl World {
             all.insert(
                 id,
                 OpenContainer::restored(Hopper::default(), pos, b.clone()),
+            );
+            return id;
+        }
+        if matches!(b.name, "dispenser" | "dropper") {
+            all.insert(
+                id,
+                OpenContainer::restored(Dispenser::default(), pos, b.clone()),
+            );
+            return id;
+        }
+        if b.name == "crafter" {
+            all.insert(
+                id,
+                OpenContainer::restored(Crafter::default(), pos, b.clone()),
             );
             return id;
         }
@@ -266,7 +290,10 @@ impl World {
             let output = pos.offset(dir(&prop(&block, s.id, "facing")).to_offset());
             for p in [output, pos.up()] {
                 if let Ok(target) = self.get_block(&p).await
-                    && matches!(target.name, "chest" | "trapped_chest" | "hopper")
+                    && matches!(
+                        target.name,
+                        "chest" | "trapped_chest" | "hopper" | "dispenser" | "dropper" | "crafter"
+                    )
                 {
                     self.ensure_storage(server, p, &target).await;
                 }
@@ -285,6 +312,7 @@ impl World {
                                         | "barrel"
                                         | "dispenser"
                                         | "dropper"
+                                        | "crafter"
                                 )
                             })
                     })
@@ -369,6 +397,8 @@ impl World {
                         }
                     }
                 }
+                self.update_comparators(&from).await;
+                self.update_comparators(&to).await;
             }
         }
     }
