@@ -268,6 +268,7 @@ pub struct Player {
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_manager: Mutex<ChunkManager>,
     pub has_played_before: AtomicBool,
+    pub survival: super::survival::SurvivalState,
 }
 
 impl Player {
@@ -308,6 +309,7 @@ impl Player {
             draw: Mutex::new(None),
             eating: Mutex::new(None),
             hunger_manager: HungerManager::default(),
+            survival: super::survival::SurvivalState::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
             ender_chest: Arc::new(Mutex::new(Box::new(pumpkin_inventory::Chest::default()))),
             open_container: AtomicCell::new(None),
@@ -709,6 +711,7 @@ impl Player {
         self.tick_map().await;
         self.tick_fishing().await;
         self.tick_use().await;
+        self.tick_survival().await;
         self.tick_potions().await;
         self.hunger_manager.tick(self).await;
 
@@ -1191,6 +1194,7 @@ impl Player {
         self.finish_combat(true).await;
         self.reset_camera(false).await;
         self.dismount().await;
+        self.reset_survival_state().await;
 
         let world = self.world().await;
         let (keep_inventory, show_death_messages) = {
@@ -1901,6 +1905,9 @@ impl EntityBase for Player {
                 return false;
             }
         }
+        let Some(mitigated) = self.mitigate_damage(amount, damage_type).await else {
+            return false;
+        };
         world
             .play_sound(
                 Sound::EntityPlayerHurt,
@@ -1908,24 +1915,14 @@ impl EntityBase for Player {
                 &self.living_entity.entity.pos.load(),
             )
             .await;
-        let absorbed = amount.min(self.absorption.load());
+        let absorbed = mitigated.min(self.absorption.load());
         if absorbed > 0. {
             self.sync_absorption(self.absorption.load() - absorbed)
                 .await;
-            if amount <= absorbed {
+            if mitigated <= absorbed {
                 return true;
             }
         }
-        let armor = self
-            .inventory
-            .lock()
-            .await
-            .armor_slots()
-            .iter()
-            .flatten()
-            .map(|s| u32::from(super::enchanting::level(s, "protection")))
-            .sum::<u32>()
-            .min(20);
         let combat = [
             DamageType::PLAYER_ATTACK,
             DamageType::MOB_ATTACK,
@@ -1938,17 +1935,14 @@ impl EntityBase for Player {
         .contains(&damage_type);
         let result = self
             .living_entity
-            .damage(
-                (amount - absorbed) * (1. - armor as f32 * 0.04),
-                damage_type,
-            )
+            .damage(mitigated - absorbed, damage_type)
             .await;
         if result {
             if combat {
                 self.enter_combat().await;
             }
             let health = self.living_entity.health.load();
-            if health <= 0.0 {
+            if health <= 0.0 && !self.try_trigger_totem(damage_type).await {
                 self.handle_killed().await;
             }
         }

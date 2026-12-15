@@ -1308,6 +1308,7 @@ impl Player {
                 }
                 Status::ShootArrowOrFinishEating => {
                     self.stop_eating().await;
+                    self.stop_blocking().await;
                     self.release_draw().await;
                 }
                 Status::SwapItem => {
@@ -1341,6 +1342,7 @@ impl Player {
                             }
                             drop(inv);
                             self.stop_eating().await;
+                            self.stop_blocking().await;
                             self.draw.lock().await.take();
                             let empty = ItemStack::new(0, Item::AIR);
                             self.living_entity
@@ -1787,6 +1789,10 @@ impl Player {
                 return;
             }
             if self.start_eating(slot, &held).await {
+                return;
+            }
+            if held.item.id == Item::SHIELD.id {
+                self.start_blocking(slot).await;
                 return;
             }
             if held.item.id == Item::FIREWORK_ROCKET.id {

@@ -65,6 +65,7 @@ mod persistence;
 pub mod riding;
 pub mod shots;
 mod shulker;
+pub mod survival;
 #[async_trait]
 pub trait EntityBase: Send + Sync {
     fn dropped_item(&self) -> Option<&item::ItemEntity> {
@@ -133,6 +134,8 @@ pub struct Entity {
     pub sprinting: AtomicBool,
     /// Indicates whether the entity is flying due to a fall
     pub fall_flying: AtomicBool,
+    /// Indicates whether the entity is currently visually on fire
+    pub on_fire: AtomicBool,
     /// The entity's current velocity vector, aka knockback
     pub velocity: AtomicCell<Vector3<f64>>,
     /// Indicates whether the entity is on the ground (may not always be accurate).
@@ -191,6 +194,7 @@ impl Entity {
             world: Arc::new(RwLock::new(world)),
             sprinting: AtomicBool::new(false),
             fall_flying: AtomicBool::new(false),
+            on_fire: AtomicBool::new(false),
             yaw: AtomicCell::new(0.0),
             head_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
@@ -421,9 +425,16 @@ impl Entity {
         self.set_flag(Flag::FallFlying, fall_flying).await;
     }
 
+    pub async fn set_on_fire(&self, on_fire: bool) {
+        self.on_fire
+            .store(on_fire, std::sync::atomic::Ordering::Relaxed);
+        self.set_flag(Flag::OnFire, on_fire).await;
+    }
+
     async fn set_flag(&self, flag: Flag, value: bool) {
         let index = flag as u8;
-        let mut b = i8::from(self.sneaking.load(Ordering::Relaxed)) << 1
+        let mut b = i8::from(self.on_fire.load(Ordering::Relaxed))
+            | i8::from(self.sneaking.load(Ordering::Relaxed)) << 1
             | i8::from(self.sprinting.load(Ordering::Relaxed)) << 3
             | i8::from(self.fall_flying.load(Ordering::Relaxed)) << 7;
         if value {
