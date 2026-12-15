@@ -15,6 +15,7 @@ use super::{
 };
 
 mod drops;
+pub mod villager;
 pub mod zombie;
 
 /// Only ground mobs use the walking solver. Flying and aquatic species need their own physics.
@@ -116,6 +117,17 @@ impl EntityBase for MobEntity {
         if living.health.load() <= 0.0 {
             // LivingEntity increments death_time once per tick until removal.
             if living.death_time.load(Relaxed) == 1 {
+                if matches!(
+                    living.entity.entity_type,
+                    EntityType::ENDER_DRAGON | EntityType::WITHER
+                ) {
+                    let world = living.entity.world.read().await.clone();
+                    let bar_id = living.entity.entity_uuid;
+                    let players: Vec<_> = world.players.read().await.values().cloned().collect();
+                    for pl in players {
+                        pl.remove_bossbar(bar_id).await;
+                    }
+                }
                 living.entity.release_leash(None).await;
                 if super::riding::vehicle(living.entity.entity_type.resource_name)
                     || super::animals::horse(living.entity.entity_type.resource_name)
@@ -206,6 +218,50 @@ impl EntityBase for MobEntity {
             return;
         }
         self.follow_leash().await;
+        if pumpkin_config::advanced_config().mob_ai.boss_ai_enabled
+            && matches!(
+                living.entity.entity_type,
+                EntityType::ENDER_DRAGON | EntityType::WITHER
+            )
+        {
+            let world = living.entity.world.read().await.clone();
+            let tick = world.level_time.lock().await.world_age;
+            if tick % 20 == 0 {
+                let max_hp = living
+                    .entity
+                    .entity_type
+                    .max_health
+                    .unwrap_or(200.0)
+                    .max(1.0);
+                let frac = (living.health.load() / max_hp).clamp(0.0, 1.0);
+                let bar = crate::world::bossbar::Bossbar {
+                    uuid: living.entity.entity_uuid,
+                    title: pumpkin_util::text::TextComponent::text(
+                        if living.entity.entity_type == EntityType::ENDER_DRAGON {
+                            "Ender Dragon"
+                        } else {
+                            "Wither"
+                        },
+                    ),
+                    health: frac,
+                    color: if living.entity.entity_type == EntityType::ENDER_DRAGON {
+                        crate::world::bossbar::BossbarColor::Pink
+                    } else {
+                        crate::world::bossbar::BossbarColor::Purple
+                    },
+                    division: crate::world::bossbar::BossbarDivisions::NoDivision,
+                    flags: if living.entity.entity_type == EntityType::ENDER_DRAGON {
+                        crate::world::bossbar::BossbarFlags::DragonBar
+                    } else {
+                        crate::world::bossbar::BossbarFlags::DarkenSky
+                    },
+                };
+                let pos = living.entity.pos.load();
+                for pl in world.get_nearby_players(pos, 120.0).await.into_values() {
+                    pl.send_bossbar(&bar).await;
+                }
+            }
+        }
         let mut navigator = self.navigator.lock().await;
         navigator.tick(&self.living_entity).await;
     }
@@ -213,6 +269,17 @@ impl EntityBase for MobEntity {
     async fn damage(&self, amount: f32, kind: pumpkin_data::damage::DamageType) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let living = &self.living_entity;
+        if pumpkin_config::advanced_config().mob_ai.enderman_teleport
+            && living.entity.entity_type == EntityType::ENDERMAN
+            && matches!(
+                kind,
+                pumpkin_data::damage::DamageType::ARROW
+                    | pumpkin_data::damage::DamageType::TRIDENT
+                    | pumpkin_data::damage::DamageType::THROWN
+            )
+        {
+            return false;
+        }
         if living.entity.entity_type != EntityType::SHULKER {
             return living.damage(amount, kind).await;
         }

@@ -158,6 +158,8 @@ pub struct World {
     pub comparator_outputs: std::sync::RwLock<HashMap<BlockPos, u8>>,
     /// Active configured beacons persisted to `pumpkin-beacons-v1.json`.
     pub beacons: std::sync::RwLock<beacons::BeaconStore>,
+    /// Active village raids and villager trade XP progression.
+    pub raids: Mutex<crate::entity::mob::villager::RaidManager>,
     /// Runtime admin block NBT, command minecarts and custom chunk biomes.
     pub admin: RwLock<crate::net::world_admin::WorldAdminState>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -232,6 +234,7 @@ impl World {
             gamerules: std::sync::RwLock::new(rules),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
             beacons: std::sync::RwLock::new(beacons),
+            raids: Mutex::new(crate::entity::mob::villager::RaidManager::default()),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
@@ -615,6 +618,9 @@ impl World {
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
         if tick % 80 == 0 {
             self.tick_beacons(&ticking_players).await;
+        }
+        if tick % 40 == 0 {
+            self.tick_raids(&ticking_players).await;
         }
         for player in &ticking_players {
             player.follow_camera().await;

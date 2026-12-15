@@ -20,6 +20,38 @@ disabled_worlds = []
 # Block names eligible for auto-harvest.
 crops = ["sugar_cane", "bamboo", "cactus", "melon", "pumpkin", "kelp", "kelp_plant"]
 
+[mob_ai]
+# Bounded 3D A* pathfinding for ground and climbing mobs.
+astar_enabled = true
+# Maximum A* node expansions per path query (16-512). Lower values reduce CPU on high-pop servers.
+astar_max_expansions = 160
+# Ticks between A* path recalculations per mob (4-100).
+astar_repath_interval_ticks = 16
+# 3D smooth steering and idle wandering for flying and aquatic mobs.
+flying_and_aquatic_ai = true
+# Skeleton, Stray, and Bogged sideways strafing while aiming.
+skeleton_strafing = true
+# Spider and Cave Spider wall climbing and leaping pounce.
+spider_climbing_and_leap = true
+# Enderman combat/water teleportation and projectile immunity.
+enderman_teleport = true
+# Number of fireballs fired per Blaze volley (1-5).
+blaze_volley_count = 3
+# Allow Ghast fireballs and Wither skulls to destroy blocks on impact.
+boss_and_ghast_griefing = true
+# Ender Dragon, Wither, and Warden boss AI and BossBar synchronization.
+boss_ai_enabled = true
+# Warden wall-penetrating Sonic Boom attack and Darkness pulse.
+warden_sonic_boom = true
+# Workstation-based Villager professions and XP trade leveling (Novice to Master).
+villager_professions_and_leveling = true
+# Maximum uses per villager trade offer before locking (1-64).
+villager_trade_limit = 16
+# Village Raid waves triggered by Bad Omen / Raid Omen near villagers.
+raids_enabled = true
+# Number of waves per village raid (1-7).
+raid_waves = 3
+
 [messages]
 server_full = "Sunucu dolu."
 restart = "Sunucu yeniden başlatılıyor."

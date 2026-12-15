@@ -40,6 +40,8 @@ Doğal doğum bu sürümde yüklü yüzeylerde inek, koyun, domuz, tavuk, zombi,
 
 `[auto_piston]` bölümü redstone gerektirmeden pistonun baktığı blokta büyüyen ekinleri otomatik hasat eder. Vanilla uyumu için `enabled = false` ile başlar. `delay_ticks` (varsayılan 10) hasat gecikmesini, `include_sticky_piston` yapışkan piston desteğini, `disabled_worlds` devre dışı bırakılan dünyaları ve `crops` hasat edilecek blok adlarını (`sugar_cane`, `bamboo`, `cactus`, `melon`, `pumpkin`, `kelp`, `kelp_plant`) belirler.
 
+`[mob_ai]` bölümü gelişmiş mob yapay zekasını ince ayarlar: 3B A* yol bulma (`astar_enabled`, `astar_max_expansions`, `astar_repath_interval_ticks`), uçan/suda yaşayan 3B hareket (`flying_and_aquatic_ai`), özgün düşman mekanikleri (`skeleton_strafing`, `spider_climbing_and_leap`, `enderman_teleport`, `blaze_volley_count`, `boss_and_ghast_griefing`), boss yapay zekası (`boss_ai_enabled`, `warden_sonic_boom`) ve köylü meslek/seviyeli ticaret/raid sistemi (`villager_professions_and_leveling`, `villager_trade_limit`, `raids_enabled`, `raid_waves`).
+
 `messages` komut, whitelist, ban, IP ban, sürüm, kapasite, kapanma ve yeniden başlatma metinlerini içerir. `{command}`, `{version}` ve `{reason}` alanları otomatik doldurulur. Whitelist başlangıçta kapalıdır. `/restart` seviye 4 gerektirir ve aynı programı yeniden başlatır. `save_on_restart` toplu oyuncu kaydını yönetir. Dünya kapanış kaydı her zaman çalışır.
 
 ## Protokol ve eklenti kapsamı

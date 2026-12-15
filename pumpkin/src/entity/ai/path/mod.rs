@@ -1,3 +1,5 @@
+pub mod astar;
+
 use pumpkin_protocol::client::play::CUpdateEntityPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{
@@ -19,6 +21,11 @@ pub struct Navigator {
     walking: [f64; 2],
     detour: u8,
     side: f64,
+    waypoints: Vec<BlockPos>,
+    waypoint_idx: usize,
+    repath_cooldown: u8,
+    cached_dest: Option<BlockPos>,
+    idle_target: Option<Vector3<f64>>,
 }
 
 pub struct NavigatorGoal {
@@ -43,57 +50,156 @@ impl Navigator {
 
     pub fn cancel(&mut self) {
         self.current_goal = None;
+        self.waypoints.clear();
+        self.waypoint_idx = 0;
+        self.cached_dest = None;
     }
 
     pub async fn tick(&mut self, living: &LivingEntity) {
         let entity = &living.entity;
         if !crate::entity::mob::walks(entity.entity_type) {
-            if let Some(goal) = self.current_goal.take() {
-                let world = entity.world.read().await.clone();
-                let pos = entity.pos.load();
-                let delta = goal.destination.sub(&pos);
-                let scale = goal.speed / delta.length().max(1.);
-                let next = pos.add(&delta.multiply(scale, scale, scale));
-                let aquatic = matches!(
-                    entity.entity_type.resource_name,
-                    "cod"
-                        | "salmon"
-                        | "squid"
-                        | "glow_squid"
-                        | "tropical_fish"
-                        | "axolotl"
-                        | "guardian"
-                        | "elder_guardian"
-                        | "dolphin"
-                        | "tadpole"
-                        | "pufferfish"
-                );
-                let height = f64::from(entity.bounding_box_size.load().height);
-                for y in [next.y, next.y + height * 0.95] {
-                    let Some(id) = loaded_state(&world, BlockPos::floored(next.x, y, next.z)).await
-                    else {
-                        return;
-                    };
-                    if aquatic
-                        && pumpkin_world::block::registry::get_block_by_state_id(id)
-                            .is_none_or(|b| b.name != "water")
-                        || !get_block_collision_shapes(id)
-                            .unwrap_or_default()
-                            .is_empty()
-                    {
-                        return;
-                    }
+            if !pumpkin_config::advanced_config()
+                .mob_ai
+                .flying_and_aquatic_ai
+            {
+                self.current_goal = None;
+                return;
+            }
+            let world = entity.world.read().await.clone();
+            let pos = entity.pos.load();
+            let aquatic = matches!(
+                entity.entity_type.resource_name,
+                "cod"
+                    | "salmon"
+                    | "squid"
+                    | "glow_squid"
+                    | "tropical_fish"
+                    | "axolotl"
+                    | "guardian"
+                    | "elder_guardian"
+                    | "dolphin"
+                    | "tadpole"
+                    | "pufferfish"
+            );
+            let goal = self.current_goal.take();
+            let (dest, speed) = if let Some(g) = goal {
+                self.idle_target = None;
+                (g.destination, g.speed.max(0.18))
+            } else {
+                // Gentle 3D wander for idle flying & aquatic mobs
+                let need_new = self
+                    .idle_target
+                    .is_none_or(|t| t.squared_distance_to_vec(pos) < 2.25);
+                if need_new && rand::random::<u8>() % 20 == 0 {
+                    let dx = (rand::random::<f64>() - 0.5) * 12.0;
+                    let dy = (rand::random::<f64>() - 0.5) * if aquatic { 4.0 } else { 6.0 };
+                    let dz = (rand::random::<f64>() - 0.5) * 12.0;
+                    self.idle_target = Some(pos.add_raw(dx, dy, dz));
                 }
-                if delta.length() > 1. {
-                    entity
-                        .teleport(next, entity.yaw.load(), entity.pitch.load())
-                        .await;
+                let Some(t) = self.idle_target else {
+                    return;
+                };
+                (t, if aquatic { 0.14 } else { 0.2 })
+            };
+
+            let delta = dest.sub(&pos);
+            let dist = delta.length();
+            if dist <= 0.35 {
+                self.idle_target = None;
+                return;
+            }
+            let step = speed.min(dist) / dist;
+            let next = pos.add(&delta.multiply(step, step, step));
+            let height = f64::from(entity.bounding_box_size.load().height);
+            for y in [next.y, next.y + height * 0.9] {
+                let Some(id) = loaded_state(&world, BlockPos::floored(next.x, y, next.z)).await
+                else {
+                    self.idle_target = None;
+                    return;
+                };
+                if aquatic
+                    && pumpkin_world::block::registry::get_block_by_state_id(id)
+                        .is_none_or(|b| b.name != "water")
+                    || !get_block_collision_shapes(id)
+                        .unwrap_or_default()
+                        .is_empty()
+                {
+                    self.idle_target = None;
+                    return;
                 }
             }
+            let yaw = (-delta.x).atan2(delta.z).to_degrees() as f32;
+            let pitch = (-delta.y).atan2(delta.x.hypot(delta.z)).to_degrees() as f32;
+            entity.set_rotation(yaw, pitch);
+            entity.teleport(next, yaw, pitch).await;
             return;
         }
         living.last_pos.store(entity.pos.load());
+        // Refresh 3D A* waypoints periodically for ground/climbing mobs when chasing a distant goal.
+        if self.repath_cooldown > 0 {
+            self.repath_cooldown -= 1;
+        }
+        let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
+        if ai_cfg.astar_enabled
+            && let Some(goal) = &mut self.current_goal
+        {
+            let start_block = BlockPos::floored(
+                entity.pos.load().x,
+                entity.pos.load().y,
+                entity.pos.load().z,
+            );
+            let dest_block =
+                BlockPos::floored(goal.destination.x, goal.destination.y, goal.destination.z);
+            let dist_sq = start_block.0.squared_distance_to_vec(dest_block.0);
+            if dist_sq >= 4 {
+                let dest_moved = self
+                    .cached_dest
+                    .is_none_or(|c| c.0.squared_distance_to_vec(dest_block.0) > 6);
+                if self.repath_cooldown == 0
+                    && (dest_moved || self.waypoint_idx >= self.waypoints.len())
+                {
+                    let world = entity.world.read().await.clone();
+                    let can_climb = ai_cfg.spider_climbing_and_leap
+                        && matches!(entity.entity_type.resource_name, "spider" | "cave_spider");
+                    if let Some(path) = astar::find_path(
+                        &world,
+                        start_block,
+                        dest_block,
+                        can_climb,
+                        ai_cfg.astar_max_expansions,
+                    )
+                    .await
+                    {
+                        self.waypoints = path;
+                        self.waypoint_idx = 0;
+                        self.cached_dest = Some(dest_block);
+                    }
+                    self.repath_cooldown = ai_cfg.astar_repath_interval_ticks;
+                }
+                while self.waypoint_idx < self.waypoints.len() {
+                    let wp = self.waypoints[self.waypoint_idx];
+                    let wp_vec = Vector3::new(
+                        f64::from(wp.0.x) + 0.5,
+                        f64::from(wp.0.y),
+                        f64::from(wp.0.z) + 0.5,
+                    );
+                    if entity.pos.load().squared_distance_to_vec(wp_vec) < 0.65 {
+                        self.waypoint_idx += 1;
+                    } else {
+                        goal.destination = wp_vec;
+                        break;
+                    }
+                }
+            }
+        }
         self.move_body(entity, 0.08, true).await;
+        // Spider wall-climbing: boost upward when pressed against a wall while moving.
+        if ai_cfg.spider_climbing_and_leap
+            && matches!(entity.entity_type.resource_name, "spider" | "cave_spider")
+            && entity.horizontal_collision.load(Ordering::Relaxed)
+        {
+            self.vertical_speed = 0.22;
+        }
     }
 
     pub(crate) async fn move_body(&mut self, entity: &Entity, gravity: f64, can_step: bool) {

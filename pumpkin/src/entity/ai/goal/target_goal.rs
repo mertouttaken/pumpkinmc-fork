@@ -14,7 +14,10 @@ use pumpkin_util::{
 use pumpkin_world::block::registry::get_block_collision_shapes;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use pumpkin_data::{entity::EntityType, sound::Sound};
+use pumpkin_data::{
+    entity::{EffectType, EntityType},
+    sound::Sound,
+};
 use pumpkin_protocol::client::play::{EquipmentSlot, MetaDataType, Metadata};
 use pumpkin_protocol::codec::var_int::VarInt;
 use std::sync::Arc;
@@ -37,9 +40,12 @@ pub struct TargetGoal {
 impl TargetGoal {
     pub fn range_for(name: &str) -> Option<f64> {
         Some(match name {
+            "ender_dragon" => 128.,
+            "wither" => 70.,
+            "enderman" | "ghast" => 64.,
             "zombie" | "husk" | "zombie_villager" | "drowned" => 35.,
             "skeleton" | "stray" | "bogged" | "pillager" | "vindicator" | "ravager"
-            | "piglin_brute" | "blaze" => 32.,
+            | "piglin_brute" | "blaze" | "warden" => 32.,
             "creeper" | "spider" | "cave_spider" | "wither_skeleton" | "silverfish"
             | "endermite" | "zoglin" | "hoglin" | "vex" | "phantom" | "guardian"
             | "elder_guardian" | "slime" | "magma_cube" => 16.,
@@ -53,6 +59,15 @@ impl TargetGoal {
             cooldown: AtomicU8::new(0),
             range,
         }
+    }
+}
+
+fn world_difficulty(world: &World) -> Difficulty {
+    match world.difficulty.load(Relaxed) {
+        0 => Difficulty::Peaceful,
+        1 => Difficulty::Easy,
+        2 => Difficulty::Normal,
+        _ => Difficulty::Hard,
     }
 }
 
@@ -156,8 +171,9 @@ async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bool {
 
 #[async_trait]
 impl Goal for TargetGoal {
-    async fn can_start(&self, _mob: &MobEntity) -> bool {
-        BASIC_CONFIG.default_difficulty != Difficulty::Peaceful
+    async fn can_start(&self, mob: &MobEntity) -> bool {
+        let world = mob.get_entity().world.read().await.clone();
+        world_difficulty(&world) != Difficulty::Peaceful
     }
     async fn should_continue(&self, mob: &MobEntity) -> bool {
         self.can_start(mob).await
@@ -169,10 +185,18 @@ impl Goal for TargetGoal {
         let attacker = mob.get_entity();
         let pos = attacker.pos.load();
         let world = attacker.world.read().await.clone();
+        let diff = world_difficulty(&world);
         let name = attacker.entity_type.resource_name;
-        let ranged = matches!(name, "skeleton" | "stray" | "bogged" | "pillager" | "blaze");
+        let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
+        if !ai_cfg.boss_ai_enabled && matches!(name, "ender_dragon" | "wither" | "warden") {
+            return;
+        }
+        let ranged = matches!(
+            name,
+            "skeleton" | "stray" | "bogged" | "pillager" | "blaze" | "ghast" | "wither"
+        );
         let mut focus = self.focus.lock().await;
-        if focus.ticks == 0 && ranged && name != "blaze" {
+        if focus.ticks == 0 && matches!(name, "skeleton" | "stray" | "bogged" | "pillager") {
             use pumpkin_data::item::Item;
             mob.living_entity
                 .send_equipment_changes(&[(
@@ -288,14 +312,51 @@ impl Goal for TargetGoal {
         let mut navigator = mob.navigator.lock().await;
         navigator.cancel();
         let speed = match name {
+            "ender_dragon" => 0.55,
+            "wither" => 0.35,
+            "warden" => 0.32,
+            "enderman" => 0.31,
             "spider" | "cave_spider" => 0.29,
             "vindicator" | "endermite" | "piglin_brute" => 0.3,
             "creeper" => 0.25,
             "zombie" | "husk" | "drowned" | "zombie_villager" => 0.23,
             "skeleton" | "stray" | "bogged" => 0.25,
+            "ghast" | "blaze" => 0.24,
             _ => 0.23,
         };
-        if !seen || !ranged || dist > 225. {
+        // Boss & flying altitude/orbital movement targets
+        if name == "ender_dragon" {
+            let swoop = focus.ticks % 120 < 35;
+            let goal_pos = if swoop {
+                dest.add_raw(0.0, 1.5, 0.0)
+            } else {
+                let angle = f64::from(focus.ticks) * 0.045;
+                dest.add_raw(angle.cos() * 18.0, 8.0, angle.sin() * 18.0)
+            };
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: goal_pos,
+                speed,
+            });
+        } else if name == "ghast" {
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: dest.add_raw(0.0, 8.0, 0.0),
+                speed,
+            });
+        } else if name == "wither" {
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: dest.add_raw(0.0, 5.0, 0.0),
+                speed,
+            });
+        } else if name == "blaze" {
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: dest.add_raw(0.0, 3.0, 0.0),
+                speed,
+            });
+        } else if !seen || !ranged || dist > 225. {
             navigator.set_progress(NavigatorGoal {
                 current_progress: pos,
                 destination: dest,
@@ -305,26 +366,127 @@ impl Goal for TargetGoal {
             navigator.set_progress(NavigatorGoal {
                 current_progress: pos,
                 destination: pos.add(&pos.sub(&dest)),
-                speed: 0.13,
+                speed: 0.14,
+            });
+        } else if ai_cfg.skeleton_strafing && matches!(name, "skeleton" | "stray" | "bogged") {
+            // Skeleton strafing around target at optimal bow range.
+            let dir = dest.sub(&pos);
+            let sign = if (focus.ticks / 40) % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let strafe = Vector3::new(-dir.z * sign, 0.0, dir.x * sign);
+            navigator.set_progress(NavigatorGoal {
+                current_progress: pos,
+                destination: pos.add(&strafe),
+                speed: 0.16,
             });
         }
         drop(navigator);
+
+        // Enderman teleportation (water avoidance & combat flank)
+        if ai_cfg.enderman_teleport && name == "enderman" {
+            let in_water = world
+                .get_block(&attacker.block_pos.load())
+                .await
+                .is_ok_and(|b| b.name == "water");
+            if in_water || (focus.ticks % 70 == 0 && dist > 16.0) {
+                teleport_enderman(&world, attacker, dest).await;
+            }
+        }
+
+        // Spider leaping pounce
+        if ai_cfg.spider_climbing_and_leap
+            && matches!(name, "spider" | "cave_spider")
+            && seen
+            && dist > 4.0
+            && dist < 36.0
+            && attacker.on_ground.load(Relaxed)
+            && focus.ticks % 35 == 0
+        {
+            let d = dest.sub(&pos);
+            let horiz = d.x.hypot(d.z).max(0.01);
+            attacker
+                .set_velocity(Vector3::new(d.x / horiz * 0.45, 0.42, d.z / horiz * 0.45))
+                .await;
+        }
+
+        // Warden Darkness pulse & Sonic Boom (penetrates walls!)
+        if ai_cfg.warden_sonic_boom && name == "warden" {
+            if focus.ticks % 120 == 1 {
+                for nearby in world.get_nearby_players(pos, 20.0).await.into_values() {
+                    if eligible(&nearby) {
+                        nearby
+                            .receive_effect(EffectType::Darkness, 260, 0, 1.0)
+                            .await;
+                    }
+                }
+            }
+            if dist > 16.0 && dist <= 225.0 && self.cooldown.load(Relaxed) <= 1 && eligible(&target)
+            {
+                self.cooldown.store(60, Relaxed);
+                attacker.play_sound(Sound::EntityWardenSonicBoom).await;
+                if target
+                    .damage(scaled_damage(10.0, &diff), DamageType::SONIC_BOOM)
+                    .await
+                    && target.living_entity.health.load() > 0.0
+                {
+                    let saved = victim.velocity.load();
+                    victim.knockback(1.2, pos.x - dest.x, pos.z - dest.z);
+                    let velocity = victim.velocity.swap(saved);
+                    world
+                        .broadcast_packet_all(&CEntityVelocity::new(
+                            victim.entity_id.into(),
+                            velocity,
+                        ))
+                        .await;
+                }
+                return;
+            }
+        }
+
+        // Wither passive regeneration
+        if name == "wither" && focus.ticks % 20 == 0 {
+            let max_hp = attacker.entity_type.max_health.unwrap_or(300.0);
+            let hp = mob.living_entity.health.load();
+            if hp > 0.0 && hp < max_hp {
+                mob.living_entity.set_health((hp + 1.0).min(max_hp)).await;
+            }
+        }
+
         if !seen || self.cooldown.load(Relaxed) > 1 || !eligible(&target) || name == "creeper" {
             return;
         }
+        if name == "ender_dragon" && dist > 36.0 && dist <= 1600.0 {
+            self.cooldown.store(70, Relaxed);
+            shoot(mob, eye, dest, &diff).await;
+            return;
+        }
         if ranged {
-            if dist <= 225. {
+            let max_ranged_sq = match name {
+                "ghast" | "wither" => 3600.0,
+                _ => 225.0,
+            };
+            if dist <= max_ranged_sq {
                 self.cooldown.store(
-                    if name == "pillager" {
-                        50
-                    } else if BASIC_CONFIG.default_difficulty == Difficulty::Hard {
-                        20
-                    } else {
-                        40
+                    match name {
+                        "pillager" => 50,
+                        "ghast" => 60,
+                        "wither" => 30,
+                        "blaze" => 55,
+                        _ if diff == Difficulty::Hard => 20,
+                        _ => 40,
                     },
                     Relaxed,
                 );
-                shoot(mob, eye, dest).await;
+                if name == "blaze" {
+                    for _ in 0..ai_cfg.blaze_volley_count {
+                        shoot(mob, eye, dest, &diff).await;
+                    }
+                } else {
+                    shoot(mob, eye, dest, &diff).await;
+                }
             }
             return;
         }
@@ -335,6 +497,9 @@ impl Goal for TargetGoal {
         }
         self.cooldown.store(20, Relaxed);
         let base = match name {
+            "warden" => 30.,
+            "ender_dragon" => 10.,
+            "enderman" => 7.,
             "spider" | "cave_spider" | "silverfish" | "endermite" | "phantom" => 2.,
             "wither_skeleton" => 8.,
             "ravager" => 12.,
@@ -351,15 +516,29 @@ impl Goal for TargetGoal {
             ))
             .await;
         if target
-            .damage(
-                scaled_damage(base, &BASIC_CONFIG.default_difficulty),
-                DamageType::MOB_ATTACK,
-            )
+            .damage(scaled_damage(base, &diff), DamageType::MOB_ATTACK)
             .await
             && target.living_entity.health.load() > 0.0
         {
+            match name {
+                "cave_spider" => {
+                    target.receive_effect(EffectType::Poison, 140, 0, 1.0).await;
+                }
+                "wither_skeleton" => {
+                    target.receive_effect(EffectType::Wither, 200, 0, 1.0).await;
+                }
+                "husk" => {
+                    target.receive_effect(EffectType::Hunger, 140, 0, 1.0).await;
+                }
+                _ => {}
+            }
             let saved = victim.velocity.load();
-            victim.knockback(0.4, pos.x - dest.x, pos.z - dest.z);
+            let kb = if matches!(name, "ender_dragon" | "warden" | "ravager") {
+                1.0
+            } else {
+                0.4
+            };
+            victim.knockback(kb, pos.x - dest.x, pos.z - dest.z);
             let velocity = victim.velocity.swap(saved);
             world
                 .broadcast_packet_all(&CEntityVelocity::new(victim.entity_id.into(), velocity))
@@ -393,18 +572,89 @@ mod tests {
     }
 }
 
-async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>) {
+async fn teleport_enderman(world: &World, attacker: &crate::entity::Entity, around: Vector3<f64>) {
+    for _ in 0..8 {
+        let tx = around.x + (rand::random::<f64>() - 0.5) * 16.0;
+        let tz = around.z + (rand::random::<f64>() - 0.5) * 16.0;
+        let base_y = around.y.floor() as i32;
+        for dy in [0, 1, -1, 2, -2] {
+            let p = BlockPos::new(tx.floor() as i32, base_y + dy, tz.floor() as i32);
+            let (Some(below), Some(feet), Some(head), Some(top)) = (
+                crate::entity::ai::path::loaded_state(world, p.down()).await,
+                crate::entity::ai::path::loaded_state(world, p).await,
+                crate::entity::ai::path::loaded_state(world, p.up()).await,
+                crate::entity::ai::path::loaded_state(world, p.offset(Vector3::new(0, 2, 0))).await,
+            ) else {
+                continue;
+            };
+            if below != 0
+                && !get_block_collision_shapes(below)
+                    .unwrap_or_default()
+                    .is_empty()
+                && feet == 0
+                && head == 0
+                && top == 0
+            {
+                attacker.play_sound(Sound::EntityEndermanTeleport).await;
+                attacker
+                    .teleport(
+                        Vector3::new(
+                            f64::from(p.0.x) + 0.5,
+                            f64::from(p.0.y),
+                            f64::from(p.0.z) + 0.5,
+                        ),
+                        attacker.yaw.load(),
+                        attacker.pitch.load(),
+                    )
+                    .await;
+                attacker.play_sound(Sound::EntityEndermanTeleport).await;
+                return;
+            }
+        }
+    }
+}
+
+async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>, diff: &Difficulty) {
     let e = mob.get_entity();
     let world = e.world.read().await.clone();
-    let fire = e.entity_type == EntityType::BLAZE;
+    let (proj_type, speed, damage, sound, gravity_arc) = match e.entity_type {
+        EntityType::BLAZE => (
+            EntityType::SMALL_FIREBALL,
+            1.0,
+            5.0,
+            Sound::EntityBlazeShoot,
+            false,
+        ),
+        EntityType::GHAST => (
+            EntityType::FIREBALL,
+            1.0,
+            6.0,
+            Sound::EntityGhastShoot,
+            false,
+        ),
+        EntityType::WITHER => (
+            EntityType::WITHER_SKULL,
+            1.1,
+            8.0,
+            Sound::EntityWitherShoot,
+            false,
+        ),
+        EntityType::ENDER_DRAGON => (
+            EntityType::DRAGON_FIREBALL,
+            1.1,
+            8.0,
+            Sound::EntityEnderDragonShoot,
+            false,
+        ),
+        _ => (EntityType::ARROW, 1.6, 4.0, Sound::EntityArrowShoot, true),
+    };
     let start = eye.add_raw(0., -0.1, 0.);
     let mut aim = target.add_raw(0., 0.8, 0.).sub(&start);
-    let speed = if fire { 1. } else { 1.6 };
-    if !fire {
+    if gravity_arc {
         aim.y += 0.025 * (aim.x.hypot(aim.z) / speed).powi(2);
     }
     let scale = speed / aim.length().max(0.01);
-    let spread = match BASIC_CONFIG.default_difficulty {
+    let spread = match diff {
         Difficulty::Hard => 0.03,
         Difficulty::Normal => 0.07,
         _ => 0.11,
@@ -413,17 +663,10 @@ async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>) {
     let v = aim
         .multiply(scale, scale, scale)
         .add_raw(jitter(), jitter(), jitter());
-    let entity = world.create_entity(
-        start,
-        if fire {
-            EntityType::SMALL_FIREBALL
-        } else {
-            EntityType::ARROW
-        },
-    );
+    let entity = world.create_entity(start, proj_type);
     entity
         .spawn_data
-        .store(e.entity_id + i32::from(!fire), Relaxed);
+        .store(e.entity_id + i32::from(gravity_arc), Relaxed);
     entity.velocity.store(v);
     entity.set_rotation(
         v.x.atan2(v.z).to_degrees() as f32,
@@ -434,16 +677,11 @@ async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>) {
             entity,
             owner: e.entity_id,
             pickup: None,
-            damage: if fire { 5. } else { 4. },
+            damage,
             age: Default::default(),
         }))
         .await;
-    e.play_sound(if fire {
-        Sound::EntityBlazeShoot
-    } else {
-        Sound::EntityArrowShoot
-    })
-    .await;
+    e.play_sound(sound).await;
 }
 
 pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {

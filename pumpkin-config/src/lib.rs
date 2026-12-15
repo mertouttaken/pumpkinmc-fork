@@ -104,6 +104,7 @@ pub struct AdvancedConfiguration {
     pub whitelist: Whitelist,
     pub hopper: HopperConfig,
     pub auto_piston: AutoPistonConfig,
+    pub mob_ai: MobAiConfig,
     pub logging: LoggingConfig,
     pub resource_pack: ResourcePackConfig,
     pub chunk: ChunkConfig,
@@ -282,6 +283,15 @@ impl LoadConfiguration for AdvancedConfiguration {
         assert!(
             (1..=1200).contains(&self.auto_piston.delay_ticks),
             "Invalid auto_piston delay_ticks (must be 1..=1200)"
+        );
+        let ai = &self.mob_ai;
+        assert!(
+            (16..=512).contains(&ai.astar_max_expansions)
+                && (4..=100).contains(&ai.astar_repath_interval_ticks)
+                && (1..=5).contains(&ai.blaze_volley_count)
+                && (1..=64).contains(&ai.villager_trade_limit)
+                && (1..=7).contains(&ai.raid_waves),
+            "Invalid mob_ai configuration"
         );
         assert!(
             self.hopper.items_per_second.is_finite()
@@ -616,5 +626,62 @@ impl AutoPistonConfig {
             let target = c.strip_prefix("minecraft:").unwrap_or(c);
             target.eq_ignore_ascii_case(bare)
         })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct MobAiConfig {
+    /// Enable bounded 3D A* pathfinding for ground and climbing mobs.
+    pub astar_enabled: bool,
+    /// Maximum A* node expansions per path query (16-512).
+    pub astar_max_expansions: usize,
+    /// Ticks between A* path recalculations per mob (4-100).
+    pub astar_repath_interval_ticks: u8,
+    /// Enable 3D smooth steering and idle wandering for flying and aquatic mobs.
+    pub flying_and_aquatic_ai: bool,
+    /// Enable Skeleton, Stray, and Bogged sideways strafing while aiming.
+    pub skeleton_strafing: bool,
+    /// Enable Spider and Cave Spider wall climbing and leaping pounce.
+    pub spider_climbing_and_leap: bool,
+    /// Enable Enderman combat/water teleportation and projectile immunity.
+    pub enderman_teleport: bool,
+    /// Number of fireballs fired per Blaze volley (1-5).
+    pub blaze_volley_count: u8,
+    /// Allow Ghast fireballs and Wither skulls to explode blocks on impact.
+    pub boss_and_ghast_griefing: bool,
+    /// Enable Ender Dragon, Wither, and Warden boss AI and BossBar synchronization.
+    pub boss_ai_enabled: bool,
+    /// Enable Warden wall-penetrating Sonic Boom attack and Darkness pulse.
+    pub warden_sonic_boom: bool,
+    /// Enable workstation-based Villager professions and XP trade leveling.
+    pub villager_professions_and_leveling: bool,
+    /// Maximum uses per villager trade offer before locking (1-64).
+    pub villager_trade_limit: i32,
+    /// Enable village Raid waves triggered by Bad Omen / Raid Omen.
+    pub raids_enabled: bool,
+    /// Number of waves per village raid (1-7).
+    pub raid_waves: u8,
+}
+
+impl Default for MobAiConfig {
+    fn default() -> Self {
+        Self {
+            astar_enabled: true,
+            astar_max_expansions: 160,
+            astar_repath_interval_ticks: 16,
+            flying_and_aquatic_ai: true,
+            skeleton_strafing: true,
+            spider_climbing_and_leap: true,
+            enderman_teleport: true,
+            blaze_volley_count: 3,
+            boss_and_ghast_griefing: true,
+            boss_ai_enabled: true,
+            warden_sonic_boom: true,
+            villager_professions_and_leveling: true,
+            villager_trade_limit: 16,
+            raids_enabled: true,
+            raid_waves: 3,
+        }
     }
 }

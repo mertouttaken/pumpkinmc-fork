@@ -307,7 +307,7 @@ impl EntityBase for Shot {
     async fn damage(&self, _a: f32, _d: DamageType) -> bool {
         false
     }
-    async fn tick(&self, _server: &Server) {
+    async fn tick(&self, server: &Server) {
         let w = self.entity.world.read().await.clone();
         let mut pos = self.entity.pos.load();
         let v = self.entity.velocity.load();
@@ -325,7 +325,13 @@ impl EntityBase for Shot {
             .cloned()
             .collect();
         let players = w.get_nearby_players(pos, 6.).await;
-        let fire = self.entity.entity_type == EntityType::SMALL_FIREBALL;
+        let fire = matches!(
+            self.entity.entity_type,
+            EntityType::SMALL_FIREBALL
+                | EntityType::FIREBALL
+                | EntityType::WITHER_SKULL
+                | EntityType::DRAGON_FIREBALL
+        );
         let egg = self.entity.entity_type == EntityType::EGG;
         let kind = if fire {
             DamageType::FIREBALL
@@ -412,7 +418,31 @@ impl EntityBase for Shot {
                     }
                 }
             }
-            if fire
+            let grief = pumpkin_config::advanced_config()
+                .mob_ai
+                .boss_and_ghast_griefing;
+            if self.entity.entity_type == EntityType::FIREBALL && age <= 160 {
+                if grief {
+                    w.explode(server, pos, 1.0).await;
+                } else {
+                    for p in w.get_nearby_players(pos, 3.0).await.into_values() {
+                        p.damage(6.0, DamageType::FIREBALL).await;
+                    }
+                }
+            } else if self.entity.entity_type == EntityType::WITHER_SKULL && age <= 160 {
+                if grief {
+                    w.explode(server, pos, 1.0).await;
+                }
+                for p in w.get_nearby_players(pos, 3.0).await.into_values() {
+                    p.receive_effect(pumpkin_data::entity::EffectType::Wither, 200, 1, 1.0)
+                        .await;
+                }
+            } else if self.entity.entity_type == EntityType::DRAGON_FIREBALL && age <= 160 {
+                for p in w.get_nearby_players(pos, 4.0).await.into_values() {
+                    p.damage(6.0, DamageType::DRAGON_BREATH).await;
+                }
+            }
+            if self.entity.entity_type == EntityType::SMALL_FIREBALL
                 && !hit
                 && age <= 160
                 && w.get_player_by_id(self.owner).await.is_some_and(|p| {
