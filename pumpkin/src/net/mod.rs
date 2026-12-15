@@ -128,6 +128,13 @@ pub enum PacketHandlerState {
     Stop,
 }
 
+// A bundle occupies one queue slot. The writer owns its entire frame sequence,
+// so even immediate control packets cannot interleave with its contents.
+enum Outgoing {
+    Single(Bytes),
+    Bundle(Vec<Bytes>),
+}
+
 /// Everything which makes a Connection with our Server is a `Client`.
 /// Client will become Players when they reach the `Play` state
 pub struct Client {
@@ -166,9 +173,9 @@ pub struct Client {
     /// An notifier that is triggered when this client is closed.
     close_interrupt: Arc<Notify>,
     /// A queue of serialized packets to send to the network
-    outgoing_packet_queue_send: Sender<Bytes>,
+    outgoing_packet_queue_send: Sender<Outgoing>,
     /// A queue of serialized packets to send to the network
-    outgoing_packet_queue_recv: Option<Receiver<Bytes>>,
+    outgoing_packet_queue_recv: Option<Receiver<Outgoing>>,
 }
 
 impl Client {
@@ -229,7 +236,23 @@ impl Client {
                     break;
                 };
 
-                if let Err(err) = writer.lock().await.write_packet(packet_data).await {
+                let result = {
+                    let mut writer = writer.lock().await;
+                    match packet_data {
+                        Outgoing::Single(data) => writer.write_packet(data).await,
+                        Outgoing::Bundle(frames) => {
+                            let mut result = Ok(());
+                            for frame in frames {
+                                result = writer.write_packet(frame).await;
+                                if result.is_err() {
+                                    break;
+                                }
+                            }
+                            result
+                        }
+                    }
+                };
+                if let Err(err) = result {
                     // It is expected that the packet will fail if we are closed
                     if !closed.load(std::sync::atomic::Ordering::Relaxed) {
                         log::warn!("Failed to send packet to client {id}: {err}",);
@@ -406,7 +429,39 @@ impl Client {
         {
             return false;
         }
-        self.outgoing_packet_queue_send.send(data).await.is_ok()
+        self.outgoing_packet_queue_send
+            .send(Outgoing::Single(data))
+            .await
+            .is_ok()
+    }
+
+    pub(crate) async fn spawn_bundle(&self, frames: Vec<Bytes>) -> bool {
+        use pumpkin_protocol::client::play::tracking::CBundleDelimiter;
+        if self.play_paused() || frames.is_empty() || frames.len() > 4096 {
+            return false;
+        }
+        let mut buf = Vec::new();
+        if CBundleDelimiter.write(&mut buf).is_err() {
+            return false;
+        }
+        let delimiter = Bytes::from(buf);
+        let mut batch = vec![delimiter.clone()];
+        for (index, frame) in frames.into_iter().enumerate() {
+            if crate::plugin::network::send(self, &frame).await {
+                batch.push(frame);
+            } else if index == 0 {
+                return false;
+            }
+        }
+        batch.push(delimiter);
+        let _output = self.session.output.lock().await;
+        if self.play_paused() || self.connection_state.load() != ConnectionState::Play {
+            return false;
+        }
+        self.outgoing_packet_queue_send
+            .send(Outgoing::Bundle(batch))
+            .await
+            .is_ok()
     }
 
     pub async fn start_configuration(&self) -> bool {
@@ -440,7 +495,7 @@ impl Client {
             .store(Some(std::time::Instant::now()));
         self.session.waiting_ack.store(true, Ordering::Release);
         self.session.paused.store(true, Ordering::Release);
-        slot.send(data);
+        slot.send(Outgoing::Single(data));
         true
     }
 

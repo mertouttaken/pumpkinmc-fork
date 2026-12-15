@@ -639,6 +639,7 @@ impl Player {
             let entity = &self.living_entity.entity;
             match action {
                 pumpkin_protocol::server::play::Action::StartSneaking => {
+                    self.reset_camera(true).await;
                     self.dismount().await;
                     if !entity.sneaking.load(std::sync::atomic::Ordering::Relaxed) {
                         entity.set_sneaking(true).await;
@@ -660,8 +661,12 @@ impl Player {
                     }
                 }
                 pumpkin_protocol::server::play::Action::LeaveBed => self.wake().await,
-                pumpkin_protocol::server::play::Action::StartHorseJump
-                | pumpkin_protocol::server::play::Action::StopHorseJump => {}
+                pumpkin_protocol::server::play::Action::StartHorseJump => {
+                    self.horse_jump(Some(command.jump_boost.0)).await
+                }
+                pumpkin_protocol::server::play::Action::StopHorseJump => {
+                    self.horse_jump(None).await
+                }
                 pumpkin_protocol::server::play::Action::OpenVehicleInventory => {
                     self.cargo_menu(server).await
                 }
@@ -893,11 +898,24 @@ impl Player {
         };
     }
 
-    pub async fn handle_interact(&self, server: &Server, interact: SInteract) {
+    pub async fn handle_interact(self: &Arc<Self>, server: &Server, interact: SInteract) {
         if !self.has_client_loaded() {
             return;
         }
 
+        if interact.hand.is_some_and(|h| !(0..=1).contains(&h.0))
+            || interact
+                .target_position
+                .is_some_and(|v| ![v.x, v.y, v.z].into_iter().all(f32::is_finite))
+        {
+            return;
+        }
+        if self.gamemode.load() == GameMode::Spectator {
+            if interact.r#type.0 == 1 {
+                self.attach_camera(interact.entity_id.0).await;
+            }
+            return;
+        }
         let sneaking = interact.sneaking;
         let entity = &self.living_entity.entity;
         if entity.sneaking.load(std::sync::atomic::Ordering::Relaxed) != sneaking {
@@ -912,12 +930,19 @@ impl Player {
             ActionType::Attack => {
                 let entity_id = interact.entity_id;
                 let config = &advanced_config().pvp;
-                // TODO: do validation and stuff
                 if !config.enabled {
                     return;
                 }
 
-                // TODO: set as camera entity when spectator
+                let eye = entity
+                    .pos
+                    .load()
+                    .add_raw(0., f64::from(entity.standing_eye_height), 0.);
+                let reach = if self.gamemode.load() == GameMode::Creative {
+                    5.0
+                } else {
+                    4.0
+                };
 
                 let world = &entity.world.read().await;
                 let player_victim = world.get_player_by_id(entity_id.0).await;
@@ -931,6 +956,17 @@ impl Player {
                     return;
                 }
                 if let Some(player_victim) = player_victim {
+                    if player_victim.gamemode.load() == GameMode::Spectator
+                        || player_victim
+                            .living_entity
+                            .entity
+                            .bounding_box
+                            .load()
+                            .squared_magnitude(eye)
+                            > reach * reach
+                    {
+                        return;
+                    }
                     if player_victim.living_entity.health.load() <= 0.0 {
                         // You can trigger this from a non-modded / innocent client,
                         // so we shouldn't kick the player.
@@ -950,6 +986,15 @@ impl Player {
                     }
                     self.attack(player_victim).await;
                 } else if let Some(entity_victim) = world.get_entity_by_id(entity_id.0).await {
+                    if entity_victim
+                        .get_entity()
+                        .bounding_box
+                        .load()
+                        .squared_magnitude(eye)
+                        > reach * reach
+                    {
+                        return;
+                    }
                     if let Some(m) = entity_victim.mob()
                         && crate::entity::animals::frame(
                             entity_victim.get_entity().entity_type.resource_name,

@@ -216,6 +216,8 @@ pub struct Player {
     pub mining: AtomicBool,
     pub start_mining_time: AtomicI32,
     pub riding: AtomicI32,
+    pub(crate) camera: AtomicCell<Option<(uuid::Uuid, i32)>>,
+    pub(crate) combat_time: Mutex<Option<(i32, i32)>>,
     pub bundle_selection: std::sync::Mutex<Option<(Option<u64>, usize, usize)>>,
     pub controls: AtomicI32,
     pub menus: crate::net::menus::MenuState,
@@ -304,6 +306,8 @@ impl Player {
             ender_chest: Arc::new(Mutex::new(Box::new(pumpkin_inventory::Chest::default()))),
             open_container: AtomicCell::new(None),
             riding: AtomicI32::new(-1),
+            camera: AtomicCell::new(None),
+            combat_time: Default::default(),
             bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
             menus: Default::default(),
@@ -503,6 +507,7 @@ impl Player {
         }
 
         if victim.get_living_entity().is_some() {
+            self.enter_combat().await;
             let mut knockback_strength = 1.0;
             player_attack_sound(&pos, &world, attack_type).await;
             match attack_type {
@@ -643,6 +648,7 @@ impl Player {
         }
 
         self.tick_counter.fetch_add(1, Ordering::Relaxed);
+        self.finish_combat(false).await;
 
         if self.mining.load(Ordering::Relaxed) {
             let pos = self.mining_pos.lock().await;
@@ -912,6 +918,9 @@ impl Player {
 
                 self.set_client_loaded(false);
                 let uuid = self.gameprofile.id;
+                self.reset_camera(false).await;
+                self.finish_combat(true).await;
+                self.dismount().await;
                 current_world.remove_player(self, false).await;
                 *self.living_entity.entity.world.write().await = new_world.clone();
                 new_world.players.write().await.insert(uuid, self.clone());
@@ -966,6 +975,7 @@ impl Player {
 
             'after: {
                 let position = event.to;
+                self.reset_camera(false).await;
                 let i = self
                     .teleport_id_count
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1144,10 +1154,12 @@ impl Player {
     }
 
     async fn handle_killed(&self) {
+        self.finish_combat(true).await;
+        self.reset_camera(false).await;
         self.dismount().await;
         self.set_client_loaded(false);
         self.client
-            .send_packet_now(&CCombatDeath::new(
+            .enqueue_packet(&CCombatDeath::new(
                 self.entity_id().into(),
                 &TextComponent::text("noob"),
             ))
@@ -1171,7 +1183,11 @@ impl Player {
 
             'after: {
                 let gamemode = event.new_gamemode;
+                if gamemode != GameMode::Spectator {
+                    self.reset_camera(true).await;
+                }
                 self.gamemode.store(gamemode);
+                self.sync_player_attributes().await;
                 {
                     // Use another scope so that we instantly unlock `abilities`.
                     let mut abilities = self.abilities.lock().await;
@@ -1674,6 +1690,16 @@ impl EntityBase for Player {
             .map(|s| u32::from(super::enchanting::level(s, "protection")))
             .sum::<u32>()
             .min(20);
+        let combat = [
+            DamageType::PLAYER_ATTACK,
+            DamageType::MOB_ATTACK,
+            DamageType::MOB_PROJECTILE,
+            DamageType::ARROW,
+            DamageType::TRIDENT,
+            DamageType::FIREBALL,
+            DamageType::THROWN,
+        ]
+        .contains(&damage_type);
         let result = self
             .living_entity
             .damage(
@@ -1682,6 +1708,9 @@ impl EntityBase for Player {
             )
             .await;
         if result {
+            if combat {
+                self.enter_combat().await;
+            }
             let health = self.living_entity.health.load();
             if health <= 0.0 {
                 self.handle_killed().await;
@@ -1769,6 +1798,8 @@ impl Player {
                     "Invalid configuration acknowledgement".into(),
                 )));
             }
+            self.camera.store(None);
+            self.combat_time.lock().await.take();
             self.client.acknowledge_configuration(server).await?;
             self.finish_menu(server).await;
             return Ok(());
@@ -1795,6 +1826,12 @@ impl Player {
         }
         let mut payload = &packet.payload[..];
         match packet.id {
+            ids::PLAY_TELEPORT_TO_ENTITY => {
+                let target = payload.get_uuid()?;
+                if payload.is_empty() {
+                    self.spectator_teleport(server, target).await;
+                }
+            }
             ids::PLAY_EDIT_BOOK
             | ids::PLAY_CONTAINER_SLOT_STATE_CHANGED
             | ids::PLAY_PLACE_RECIPE
@@ -1980,12 +2017,23 @@ impl Player {
                 }
                 self.controls.store(i32::from(input), Ordering::Relaxed);
                 if input & 32 != 0 {
+                    self.reset_camera(true).await;
                     self.dismount().await;
                 }
             }
             SInteract::PACKET_ID => {
                 let msg = SInteract::read(payload)?;
-                if let Some(hand) = msg.hand {
+                if !self.has_client_loaded()
+                    || msg.hand.is_some_and(|h| !(0..=1).contains(&h.0))
+                    || msg
+                        .target_position
+                        .is_some_and(|v| ![v.x, v.y, v.z].into_iter().all(f32::is_finite))
+                {
+                    return Ok(());
+                }
+                if self.gamemode.load() != GameMode::Spectator
+                    && let Some(hand) = msg.hand
+                {
                     let cancelled = if let Some(point) = msg.target_position {
                         emit(PlayerInteractAtEntityEvent {
                             player: self.clone(),
@@ -2021,6 +2069,11 @@ impl Player {
                 })
                 .await;
             }
+            SPlayerPosition::PACKET_ID
+            | SPlayerPositionRotation::PACKET_ID
+            | SPlayerRotation::PACKET_ID
+            | SSetPlayerGround::PACKET_ID
+                if self.camera.load().is_some() => {}
             SPlayerPosition::PACKET_ID => {
                 self.handle_position(SPlayerPosition::read(payload)?).await;
             }

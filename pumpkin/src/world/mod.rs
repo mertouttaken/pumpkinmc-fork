@@ -393,6 +393,7 @@ impl World {
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
         for player in &ticking_players {
+            player.follow_camera().await;
             player.tick(server).await;
         }
 
@@ -822,6 +823,7 @@ impl World {
         }
         player.send_mobs(self).await;
         player.send_inventory().await;
+        player.sync_player_attributes().await;
         player.send_recipe_book().await;
     }
 
@@ -1362,6 +1364,7 @@ impl World {
     }
     pub async fn remove_entity(&self, entity: &Entity) {
         self.entities.write().await.remove(&entity.entity_uuid);
+        entity.release_leash(None).await;
         entity.forget_all().await;
     }
 

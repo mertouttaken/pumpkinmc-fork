@@ -5,7 +5,7 @@
 | ✅ 1 | Bağlantı, hareket ve dünya bilgileri   | 16    |
 | ✅ 2 | Oturum, eklentiler ve kaynak paketleri | 21    |
 | ✅ 3 | Envanter, menüler ve tarifler          | 26    |
-| 4   | Entity, araçlar ve kamera              | 17    |
+| ✅ 4 | Entity, araçlar ve kamera              | 17    |
 | 5   | Sohbet, TAB ve scoreboard              | 13    |
 | 6   | Dünya, yönetim ve tanılama             | 22    |
 | 7   | İstatistikler ve ilerlemeler           | 7     |
@@ -14,9 +14,9 @@ Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 k
 
 ## Devralacak geliştirici için
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. İlk üç faz kodlandı. Faz 4–7 için 59 kayıt bekliyor. Bunların 43’ü eksik, 16’sı kısmi.
+Minecraft Java 1.21.4, protokol 769, dal `master`. İlk dört faz kodlandı. Faz 5–7 için 42 kayıt bekliyor. Bunların 30’u eksik, 12’si kısmi.
 
-**Başlangıç noktası** — Faz 4’te varlık takibi, araçlar ve kamerayla devam et. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+**Başlangıç noktası** — Faz 5’te sohbet, oyuncu listesi ve skorlarla devam et. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
 
 Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
 
@@ -122,23 +122,29 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 | Yön | Aşama | ID | Paket | Başlangıç | Durum |
 |---|---|---|---|---|---|
-| Sunucuya | play | `0x18` | `interact` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x20` | `move_vehicle` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x28` | `player_command` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x3B` | `teleport_to_entity` | Eksik | Bekliyor |
-| İstemciye | play | `0x00` | `bundle_delimiter` | Eksik | Bekliyor |
-| İstemciye | play | `0x20` | `entity_position_sync` | Eksik | Bekliyor |
-| İstemciye | play | `0x31` | `move_minecart_along_track` | Eksik | Bekliyor |
-| İstemciye | play | `0x33` | `move_vehicle` | Eksik | Bekliyor |
-| İstemciye | play | `0x3C` | `player_combat_end` | Eksik | Bekliyor |
-| İstemciye | play | `0x3D` | `player_combat_enter` | Eksik | Bekliyor |
-| İstemciye | play | `0x41` | `player_look_at` | Eksik | Bekliyor |
-| İstemciye | play | `0x43` | `player_rotation` | Eksik | Bekliyor |
-| İstemciye | play | `0x57` | `set_camera` | Eksik | Bekliyor |
-| İstemciye | play | `0x5E` | `set_entity_link` | Eksik | Bekliyor |
-| İstemciye | play | `0x6E` | `sound_entity` | Kısmi | Bekliyor |
-| İstemciye | play | `0x7C` | `update_attributes` | Eksik | Bekliyor |
-| İstemciye | play | `0x80` | `projectile_power` | Eksik | Bekliyor |
+| Sunucuya | play | `0x18` | `interact` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x20` | `move_vehicle` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x28` | `player_command` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x3B` | `teleport_to_entity` | Eksik | Kodlandı |
+| İstemciye | play | `0x00` | `bundle_delimiter` | Eksik | Kodlandı |
+| İstemciye | play | `0x20` | `entity_position_sync` | Eksik | Kodlandı |
+| İstemciye | play | `0x31` | `move_minecart_along_track` | Eksik | Kodlandı |
+| İstemciye | play | `0x33` | `move_vehicle` | Eksik | Kodlandı |
+| İstemciye | play | `0x3C` | `player_combat_end` | Eksik | Kodlandı |
+| İstemciye | play | `0x3D` | `player_combat_enter` | Eksik | Kodlandı |
+| İstemciye | play | `0x41` | `player_look_at` | Eksik | Kodlandı |
+| İstemciye | play | `0x43` | `player_rotation` | Eksik | Kodlandı |
+| İstemciye | play | `0x57` | `set_camera` | Eksik | Kodlandı |
+| İstemciye | play | `0x5E` | `set_entity_link` | Eksik | Kodlandı |
+| İstemciye | play | `0x6E` | `sound_entity` | Kısmi | Kodlandı |
+| İstemciye | play | `0x7C` | `update_attributes` | Eksik | Kodlandı |
+| İstemciye | play | `0x80` | `projectile_power` | Eksik | Kodlandı |
+
+[Varlık eşitleme](../pumpkin/src/entity/sync.rs), [araç hareketi](../pumpkin/src/entity/riding.rs) ve [paket tanımları](../pumpkin-protocol/src/client/play/tracking.rs) üzerinden 17 paket yolu bağlandı. Doğma paketleri `bundle_delimiter` ile atomik kuyruk öğesi olarak gönderilir.
+
+**Kapsam sınırları** — İzleyici kamerası hedef öldüğünde, ayrıldığında, oyun modu değiştiğinde veya ışınlanmada oyuncuya döner. Kayış bağlantıları çalışma zamanında izlenir, dünya kaydında kalıcı tutulmaz. `move_minecart_along_track`, `minecart_improvements` yapılandırma bayrağı etkinken gönderilir. Nitelik eşitlemesi canlı varlıklarda `max_health`, oyuncuda `block_interaction_range` ve `max_health` alanlarını kapsar.
+
+**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 
 ## Faz 5 · Sohbet, oyuncu listesi ve skorlar (13)
 

@@ -1,6 +1,6 @@
 # Minecraft Java 1.21.4 paket denetimi
 
-Pumpkin çatalı • Protokol 769 • 14 Aralık 2026
+Pumpkin çatalı • Protokol 769 • 15 Aralık 2026
 
 [Kimlik listesi](../assets/packets.json) içindeki 234 yön, aşama ve paket birleşimi incelendi. İstemciden sunucuya 78, sunucudan istemciye 156 kayıt var. El sıkışma aşamasında yalnızca istemci paket gönderir. Sayımlar kaynak koduna dayanır. Fazların başlangıç durumları [uygulama planında](packet-phases.md) korunur. Tüm paketler için uçtan uca test yapılmadı.
 
@@ -19,12 +19,12 @@ Pumpkin çatalı • Protokol 769 • 14 Aralık 2026
 | Sunucuya | status | 2 | 0 | 0 | 2 |
 | Sunucuya | login | 5 | 0 | 0 | 5 |
 | Sunucuya | config | 8 | 0 | 0 | 8 |
-| Sunucuya | play | 40 | 8 | 14 | 62 |
+| Sunucuya | play | 44 | 5 | 13 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
 | İstemciye | login | 6 | 0 | 0 | 6 |
 | İstemciye | config | 16 | 0 | 1 | 17 |
-| İstemciye | play | 95 | 8 | 28 | 131 |
-| **Toplam** | Tümü | 175 | 16 | 43 | 234 |
+| İstemciye | play | 108 | 7 | 16 | 131 |
+| **Toplam** | Tümü | 192 | 12 | 30 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -113,7 +113,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x15` | `debug_sample_subscription` | · | Eksik | İşleyici yok |
 | `0x16` | `edit_book` | · | Bağlı | edit_book · net/menus.rs — Elde tutulan yazılabilir kitap, sayfa sınırları ve imza. |
 | `0x17` | `entity_tag_query` | `query_entity_nbt` | Eksik | İşleyici yok |
-| `0x18` | `interact` | `use_entity` | Kısmi | `SInteract` · `entity/player.rs` — Saldırı ve etkileşim yolları var, izleyici kamerası eksik. |
+| `0x18` | `interact` | `use_entity` | Bağlı | `SInteract` · `net/packet/play.rs` — Saldırı menzili, el/hedef doğrulaması ve izleyici kamerası bağlama. |
 | `0x19` | `jigsaw_generate` | `generate_structure` | Eksik | İşleyici yok |
 | `0x1A` | `keep_alive` | · | Bağlı | `SKeepAlive` · `entity/player.rs` |
 | `0x1B` | `lock_difficulty` | · | Eksik | İşleyici yok |
@@ -121,7 +121,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x1D` | `move_player_pos_rot` | `position_look` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
 | `0x1E` | `move_player_rot` | `look` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
 | `0x1F` | `move_player_status_only` | `flying` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
-| `0x20` | `move_vehicle` | `vehicle_move` | Kısmi | `SVehicleMove` · `entity/player.rs` — Tekneler ve eyerli at türleriyle sınırlı. |
+| `0x20` | `move_vehicle` | `vehicle_move` | Bağlı | `SVehicleMove` · `entity/riding.rs` — Adımlı çarpışma, zemin denetimi ve araç konumu düzeltmesi. |
 | `0x21` | `paddle_boat` | `steer_boat` | Bağlı | `PlayerBoatPaddleEvent` · `entity/player.rs` |
 | `0x22` | `pick_item_from_block` | · | Bağlı | handle_pick_item_from_block · net/packet/play.rs — Erişim ve envanter denetimi, yaratıcı modda spawner türü. |
 | `0x23` | `pick_item_from_entity` | · | Bağlı | handle_pick_item_from_entity · net/packet/play.rs — Çerçeve içeriği, araçlar ve desteklenen varlıkların eşya karşılıkları. |
@@ -129,7 +129,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x25` | `place_recipe` | `craft_recipe_request` | Bağlı | place_recipe · net/recipes.rs — 2×2 ve 3×3 üretim, miktar denetimi ve eksik malzeme önizlemesi. |
 | `0x26` | `player_abilities` | `abilities` | Bağlı | `SPlayerAbilities` · `entity/player.rs` |
 | `0x27` | `player_action` | `block_dig` | Kısmi | `SPlayerAction` · `entity/player.rs` — Kazma ve eşya işlemleri var. Kazma doğrulamasında açık işler bulunuyor. |
-| `0x28` | `player_command` | `entity_action` | Kısmi | `SPlayerCommand` · `entity/player.rs` — Eğilme, koşma ve süzülme var, at zıplaması boş. |
+| `0x28` | `player_command` | `entity_action` | Bağlı | `SPlayerCommand` · `net/packet/play.rs` — Eğilme, kamera çıkışı, koşma, süzülme ve at zıplaması. |
 | `0x29` | `player_input` | · | Bağlı | `SPlayerInput` · `entity/player.rs` |
 | `0x2A` | `player_loaded` | · | Bağlı | `SPlayerLoaded` · `entity/player.rs` |
 | `0x2B` | `pong` | · | Kısmi | `PlayerPongEvent` · `entity/player.rs` — PlayerPongEvent yayımlanıyor, bekleyen istekle eşleşme yok. |
@@ -148,7 +148,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x38` | `set_structure_block` | `update_structure_block` | Eksik | İşleyici yok |
 | `0x39` | `sign_update` | `update_sign` | Bağlı | `SUpdateSign` · `entity/player.rs` |
 | `0x3A` | `swing` | `arm_animation` | Bağlı | `SSwingArm` · `entity/player.rs` |
-| `0x3B` | `teleport_to_entity` | `spectate` | Eksik | İşleyici yok |
+| `0x3B` | `teleport_to_entity` | `spectate` | Bağlı | `spectator_teleport` · `entity/sync.rs` — İzleyici hedef varlığa/oyuncuya boyutlar arası ışınlanma. |
 | `0x3C` | `use_item_on` | `block_place` | Bağlı | handle_use_item_on · net/packet/play.rs — El, konum, erişim ve kullanılan yığının denetimi. |
 | `0x3D` | `use_item` | · | Bağlı | handle_use_item · net/packet/play.rs — Elde tutulan eşya, yazılı kitap ve bekleme süresi. |
 
@@ -196,7 +196,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 
 | Kimlik | Kayıt adı | Şema karşılığı | Durum | Kanıt veya sınır |
 |---|---|---|---|---|
-| `0x00` | `bundle_delimiter` | · | Eksik | Gönderim bulunamadı |
+| `0x00` | `bundle_delimiter` | · | Bağlı | `CBundleDelimiter` · `net/mod.rs` — Atomik doğma paketi grubu (`Client::spawn_bundle`). |
 | `0x01` | `add_entity` | `spawn_entity` | Bağlı | `CSpawnEntity` · `entity/mod.rs` |
 | `0x02` | `add_experience_orb` | `spawn_entity_experience_orb` | Bağlı | `CSpawnExperienceOrb` · `entity/experience_orb.rs` |
 | `0x03` | `animate` | `animation` | Bağlı | `CEntityAnimation` · `net/packet/play.rs` |
@@ -228,7 +228,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x1D` | `disconnect` | `kick_disconnect` | Bağlı | `CPlayDisconnect` · `entity/player.rs` |
 | `0x1E` | `disguised_chat` | `profileless_chat` | Bağlı | `CDisguisedChatMessage` · `entity/player.rs` |
 | `0x1F` | `entity_event` | `entity_status` | Bağlı | `CEntityStatus` · `world/mod.rs` |
-| `0x20` | `entity_position_sync` | `sync_entity_position` | Eksik | Gönderim bulunamadı |
+| `0x20` | `entity_position_sync` | `sync_entity_position` | Bağlı | `CPositionSync` · `entity/sync.rs` — Doğma paketi grubunda tam konum, hız ve yön eşitlemesi. |
 | `0x21` | `explode` | `explosion` | Bağlı | `CExplosion` · `world/mod.rs` |
 | `0x22` | `forget_level_chunk` | `unload_chunk` | Bağlı | `CUnloadChunk` · `entity/player.rs` |
 | `0x23` | `game_event` | `game_state_change` | Bağlı | `CGameEvent` · `entity/player.rs` |
@@ -245,9 +245,9 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x2E` | `merchant_offers` | `trade_list` | Bağlı | COffers · net/menus.rs — Köylü ve gezgin tüccar için iki örnek teklif, menü başına kullanım sayısı. |
 | `0x2F` | `move_entity_pos` | `rel_entity_move` | Bağlı | `CUpdateEntityPos` · `net/packet/play.rs` |
 | `0x30` | `move_entity_pos_rot` | `entity_move_look` | Bağlı | `CUpdateEntityPosRot` · `net/packet/play.rs` |
-| `0x31` | `move_minecart_along_track` | `move_minecart` | Eksik | Gönderim bulunamadı |
+| `0x31` | `move_minecart_along_track` | `move_minecart` | Bağlı | `CMinecartSteps` · `entity/riding.rs` — `minecart_improvements` etkinken ray adım eşitlemesi. |
 | `0x32` | `move_entity_rot` | `entity_look` | Bağlı | `CUpdateEntityRot` · `entity/mod.rs` |
-| `0x33` | `move_vehicle` | `vehicle_move` | Eksik | Gönderim bulunamadı |
+| `0x33` | `move_vehicle` | `vehicle_move` | Bağlı | `CVehicleCorrection` · `entity/riding.rs` — Geçersiz hareket, iptal ve at zıplamasında araç düzeltmesi. |
 | `0x34` | `open_book` | · | Bağlı | CBook · net/packet/play.rs — Yazılı kitabı ilgili elde açar. |
 | `0x35` | `open_screen` | `open_window` | Bağlı | `COpenScreen` · `net/container.rs` |
 | `0x36` | `open_sign_editor` | `open_sign_entity` | Bağlı | `COpenSignEditor` · `net/packet/play.rs` |
@@ -256,14 +256,14 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x39` | `place_ghost_recipe` | `craft_recipe_response` | Bağlı | CGhost · net/recipes.rs — Yerleştirilemeyen tarifin önizlemesi. |
 | `0x3A` | `player_abilities` | `abilities` | Bağlı | `CPlayerAbilities` · `entity/player.rs` |
 | `0x3B` | `player_chat` | · | Kısmi | `CPlayerChatMessage` · `net/packet/play.rs` — Önceki mesajların zinciri tamamlanmıyor. |
-| `0x3C` | `player_combat_end` | `end_combat_event` | Eksik | Gönderim bulunamadı |
-| `0x3D` | `player_combat_enter` | `enter_combat_event` | Eksik | Gönderim bulunamadı |
+| `0x3C` | `player_combat_end` | `end_combat_event` | Bağlı | `CCombatEnd` · `entity/sync.rs` — Zaman aşımı, ölüm ve dünya değişiminde savaş bitişi. |
+| `0x3D` | `player_combat_enter` | `enter_combat_event` | Bağlı | `CCombatEnter` · `entity/sync.rs` — Saldırı ve savaş hasarında savaş başlangıcı. |
 | `0x3E` | `player_combat_kill` | `death_combat_event` | Bağlı | `CCombatDeath` · `entity/player.rs` |
 | `0x3F` | `player_info_remove` | `player_remove` | Bağlı | `CRemovePlayerInfo` · `world/mod.rs` |
 | `0x40` | `player_info_update` | `player_info` | Kısmi | `CPlayerInfoUpdate` · `entity/player.rs` — Gecikme, görünen isim, sıra ve sohbet başlatma dalları todo! içeriyor. |
-| `0x41` | `player_look_at` | `face_player` | Eksik | Gönderim bulunamadı |
+| `0x41` | `player_look_at` | `face_player` | Bağlı | `CLookAt` · `entity/sync.rs` — İzleyici kamerası hedef varlığa odaklanırken bakış hizalama. |
 | `0x42` | `player_position` | `position` | Bağlı | `CPlayerPosition` · `entity/player.rs` |
-| `0x43` | `player_rotation` | · | Eksik | Gönderim bulunamadı |
+| `0x43` | `player_rotation` | · | Bağlı | `CPlayerRotation` · `entity/sync.rs` — İzleyici kamerası sıfırlanırken oyuncu yönü eşitlemesi. |
 | `0x44` | `recipe_book_add` | · | Bağlı | CRecipes · net/recipes.rs — Girişte üretim kataloğu ve görünürlük değişikliği. |
 | `0x45` | `recipe_book_remove` | · | Bağlı | CForgetRecipe · net/recipes.rs — Rust eklentilerinde Player::set_recipe_visible ile kaldırma. |
 | `0x46` | `recipe_book_settings` | · | Bağlı | CBookSettings · net/recipes.rs — Girişte ve ayar değişikliğinde sekiz bayrak. |
@@ -283,14 +283,14 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x54` | `set_border_size` | `world_border_size` | Bağlı | `CSetBorderSize` · `world/border.rs` |
 | `0x55` | `set_border_warning_delay` | `world_border_warning_delay` | Bağlı | `CSetBorderWarningDelay` · `world/border.rs` |
 | `0x56` | `set_border_warning_distance` | `world_border_warning_reach` | Bağlı | `CSetBorderWarningDistance` · `world/border.rs` |
-| `0x57` | `set_camera` | `camera` | Eksik | Gönderim bulunamadı |
+| `0x57` | `set_camera` | `camera` | Bağlı | `CCamera` · `entity/sync.rs` — İzleyici kamerası bağlama, takip ve hedef kaybında sıfırlama. |
 | `0x58` | `set_chunk_cache_center` | `update_view_position` | Bağlı | `CCenterChunk` · `world/chunker.rs` |
 | `0x59` | `set_chunk_cache_radius` | `update_view_distance` | Bağlı | CChunkRadius girişte ve etkin izleme mesafesi değiştiğinde gönderilir. |
 | `0x5A` | `set_cursor_item` | · | Bağlı | CCursor · net/menus.rs — Tıklama ve iptal sonrası sunucu imleci. |
 | `0x5B` | `set_default_spawn_position` | `spawn_position` | Bağlı | CSpawnPosition dünya doğma noktasını ve açısını iletir. |
 | `0x5C` | `set_display_objective` | `scoreboard_display_objective` | Bağlı | `CDisplayObjective` · `world/scoreboard.rs` |
 | `0x5D` | `set_entity_data` | `entity_metadata` | Bağlı | `CSetEntityMetadata` · `entity/mod.rs` |
-| `0x5E` | `set_entity_link` | `attach_entity` | Eksik | Gönderim bulunamadı |
+| `0x5E` | `set_entity_link` | `attach_entity` | Bağlı | `CEntityLink` · `entity/sync.rs` — Hayvan kayışı bağlama, çözme ve doğma grubu eşitlemesi. |
 | `0x5F` | `set_entity_motion` | `entity_velocity` | Bağlı | `CEntityVelocity` · `entity/combat.rs` |
 | `0x60` | `set_equipment` | `entity_equipment` | Bağlı | `CSetEquipment` · `entity/living.rs` |
 | `0x61` | `set_experience` | `experience` | Bağlı | `CSetExperience` · `entity/player.rs` |
@@ -306,7 +306,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x6B` | `set_time` | `update_time` | Bağlı | `CUpdateTime` · `entity/player.rs` |
 | `0x6C` | `set_title_text` | · | Bağlı | `CTitleText` · `entity/player.rs` |
 | `0x6D` | `set_titles_animation` | `set_title_time` | Eksik | Gönderim bulunamadı |
-| `0x6E` | `sound_entity` | `entity_sound_effect` | Kısmi | `CEntitySoundEffect` — Tür tanımlı, bu aşamada gönderim çağrısı bulunamadı. |
+| `0x6E` | `sound_entity` | `entity_sound_effect` | Bağlı | `CEntitySoundEffect` · `entity/mod.rs` — İzlenen varlık sesleri (`Entity::play_sound`). |
 | `0x6F` | `sound` | `sound_effect` | Bağlı | `CSoundEffect` · `entity/player.rs` |
 | `0x70` | `start_configuration` | · | Bağlı | `Client::start_configuration` · `net/mod.rs` |
 | `0x71` | `stop_sound` | · | Bağlı | `CStopSound` · `entity/player.rs` |
@@ -320,10 +320,10 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x79` | `ticking_step` | `step_tick` | Eksik | Gönderim bulunamadı |
 | `0x7A` | `transfer` | · | Bağlı | `CTransfer` · `command/commands/transfer.rs` |
 | `0x7B` | `update_advancements` | `advancements` | Eksik | Gönderim bulunamadı |
-| `0x7C` | `update_attributes` | `entity_update_attributes` | Eksik | Gönderim bulunamadı |
+| `0x7C` | `update_attributes` | `entity_update_attributes` | Bağlı | `CAttributes` · `entity/sync.rs` — Varlık `max_health` ve oyuncu etkileşim/can nitelikleri. |
 | `0x7D` | `update_mob_effect` | `entity_effect` | Bağlı | `CUpdateMobEffect` · `entity/player.rs` |
 | `0x7E` | `update_recipes` | `declare_recipes` | Bağlı | CRecipeInputs · net/recipes.rs — Dört pişirme türünün malzemeleri. Taş kesici listesi boş. |
 | `0x7F` | `update_tags` | `tags` | Eksik | Gönderim bulunamadı |
-| `0x80` | `projectile_power` | `set_projectile_power` | Eksik | Gönderim bulunamadı |
+| `0x80` | `projectile_power` | `set_projectile_power` | Bağlı | `CProjectilePower` · `entity/sync.rs` — Küçük ateş topu doğma grubunda ivme bildirimi. |
 | `0x81` | `custom_report_details` | · | Bağlı | `SessionAction::ReportDetails` · `net/session.rs` |
 | `0x82` | `server_links` | · | Bağlı | `Client::send_play_links` · `net/packet/login.rs` |

@@ -116,6 +116,7 @@ impl EntityBase for MobEntity {
         if living.health.load() <= 0.0 {
             // LivingEntity increments death_time once per tick until removal.
             if living.death_time.load(Relaxed) == 1 {
+                living.entity.release_leash(None).await;
                 if super::riding::vehicle(living.entity.entity_type.resource_name)
                     || super::animals::horse(living.entity.entity_type.resource_name)
                 {
@@ -204,6 +205,7 @@ impl EntityBase for MobEntity {
             super::ai::goal::target_goal::detonate(self, server).await;
             return;
         }
+        self.follow_leash().await;
         let mut navigator = self.navigator.lock().await;
         navigator.tick(&self.living_entity).await;
     }

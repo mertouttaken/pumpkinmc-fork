@@ -450,8 +450,8 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
     let e = mob.get_entity();
     let world = e.world.read().await.clone();
     let pos = e.pos.load();
-    e.remove().await;
     e.play_sound(Sound::EntityGenericExplode).await;
+    e.remove().await;
     for p in world.get_nearby_players(pos, 6.).await.into_values() {
         if eligible(&p)
             && visible(

@@ -29,6 +29,7 @@ pub struct Ride {
     pub ticks: u32,
     pub last_move: Option<(i32, Vector3<f64>)>,
     pub fuel: u32,
+    jumping: bool,
 }
 pub fn boat(n: &str) -> bool {
     n.ends_with("_boat") || n.ends_with("_raft")
@@ -321,6 +322,7 @@ impl Player {
         }
         ride.seats.push(self.entity_id());
         ride.ticks = 0;
+        ride.jumping = false;
         ride.last_move = None;
         ride.sync(e).await;
     }
@@ -335,17 +337,77 @@ async fn horse_flags(e: &Entity, a: &Animal) {
 }
 
 impl Player {
-    pub async fn move_vehicle(self: &Arc<Self>, p: pumpkin_protocol::server::play::SVehicleMove) {
+    async fn correct_vehicle(&self, e: &Entity) {
+        self.client
+            .enqueue_packet(
+                &pumpkin_protocol::client::play::tracking::CVehicleCorrection {
+                    position: super::sync::coords(e.pos.load()),
+                    yaw: e.yaw.load(),
+                    pitch: e.pitch.load(),
+                },
+            )
+            .await;
+    }
+    pub(crate) async fn horse_jump(&self, charge: Option<i32>) {
         let id = self.riding.load(Relaxed);
-        if id < 0
-            || !p.yaw.is_finite()
-            || !p.pitch.is_finite()
-            || !(p.x.abs() < 3e7 && p.z.abs() < 3e7 && p.y.abs() < 2048.)
-        {
+        if id < 0 || self.gamemode.load() == GameMode::Spectator {
             return;
         }
         let world = self.world().await;
         let Some(target) = world.get_entity_by_id(id).await else {
+            return;
+        };
+        let e = target.get_entity();
+        let Some(m) = target.mob() else {
+            return;
+        };
+        if !horse(e.entity_type.resource_name) || !m.animal.lock().await.saddle {
+            return;
+        }
+        let mut ride = m.ride.lock().await;
+        if ride.seats.first() != Some(&self.entity_id()) {
+            return;
+        }
+        // Release ends charging. An ongoing jump ends only on server-side landing.
+        let Some(power) = charge else {
+            ride.last_move = None;
+            return;
+        };
+        if !(0..=100).contains(&power)
+            || ride.jumping
+            || !e.on_ground.load(Relaxed)
+            || self.controls.load(Relaxed) & 16 == 0
+        {
+            return;
+        }
+        let strength = if power >= 90 {
+            1.0
+        } else {
+            0.4 + 0.4 * f64::from(power) / 90.
+        };
+        let yaw = f64::from(e.yaw.load()).to_radians();
+        let forward = if self.controls.load(Relaxed) & 1 != 0 {
+            0.4 * strength
+        } else {
+            0.
+        };
+        ride.jumping = true;
+        e.on_ground.store(false, Relaxed);
+        e.set_velocity(Vector3::new(
+            -yaw.sin() * forward,
+            0.7 * strength,
+            yaw.cos() * forward,
+        ))
+        .await;
+    }
+    pub async fn move_vehicle(self: &Arc<Self>, p: pumpkin_protocol::server::play::SVehicleMove) {
+        let id = self.riding.load(Relaxed);
+        if id < 0 || !self.has_client_loaded() {
+            return;
+        }
+        let world = self.world().await;
+        let Some(target) = world.get_entity_by_id(id).await else {
+            self.dismount().await;
             return;
         };
         let Some(m) = target.mob() else {
@@ -356,61 +418,82 @@ impl Player {
         if !boat(name) && !(horse(name) && m.animal.lock().await.saddle) {
             return;
         }
-        let mut ride = m.ride.lock().await;
-        if ride.seats.first() != Some(&self.entity_id()) {
+        {
+            let ride = m.ride.lock().await;
+            if ride.seats.first() != Some(&self.entity_id()) || ride.jumping {
+                return;
+            }
+        }
+        if !p.yaw.is_finite()
+            || !p.pitch.is_finite()
+            || !(p.x.abs() < 3e7 && p.z.abs() < 3e7 && p.y.abs() < 2048.)
+        {
+            self.correct_vehicle(e).await;
             return;
         }
-        let mut pos = Vector3::new(p.x, p.y, p.z);
-        let now = self.tick_counter.load(Relaxed);
         let start = e.pos.load();
-        drop(ride);
+        let requested = Vector3::new(p.x, p.y, p.z);
         let ev = crate::plugin::emit(crate::plugin::gameplay::RidableMoveEvent {
             player: self.clone(),
             vehicle: id,
             from: start,
-            to: pos,
+            to: requested,
             cancelled: false,
         })
         .await;
-        if ev.cancelled {
-            e.teleport(start, e.yaw.load(), e.pitch.load()).await;
-            return;
-        }
-        pos = ev.to;
-        if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
-            return;
-        }
+        let pos = ev.to;
         let mut ride = m.ride.lock().await;
-        if ride.seats.first() != Some(&self.entity_id()) {
-            return;
-        }
-        let (_, origin) = *ride.last_move.get_or_insert((now, start));
-        if ride.last_move.unwrap().0 != now {
-            ride.last_move = Some((now, start));
-        }
-        let base = ride.last_move.map_or(origin, |v| v.1);
-        if (base.x - pos.x).hypot(base.z - pos.z) > 1.5
-            || pos.y - base.y > 1.3
-            || base.y - pos.y > 4.0
+        if self.riding.load(Relaxed) != id
+            || ride.seats.first() != Some(&self.entity_id())
+            || ride.jumping
         {
             return;
         }
-        for f in [0.5, 1.] {
+        let now = self.tick_counter.load(Relaxed);
+        if ride.last_move.is_none_or(|(tick, _)| tick != now) {
+            ride.last_move = Some((now, start));
+        }
+        let base = ride.last_move.map_or(start, |v| v.1);
+        if ev.cancelled
+            || !(pos.x.abs() < 3e7 && pos.z.abs() < 3e7 && pos.y.abs() < 2048.)
+            || (base.x - pos.x).hypot(base.z - pos.z) > 1.5
+            || pos.y - base.y > 1.3
+            || base.y - pos.y > 4.0
+        {
+            drop(ride);
+            self.correct_vehicle(e).await;
+            return;
+        }
+        let delta = pos.sub(&start);
+        let steps = (delta.length() * 2.).ceil().clamp(1., 20.) as usize;
+        for i in 1..=steps {
+            let f = i as f64 / steps as f64;
             let at = BlockPos::floored(
-                start.x + (pos.x - start.x) * f,
-                start.y + (pos.y - start.y) * f + 0.55,
-                start.z + (pos.z - start.z) * f,
+                start.x + delta.x * f,
+                start.y + delta.y * f + 0.55,
+                start.z + delta.z * f,
             );
             if !world
                 .get_block_state(&at)
                 .await
                 .is_ok_and(|s| s.collision_shapes.is_empty())
             {
+                drop(ride);
+                self.correct_vehicle(e).await;
                 return;
             }
         }
-        e.on_ground.store(p.ground, Relaxed);
-        e.teleport(pos, p.yaw, p.pitch).await;
+        let ground = p.ground
+            && world
+                .get_block_state(&BlockPos::floored(pos.x, pos.y - 0.05, pos.z))
+                .await
+                .is_ok_and(|s| !s.collision_shapes.is_empty());
+        e.on_ground.store(ground, Relaxed);
+        e.teleport(pos, p.yaw, p.pitch.clamp(-90., 90.)).await;
+        drop(ride);
+        if requested != pos {
+            self.correct_vehicle(e).await;
+        }
     }
 }
 impl MobEntity {
@@ -489,6 +572,11 @@ impl MobEntity {
             let Some(p) = passengers.first() else {
                 return false;
             };
+            if r.jumping {
+                self.navigator.lock().await.move_body(e, 0.08, true).await;
+                r.jumping = !e.on_ground.load(Relaxed);
+                p.correct_vehicle(e).await;
+            }
             if a.owner.is_none() && r.ticks % 60 == 0 {
                 let ok = rand::random::<u8>() % 100 < a.temper;
                 if ok {
@@ -641,6 +729,25 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
     }
     speed *= if p.is_some() { 0.997 } else { 0.96 };
     r.velocity = (speed * dx, speed * dz);
-    e.teleport(next, (-dx).atan2(dz).to_degrees() as f32, 0.)
+    let yaw = (-dx).atan2(dz).to_degrees() as f32;
+    if pumpkin_config::advanced_config().minecart_improvements {
+        let movement = next.sub(&pos);
+        e.set_pos(next);
+        e.set_rotation(yaw, 0.);
+        e.tracked(
+            &world,
+            &pumpkin_protocol::client::play::tracking::CMinecartSteps {
+                id: e.entity_id.into(),
+                count: 1.into(),
+                position: super::sync::coords(next),
+                motion: super::sync::coords(movement),
+                yaw: (yaw * 256. / 360.).floor().rem_euclid(256.) as u8,
+                pitch: 0,
+                weight: (movement.length() as f32).max(1e-4),
+            },
+        )
         .await;
+    } else {
+        e.teleport(next, yaw, 0.).await;
+    }
 }

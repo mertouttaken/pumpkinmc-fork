@@ -350,7 +350,10 @@ impl Client {
         let id = rand::random::<i32>();
         *self.config_ping.lock().await = Some((id, std::time::Instant::now()));
         self.send_control(&CConfigPing { id }).await;
-        self.send_control(&CEnabledFeatures).await;
+        self.send_control(&CEnabledFeatures {
+            minecart_improvements: pumpkin_config::advanced_config().minecart_improvements,
+        })
+        .await;
         self.send_control(&server.get_branding()).await;
 
         if advanced_config().server_links.enabled {

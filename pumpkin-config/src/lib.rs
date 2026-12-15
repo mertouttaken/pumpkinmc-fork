@@ -88,6 +88,8 @@ pub fn advanced_config() -> &'static AdvancedConfiguration {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct AdvancedConfiguration {
+    /// Enable the 1.21.4 experimental minecart interpolation protocol.
+    pub minecart_improvements: bool,
     pub spawn_limits: SpawnLimits,
     pub spawner: SpawnerSettings,
     pub chunk_mob_limits: ChunkMobLimits,

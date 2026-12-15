@@ -1,11 +1,10 @@
 use pumpkin_data::{packet::clientbound::PLAY_SOUND_ENTITY, sound::SoundCategory};
 use pumpkin_macros::packet;
-use serde::Deserialize;
+use serde::Serialize;
 
 use crate::{IdOr, SoundEvent, VarInt};
 
-#[allow(dead_code)]
-#[derive(Deserialize)]
+#[derive(Serialize)]
 #[packet(PLAY_SOUND_ENTITY)]
 pub struct CEntitySoundEffect {
     sound_event: IdOr<SoundEvent>,
@@ -13,7 +12,7 @@ pub struct CEntitySoundEffect {
     entity_id: VarInt,
     volume: f32,
     pitch: f32,
-    seed: f64,
+    seed: i64,
 }
 
 impl CEntitySoundEffect {
@@ -24,7 +23,7 @@ impl CEntitySoundEffect {
         entity_id: VarInt,
         volume: f32,
         pitch: f32,
-        seed: f64,
+        seed: i64,
     ) -> Self {
         Self {
             sound_event,

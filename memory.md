@@ -71,3 +71,12 @@
 - Validate the current window and its reach before processing menu actions. On close, return the cursor and temporary inputs. Keep preview slots out of saves and refunds. Preserve item component patches when moving or dropping stacks.
 - Player NBT stores the four recipe book settings and the seen and hidden display IDs. IDs refer to the order of assets/recipes.json. Native plugins can call Player::set_recipe_visible to hide or restore an entry.
 - The book covers ordinary shaped and shapeless crafting. Trade offers are fixed per menu. Beacon effects apply to the payer for a limited time. Crafter toggles are local to the open menu. See docs/packet-phases.md for remaining gameplay limitations.
+
+## Protocol 769 phase 4
+
+- The packet audit now lists 192 wired, 12 partial and 30 missing entries. The remaining three phases contain 42 entries.
+- Entity spawn frames send atomically inside `bundle_delimiter` via `Outgoing::Bundle`. `CURRENT_ID` starts at 1 so entity ID 0 remains reserved for `set_entity_link` detach.
+- Spectator camera tracking resets on sneak/input, target loss, death, gamemode change, world transfer and `request_teleport`. `SInteract` validates client load, hand range, finite target coordinates and spectator state before emitting interact events.
+- `Entity::play_sound` sends `CEntitySoundEffect` to tracked viewers (`i64` seed). Detonation plays explosion sound before removing the entity so viewers receive it.
+- `move_minecart_along_track` is gated behind `advanced_config().minecart_improvements` (advertised in `CEnabledFeatures`) and clamps step weight above zero.
+- Phase 4 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.

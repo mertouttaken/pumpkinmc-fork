@@ -18,6 +18,13 @@ pub(super) struct Tracker {
     metadata: Mutex<HashMap<u8, Vec<u8>>>,
 }
 impl Entity {
+    pub(crate) fn tracked_by(&self, p: &Player) -> bool {
+        self.tracker
+            .viewers
+            .lock()
+            .unwrap()
+            .contains_key(&p.client.id)
+    }
     pub(crate) fn forget_viewer(&self, id: usize) {
         self.tracker.viewers.lock().unwrap().remove(&id);
     }
@@ -85,7 +92,10 @@ impl Entity {
 }
 fn visible(e: &Entity, p: &Player, tracked: bool) -> bool {
     let cfg = &advanced_config().entity_tracking_range;
-    if !cfg.enabled || p.riding.load(std::sync::atomic::Ordering::Relaxed) == e.entity_id {
+    if !cfg.enabled
+        || p.camera.load() == Some((e.entity_uuid, e.entity_id))
+        || p.riding.load(std::sync::atomic::Ordering::Relaxed) == e.entity_id
+    {
         return true;
     }
     let here = p.position();
@@ -116,7 +126,14 @@ pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
         p.client.enqueue_packet(&packet).await;
         return;
     }
-    p.client.enqueue_packet(&e.create_spawn_packet()).await;
+    if !p
+        .client
+        .spawn_bundle(e.spawn_frames(t.get_living_entity().is_some()).await)
+        .await
+    {
+        e.forget_viewer(p.client.id);
+        return;
+    }
     if !replay {
         return;
     }
@@ -223,7 +240,8 @@ pub(crate) async fn active(t: &dyn EntityBase, tick: i64, players: &[Arc<Player>
     };
     let e = t.get_entity();
     let name = e.entity_type.resource_name;
-    if m.living_entity.health.load() <= 0.
+    if e.leash.lock().await.is_some()
+        || m.living_entity.health.load() <= 0.
         || !e.on_ground.load(std::sync::atomic::Ordering::Relaxed)
     {
         return true;

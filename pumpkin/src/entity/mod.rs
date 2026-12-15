@@ -48,6 +48,7 @@ pub mod living;
 pub mod mob;
 pub mod player;
 pub mod projectile;
+pub(crate) mod sync;
 pub mod tnt;
 pub mod tracker;
 pub mod use_item;
@@ -103,13 +104,15 @@ pub trait EntityBase: Send + Sync {
     fn get_living_entity(&self) -> Option<&LivingEntity>;
 }
 
-static CURRENT_ID: AtomicI32 = AtomicI32::new(0);
+// Entity link packets reserve holder ID zero for detach.
+static CURRENT_ID: AtomicI32 = AtomicI32::new(1);
 
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 pub struct Entity {
     tracker: tracker::Tracker,
     /// A unique identifier for the entity
     pub spawn_data: AtomicI32,
+    pub(crate) leash: tokio::sync::Mutex<Option<(i32, bool)>>,
     pub entity_id: EntityId,
     /// A persistent, unique identifier for the entity
     pub entity_uuid: uuid::Uuid,
@@ -174,6 +177,7 @@ impl Entity {
         Self {
             tracker: Default::default(),
             spawn_data: AtomicI32::new(0),
+            leash: Default::default(),
             entity_id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entity_uuid,
             entity_type,
@@ -432,11 +436,23 @@ impl Entity {
 
     /// Plays sound at this entity's position with the entity's sound category
     pub async fn play_sound(&self, sound: Sound) {
-        self.world
-            .read()
-            .await
-            .play_sound(sound, SoundCategory::Neutral, &self.pos.load())
-            .await;
+        let category = if self.entity_type == EntityType::PLAYER {
+            SoundCategory::Players
+        } else {
+            SoundCategory::Neutral
+        };
+        self.tracked(
+            &**self.world.read().await,
+            &pumpkin_protocol::client::play::CEntitySoundEffect::new(
+                pumpkin_protocol::IdOr::Id(sound as u32),
+                category,
+                self.entity_id.into(),
+                1.,
+                1.,
+                rand::random(),
+            ),
+        )
+        .await;
     }
 
     pub async fn send_meta_data<T>(&self, meta: &[Metadata<T>])

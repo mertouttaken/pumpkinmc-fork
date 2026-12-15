@@ -36,15 +36,25 @@ pub struct CConfigPing {
     pub id: i32,
 }
 #[pumpkin_macros::packet(CONFIG_UPDATE_ENABLED_FEATURES)]
-pub struct CEnabledFeatures;
+pub struct CEnabledFeatures {
+    pub minecart_improvements: bool,
+}
 impl crate::ClientPacket for CEnabledFeatures {
     fn write_packet_data(
         &self,
         mut w: impl std::io::Write,
     ) -> Result<(), crate::ser::WritingError> {
         use crate::ser::NetworkWriteExt;
-        w.write_var_int(&crate::VarInt(1))?;
-        w.write_string("minecraft:vanilla")
+        w.write_var_int(&crate::VarInt(if self.minecart_improvements {
+            2
+        } else {
+            1
+        }))?;
+        w.write_string("minecraft:vanilla")?;
+        if self.minecart_improvements {
+            w.write_string("minecraft:minecart_improvements")?;
+        }
+        Ok(())
     }
 }
 

@@ -151,6 +151,18 @@ impl Player {
         if hand == 0 && held.is_none() && self.hand_stack(1).await.is_some() {
             return;
         }
+        if animal_kind(name)
+            && (key == "lead"
+                || e.leash
+                    .lock()
+                    .await
+                    .is_some_and(|(holder, _)| holder == self.entity_id()))
+        {
+            animal.last = Some((self.entity_id(), tick));
+            drop(animal);
+            self.interact_leash(e, held).await;
+            return;
+        }
         animal.last = Some((self.entity_id(), tick));
         if frame(name) {
             if animal.gear[0].is_some() {
