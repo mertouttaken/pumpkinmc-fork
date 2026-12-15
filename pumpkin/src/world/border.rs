@@ -93,6 +93,16 @@ impl Worldborder {
         self.snapshot(Instant::now()).0
     }
 
+    pub fn contains_block(&self, pos: &pumpkin_util::math::position::BlockPos) -> bool {
+        let half = (self.current_diameter() * 0.5).min(f64::from(self.portal_teleport_boundary));
+        let x = f64::from(pos.0.x);
+        let z = f64::from(pos.0.z);
+        x >= (self.center_x - half).floor()
+            && x < (self.center_x + half).ceil()
+            && z >= (self.center_z - half).floor()
+            && z < (self.center_z + half).ceil()
+    }
+
     pub async fn init_client(&self, client: &Client) {
         let (diameter, remaining) = self.snapshot(Instant::now());
         client

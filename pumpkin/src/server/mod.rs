@@ -82,6 +82,7 @@ pub struct Server {
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
     pub(crate) tick_metrics: std::sync::Mutex<ticker::TickMetrics>,
+    pub(crate) tick_control: std::sync::Mutex<ticker::TickControl>,
     tasks: TaskTracker,
 }
 
@@ -156,6 +157,7 @@ impl Server {
                 Duration::from_secs(advanced_config().player_data.save_player_cron_interval),
             ),
             tick_metrics: Default::default(),
+            tick_control: Default::default(),
             tasks: TaskTracker::new(),
         }
     }
@@ -511,6 +513,97 @@ impl Server {
 
     pub fn digest_secret(&self, secret: &[u8]) -> String {
         self.key_store.get_digest(secret)
+    }
+
+    pub async fn sync_tick_state_to_player(&self, player: &Player) {
+        let (tick_rate, is_frozen, step_ticks) = {
+            let ctl = self.tick_control.lock().unwrap();
+            (ctl.tick_rate, ctl.frozen, ctl.step_ticks)
+        };
+        player
+            .client
+            .enqueue_packet(&pumpkin_protocol::client::play::CTickingState {
+                tick_rate,
+                is_frozen,
+            })
+            .await;
+        if step_ticks > 0 {
+            player
+                .client
+                .enqueue_packet(&pumpkin_protocol::client::play::CTickingStep {
+                    tick_steps: step_ticks.into(),
+                })
+                .await;
+        }
+    }
+
+    pub async fn set_tick_rate(&self, rate: f32) {
+        let clamped = rate.clamp(1.0, 10_000.0);
+        let is_frozen = {
+            let mut ctl = self.tick_control.lock().unwrap();
+            ctl.tick_rate = clamped;
+            ctl.frozen
+        };
+        let packet = pumpkin_protocol::client::play::CTickingState {
+            tick_rate: clamped,
+            is_frozen,
+        };
+        for world in self.worlds.read().await.iter() {
+            world.broadcast_packet_all(&packet).await;
+        }
+    }
+
+    pub async fn set_tick_frozen(&self, frozen: bool) {
+        let tick_rate = {
+            let mut ctl = self.tick_control.lock().unwrap();
+            ctl.frozen = frozen;
+            if !frozen {
+                ctl.step_ticks = 0;
+            }
+            ctl.tick_rate
+        };
+        let packet = pumpkin_protocol::client::play::CTickingState {
+            tick_rate,
+            is_frozen: frozen,
+        };
+        for world in self.worlds.read().await.iter() {
+            world.broadcast_packet_all(&packet).await;
+        }
+    }
+
+    pub async fn step_ticks(&self, steps: i32) {
+        let steps = steps.max(0);
+        {
+            let mut ctl = self.tick_control.lock().unwrap();
+            ctl.frozen = true;
+            ctl.step_ticks = steps;
+        }
+        let packet = pumpkin_protocol::client::play::CTickingStep {
+            tick_steps: steps.into(),
+        };
+        for world in self.worlds.read().await.iter() {
+            world.broadcast_packet_all(&packet).await;
+        }
+    }
+
+    pub(crate) async fn broadcast_debug_sample(&self, samples: [i64; 4]) {
+        let packet = pumpkin_protocol::client::play::CDebugSample {
+            samples: &samples,
+            sample_type: pumpkin_protocol::codec::var_int::VarInt(0),
+        };
+        for world in self.worlds.read().await.iter() {
+            let subscribers: Vec<Arc<Player>> = world
+                .players
+                .read()
+                .await
+                .values()
+                .filter(|p| p.debug_sample_subscribed.load(Ordering::Relaxed))
+                .cloned()
+                .collect();
+            for player in subscribers {
+                player.client.enqueue_packet(&packet).await;
+            }
+        }
     }
 
     async fn tick(&self) {

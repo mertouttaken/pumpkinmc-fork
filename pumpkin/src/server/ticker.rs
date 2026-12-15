@@ -97,6 +97,22 @@ impl TickMetrics {
     }
 }
 
+pub struct TickControl {
+    pub tick_rate: f32,
+    pub frozen: bool,
+    pub step_ticks: i32,
+}
+
+impl Default for TickControl {
+    fn default() -> Self {
+        Self {
+            tick_rate: 20.0,
+            frozen: false,
+            step_ticks: 0,
+        }
+    }
+}
+
 pub struct Ticker {
     tick_interval: Duration,
 }
@@ -128,19 +144,44 @@ impl Ticker {
         let started_at = Instant::now();
         let mut deadline = started_at;
         while !SHOULD_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            let rate = server.tick_control.lock().unwrap().tick_rate;
+            if rate.is_finite() && rate > 0.0 {
+                self.tick_interval =
+                    Duration::from_secs_f64(1.0 / f64::from(rate)).max(Duration::from_millis(1));
+            }
             if deadline > Instant::now() {
                 sleep_until(deadline.into()).await;
                 continue;
             }
             let now = Instant::now();
             deadline = self.next_deadline(deadline, now);
-            server.tick().await;
+            let run_simulation = {
+                let mut ctl = server.tick_control.lock().unwrap();
+                if !ctl.frozen {
+                    true
+                } else if ctl.step_ticks > 0 {
+                    ctl.step_ticks -= 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            if run_simulation {
+                server.tick().await;
+            }
             let finished_at = Instant::now();
+            let work = finished_at - now;
+            let total_ns = self.tick_interval.as_nanos().min(i64::MAX as u128) as i64;
+            let work_ns = work.as_nanos().min(i64::MAX as u128) as i64;
+            let idle_ns = total_ns.saturating_sub(work_ns);
             server
                 .tick_metrics
                 .lock()
                 .unwrap()
-                .record(started_at, finished_at, finished_at - now);
+                .record(started_at, finished_at, work);
+            server
+                .broadcast_debug_sample([total_ns, work_ns, 0, idle_ns])
+                .await;
         }
         log::debug!("Ticker stopped");
     }

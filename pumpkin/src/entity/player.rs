@@ -223,6 +223,9 @@ pub struct Player {
     pub display_name: Mutex<Option<TextComponent>>,
     pub list_order: AtomicI32,
     pub show_hat: AtomicBool,
+    pub pending_play_ping: Mutex<Option<(i32, Instant)>>,
+    pub play_ping_ms: AtomicI32,
+    pub debug_sample_subscribed: AtomicBool,
     pub bundle_selection: std::sync::Mutex<Option<(Option<u64>, usize, usize)>>,
     pub controls: AtomicI32,
     pub menus: crate::net::menus::MenuState,
@@ -318,6 +321,9 @@ impl Player {
             display_name: Mutex::new(None),
             list_order: AtomicI32::new(0),
             show_hat: AtomicBool::new(true),
+            pending_play_ping: Mutex::new(None),
+            play_ping_ms: AtomicI32::new(0),
+            debug_sample_subscribed: AtomicBool::new(false),
             bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
             menus: Default::default(),
@@ -641,14 +647,22 @@ impl Player {
 
         if let Some(chunk_of_chunks) = chunk_of_chunks {
             let chunk_count = chunk_of_chunks.len();
+            let world = self.world().await;
             self.client.send_packet_now(&CChunkBatchStart).await;
             for chunk in chunk_of_chunks {
-                let chunk = chunk.read().await;
-                // TODO: Can we check if we still need to send the chunk? Like if it's a fast moving
-                // player or something.
-                self.client.send_packet_now(&CChunkData(&chunk)).await;
-                let pos = chunk.position;
-                drop(chunk);
+                let pos = chunk.read().await.position;
+                let biomes = world.admin.read().await.chunk_biomes.get(&pos).copied();
+                let block_entities = world.chunk_block_entities(pos).await;
+                {
+                    let chunk = chunk.read().await;
+                    self.client
+                        .send_packet_now(&CChunkData::with_extras(
+                            &chunk,
+                            biomes.as_ref().map(|b| &b[..]),
+                            &block_entities,
+                        ))
+                        .await;
+                }
                 self.send_signs(pos.x, pos.z).await;
                 self.send_spawners(pos.x, pos.z).await;
             }
@@ -1948,10 +1962,22 @@ impl Player {
         }
         let mut payload = &packet.payload[..];
         match packet.id {
+            ids::PLAY_BLOCK_ENTITY_TAG_QUERY => self.handle_block_entity_tag_query(payload).await?,
+            ids::PLAY_CHANGE_DIFFICULTY => self.handle_change_difficulty(payload).await?,
             ids::PLAY_CHAT_ACK => self.handle_chat_ack(payload).await?,
             ids::PLAY_CHAT_SESSION_UPDATE => {
                 self.handle_chat_session_update(server, payload).await?;
             }
+            ids::PLAY_DEBUG_SAMPLE_SUBSCRIPTION => {
+                self.handle_debug_sample_subscription(payload).await?;
+            }
+            ids::PLAY_ENTITY_TAG_QUERY => self.handle_entity_tag_query(payload).await?,
+            ids::PLAY_JIGSAW_GENERATE => self.handle_jigsaw_generate(payload).await?,
+            ids::PLAY_LOCK_DIFFICULTY => self.handle_lock_difficulty(payload).await?,
+            ids::PLAY_SET_COMMAND_BLOCK => self.handle_set_command_block(payload).await?,
+            ids::PLAY_SET_COMMAND_MINECART => self.handle_set_command_minecart(payload).await?,
+            ids::PLAY_SET_JIGSAW_BLOCK => self.handle_set_jigsaw_block(payload).await?,
+            ids::PLAY_SET_STRUCTURE_BLOCK => self.handle_set_structure_block(payload).await?,
             ids::PLAY_TELEPORT_TO_ENTITY => {
                 let target = payload.get_uuid()?;
                 if payload.is_empty() {
@@ -1966,13 +1992,7 @@ impl Player {
             | ids::PLAY_SET_BEACON => self.menu_packet(server, packet.id, payload).await?,
             ids::PLAY_BUNDLE_ITEM_SELECTED => self.handle_bundle_selection(payload).await?,
             ids::PLAY_CHAT_COMMAND_SIGNED => self.handle_signed_command(server, payload).await?,
-            ids::PLAY_PONG => {
-                emit(PlayerPongEvent {
-                    player: self.clone(),
-                    id: payload.get_i32_be()?,
-                })
-                .await;
-            }
+            ids::PLAY_PONG => self.handle_play_pong(payload).await?,
             ids::PLAY_RESOURCE_PACK => {
                 let pack = payload.get_uuid()?;
                 let status = payload.get_var_int()?.0;

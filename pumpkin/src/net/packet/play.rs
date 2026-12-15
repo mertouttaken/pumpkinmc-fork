@@ -1079,19 +1079,34 @@ impl Player {
         match Status::try_from(player_action.status.0) {
             Ok(status) => match status {
                 Status::StartedDigging => {
-                    if !self.can_interact_with_block_at(&player_action.location, 1.0) {
-                        log::warn!(
-                            "Player {0} tried to interact with block out of reach at {1}",
-                            self.gameprofile.name,
-                            player_action.location
-                        );
+                    let location = player_action.location;
+                    let gm = self.gamemode.load();
+                    if matches!(gm, GameMode::Spectator | GameMode::Adventure)
+                        || !(-64..320).contains(&location.0.y)
+                        || !self.can_interact_with_block_at(&location, 1.0)
+                    {
+                        self.update_sequence(player_action.sequence.0);
                         return;
                     }
-                    let location = player_action.location;
                     let entity = &self.living_entity.entity;
                     let world = &entity.world.read().await;
-                    let block = world.get_block(&location).await.unwrap();
-                    let state = world.get_block_state(&location).await.unwrap();
+                    if !world.worldborder.lock().await.contains_block(&location) {
+                        if let Ok(state) = world.get_block_state(&location).await {
+                            self.client
+                                .enqueue_packet(&CBlockUpdate::new(
+                                    location,
+                                    VarInt(i32::from(state.id)),
+                                ))
+                                .await;
+                        }
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    }
+                    let Ok((block, state)) = world.get_block_and_block_state(&location).await
+                    else {
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    };
 
                     if let Some(held) = self.inventory.lock().await.held_item() {
                         if !server.item_registry.can_mine(&held.item, self) {
@@ -1106,12 +1121,7 @@ impl Player {
                         }
                     }
 
-                    // TODO: do validation
-                    // TODO: Config
-                    if self.gamemode.load() == GameMode::Creative {
-                        // Block break & play sound
-
-                        let broken_state = world.get_block_state(&location).await.unwrap();
+                    if gm == GameMode::Creative {
                         world
                             .break_block(
                                 &location,
@@ -1121,15 +1131,19 @@ impl Player {
                             .await;
                         server
                             .block_registry
-                            .broken(
-                                Arc::clone(world),
-                                &block,
-                                self,
-                                location,
-                                server,
-                                broken_state,
-                            )
+                            .broken(Arc::clone(world), &block, self, location, server, state)
                             .await;
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    }
+                    if !crate::net::world_admin::is_breakable_state(state.id) {
+                        self.client
+                            .enqueue_packet(&CBlockUpdate::new(
+                                location,
+                                VarInt(i32::from(state.id)),
+                            ))
+                            .await;
+                        self.update_sequence(player_action.sequence.0);
                         return;
                     }
                     self.start_mining_time.store(
@@ -1140,7 +1154,6 @@ impl Player {
                         let speed = block::calc_block_breaking(self, &state, block.name).await;
                         // Instant break
                         if speed >= 1.0 {
-                            let broken_state = world.get_block_state(&location).await.unwrap();
                             world
                                 .break_block(
                                     &location,
@@ -1150,14 +1163,7 @@ impl Player {
                                 .await;
                             server
                                 .block_registry
-                                .broken(
-                                    Arc::clone(world),
-                                    &block,
-                                    self,
-                                    location,
-                                    server,
-                                    broken_state,
-                                )
+                                .broken(Arc::clone(world), &block, self, location, server, state)
                                 .await;
                         } else {
                             self.mining
@@ -1173,11 +1179,7 @@ impl Player {
                 }
                 Status::CancelledDigging => {
                     if !self.can_interact_with_block_at(&player_action.location, 1.0) {
-                        log::warn!(
-                            "Player {0} tried to interact with block out of reach at {1}",
-                            self.gameprofile.name,
-                            player_action.location
-                        );
+                        self.update_sequence(player_action.sequence.0);
                         return;
                     }
                     self.mining
@@ -1190,53 +1192,82 @@ impl Player {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::FinishedDigging => {
-                    // TODO: do validation
                     let location = player_action.location;
-                    if !self.can_interact_with_block_at(&location, 1.0) {
-                        log::warn!(
-                            "Player {0} tried to interact with block out of reach at {1}",
-                            self.gameprofile.name,
-                            player_action.location
-                        );
+                    let gm = self.gamemode.load();
+                    if matches!(gm, GameMode::Spectator | GameMode::Adventure)
+                        || !(-64..320).contains(&location.0.y)
+                        || !self.can_interact_with_block_at(&location, 1.0)
+                    {
+                        self.update_sequence(player_action.sequence.0);
                         return;
                     }
-                    // Block break & play sound
                     let entity = &self.living_entity.entity;
                     let world = &entity.world.read().await;
-                    self.mining
-                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                    let was_mining = self
+                        .mining
+                        .swap(false, std::sync::atomic::Ordering::Relaxed);
+                    let same_pos = *self.mining_pos.lock().await == location;
                     world.set_block_breaking(entity, location, -1).await;
-                    let block = world.get_block(&location).await;
-                    let state = world.get_block_state(&location).await;
-                    if let Ok(block) = block {
-                        let broken_state = world.get_block_state(&location).await.unwrap();
-                        if let Ok(state) = state {
-                            let drop = self.gamemode.load() != GameMode::Creative
-                                && self.can_harvest(&state, block.name).await;
-                            world
-                                .break_block(
-                                    &location,
-                                    Some(self.clone()),
-                                    if drop {
-                                        BlockFlags::NOTIFY_NEIGHBORS
-                                    } else {
-                                        BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_NEIGHBORS
-                                    },
-                                )
-                                .await;
-                        }
-                        server
-                            .block_registry
-                            .broken(
-                                Arc::clone(world),
-                                &block,
-                                self,
+
+                    let Ok((block, state)) = world.get_block_and_block_state(&location).await
+                    else {
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    };
+                    if !world.worldborder.lock().await.contains_block(&location)
+                        || (gm != GameMode::Creative
+                            && (!was_mining
+                                || !same_pos
+                                || !crate::net::world_admin::is_breakable_state(state.id)))
+                    {
+                        self.client
+                            .enqueue_packet(&CBlockUpdate::new(
                                 location,
-                                server,
-                                broken_state,
-                            )
+                                VarInt(i32::from(state.id)),
+                            ))
                             .await;
+                        self.update_sequence(player_action.sequence.0);
+                        return;
                     }
+                    if gm != GameMode::Creative && !state.air {
+                        let speed = block::calc_block_breaking(self, &state, block.name).await;
+                        let elapsed = self
+                            .tick_counter
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            .wrapping_sub(
+                                self.start_mining_time
+                                    .load(std::sync::atomic::Ordering::Relaxed),
+                            )
+                            .max(0) as f32
+                            + 1.0;
+                        if speed * elapsed < 0.7 {
+                            self.client
+                                .enqueue_packet(&CBlockUpdate::new(
+                                    location,
+                                    VarInt(i32::from(state.id)),
+                                ))
+                                .await;
+                            self.update_sequence(player_action.sequence.0);
+                            return;
+                        }
+                    }
+                    let drop =
+                        gm != GameMode::Creative && self.can_harvest(&state, block.name).await;
+                    world
+                        .break_block(
+                            &location,
+                            Some(self.clone()),
+                            if drop {
+                                BlockFlags::NOTIFY_NEIGHBORS
+                            } else {
+                                BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_NEIGHBORS
+                            },
+                        )
+                        .await;
+                    server
+                        .block_registry
+                        .broken(Arc::clone(world), &block, self, location, server, state)
+                        .await;
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::DropItem | Status::DropItemStack => {

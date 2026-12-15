@@ -2,7 +2,7 @@ use super::player::Player;
 use crate::world::World;
 use pumpkin_data::item::Item;
 use pumpkin_protocol::{
-    client::play::CMapPixels,
+    client::play::{CMapPixels, MapDecoration, MapPatch},
     codec::var_int::VarInt,
     ser::{NetworkReadExt, NetworkWriteExt},
 };
@@ -216,17 +216,29 @@ impl Player {
             if tick % 10 != 0 {
                 continue;
             }
-            let marker = (px.abs() < 64. && pz.abs() < 64.).then_some((
-                (px * 2.) as i8,
-                (pz * 2.) as i8,
-                ((self.living_entity.entity.yaw.load() / 22.5).round() as i32).rem_euclid(16) as u8,
-            ));
+            let mut decorations = Vec::new();
+            if px.abs() < 64. && pz.abs() < 64. {
+                decorations.push(MapDecoration {
+                    kind: VarInt(0),
+                    x: (px * 2.) as i8,
+                    z: (pz * 2.) as i8,
+                    rotation: ((self.living_entity.entity.yaw.load() / 22.5).round() as i32)
+                        .rem_euclid(16) as u8,
+                    display_name: None,
+                });
+            }
             let packet = CMapPixels {
                 id: id as i32,
                 scale: chart.scale,
                 locked: chart.locked,
-                marker,
-                pixels: chart.pixels.clone(),
+                decorations: Some(decorations),
+                patch: Some(MapPatch {
+                    columns: 128,
+                    rows: 128,
+                    start_x: 0,
+                    start_z: 0,
+                    pixels: chart.pixels.clone(),
+                }),
             };
             drop(all);
             self.client.enqueue_packet(&packet).await;

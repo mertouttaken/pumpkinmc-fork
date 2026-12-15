@@ -66,6 +66,7 @@ use std::sync::atomic::Ordering;
 mod proxy;
 pub mod query;
 pub mod rcon;
+pub mod world_admin;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct GameProfile {

@@ -7,16 +7,16 @@
 | ✅ 3 | Envanter, menüler ve tarifler          | 26    |
 | ✅ 4 | Entity, araçlar ve kamera              | 17    |
 | ✅ 5 | Sohbet, TAB ve scoreboard              | 13    |
-| 6   | Dünya, yönetim ve tanılama             | 22    |
+| ✅ 6 | Dünya, yönetim ve tanılama             | 22    |
 | 7   | İstatistikler ve ilerlemeler           | 7     |
 
 Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 kısmi kayıttır. Paketler yön ve aşamaya göre ayrı sayılır. Bir kaydı kapatmak için kodlama veya çözümleme, gerçek gönderim veya işleme yolu ve gerekli durum kontrolleri bulunmalıdır. Derleme, oyun içi doğrulama yerine geçmez.
 
 ## Devralacak geliştirici için
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. İlk beş faz kodlandı. Faz 6–7 için 29 kayıt bekliyor. Bunların 24’ü eksik, 5’i kısmi.
+Minecraft Java 1.21.4, protokol 769, dal `master`. İlk altı faz kodlandı. Faz 7 için 7 kayıt bekliyor. Bunların 6’sı eksik, 1’i kısmi.
 
-**Başlangıç noktası** — Faz 6’da dünya, yönetim blokları, ışık/biyom ve tanılama paketleriyle devam et. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+**Başlangıç noktası** — Faz 7’de ilerlemeler, istatistikler, başlık animasyonu ve sunucu verisiyle son fazı tamamla. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
 
 Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
 
@@ -178,28 +178,34 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 | Yön | Aşama | ID | Paket | Başlangıç | Durum |
 |---|---|---|---|---|---|
-| Sunucuya | play | `0x01` | `block_entity_tag_query` | Eksik | Bekliyor |
-| Sunucuya | play | `0x03` | `change_difficulty` | Eksik | Bekliyor |
-| Sunucuya | play | `0x15` | `debug_sample_subscription` | Eksik | Bekliyor |
-| Sunucuya | play | `0x17` | `entity_tag_query` | Eksik | Bekliyor |
-| Sunucuya | play | `0x19` | `jigsaw_generate` | Eksik | Bekliyor |
-| Sunucuya | play | `0x1B` | `lock_difficulty` | Eksik | Bekliyor |
-| Sunucuya | play | `0x27` | `player_action` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x2B` | `pong` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x34` | `set_command_block` | Eksik | Bekliyor |
-| Sunucuya | play | `0x35` | `set_command_minecart` | Eksik | Bekliyor |
-| Sunucuya | play | `0x37` | `set_jigsaw_block` | Eksik | Bekliyor |
-| Sunucuya | play | `0x38` | `set_structure_block` | Eksik | Bekliyor |
-| İstemciye | play | `0x0E` | `chunks_biomes` | Eksik | Bekliyor |
-| İstemciye | play | `0x1B` | `debug_sample` | Eksik | Bekliyor |
-| İstemciye | play | `0x28` | `level_chunk_with_light` | Kısmi | Bekliyor |
-| İstemciye | play | `0x2B` | `light_update` | Eksik | Bekliyor |
-| İstemciye | play | `0x2D` | `map_item_data` | Kısmi | Bekliyor |
-| İstemciye | play | `0x37` | `ping` | Eksik | Bekliyor |
-| İstemciye | play | `0x75` | `tag_query` | Eksik | Bekliyor |
-| İstemciye | play | `0x78` | `ticking_state` | Eksik | Bekliyor |
-| İstemciye | play | `0x79` | `ticking_step` | Eksik | Bekliyor |
-| İstemciye | play | `0x7F` | `update_tags` | Eksik | Bekliyor |
+| Sunucuya | play | `0x01` | `block_entity_tag_query` | Eksik | Kodlandı |
+| Sunucuya | play | `0x03` | `change_difficulty` | Eksik | Kodlandı |
+| Sunucuya | play | `0x15` | `debug_sample_subscription` | Eksik | Kodlandı |
+| Sunucuya | play | `0x17` | `entity_tag_query` | Eksik | Kodlandı |
+| Sunucuya | play | `0x19` | `jigsaw_generate` | Eksik | Kodlandı |
+| Sunucuya | play | `0x1B` | `lock_difficulty` | Eksik | Kodlandı |
+| Sunucuya | play | `0x27` | `player_action` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x2B` | `pong` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x34` | `set_command_block` | Eksik | Kodlandı |
+| Sunucuya | play | `0x35` | `set_command_minecart` | Eksik | Kodlandı |
+| Sunucuya | play | `0x37` | `set_jigsaw_block` | Eksik | Kodlandı |
+| Sunucuya | play | `0x38` | `set_structure_block` | Eksik | Kodlandı |
+| İstemciye | play | `0x0E` | `chunks_biomes` | Eksik | Kodlandı |
+| İstemciye | play | `0x1B` | `debug_sample` | Eksik | Kodlandı |
+| İstemciye | play | `0x28` | `level_chunk_with_light` | Kısmi | Kodlandı |
+| İstemciye | play | `0x2B` | `light_update` | Eksik | Kodlandı |
+| İstemciye | play | `0x2D` | `map_item_data` | Kısmi | Kodlandı |
+| İstemciye | play | `0x37` | `ping` | Eksik | Kodlandı |
+| İstemciye | play | `0x75` | `tag_query` | Eksik | Kodlandı |
+| İstemciye | play | `0x78` | `ticking_state` | Eksik | Kodlandı |
+| İstemciye | play | `0x79` | `ticking_step` | Eksik | Kodlandı |
+| İstemciye | play | `0x7F` | `update_tags` | Eksik | Kodlandı |
+
+[Dünya/yönetim işleyicileri](../pumpkin/src/net/world_admin.rs), [chunk/ışık paketleri](../pumpkin-protocol/src/client/play/chunk_data.rs) ve [yönetim paketleri](../pumpkin-protocol/src/client/play/world_admin.rs) üzerinden 22 paket yolu bağlandı. Yönetim blokları, NBT sorguları, zorluk ve tanılama abonelikleri seviye-2 yetki ve dünya sınırı denetiminden geçer.
+
+**Kapsam sınırları** — Yönetim bloğu NBT verileri (komut, jigsaw, yapı bloğu, komut vagonu) ve özel chunk biyomları çalışma zamanında tutulur, disk kaydına henüz yazılmaz. Işık hesaplaması sütun gökyüzü açıklığı ve yerel blok ışık kaynağı parlaklığını gönderir; tam 3B yayılım motoru kapsam dışındadır. Yapı/jigsaw şablon dosyası üretimi ve otomatik redstone komut bloğu yürütmesi ayrıca geliştirilebilir.
+
+**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 
 ## Faz 7 · İlerleme, istatistik ve arayüz (7)
 

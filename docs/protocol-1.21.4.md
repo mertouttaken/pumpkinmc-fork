@@ -19,12 +19,12 @@ Pumpkin çatalı • Protokol 769 • 15 Aralık 2026
 | Sunucuya | status | 2 | 0 | 0 | 2 |
 | Sunucuya | login | 5 | 0 | 0 | 5 |
 | Sunucuya | config | 8 | 0 | 0 | 8 |
-| Sunucuya | play | 48 | 3 | 11 | 62 |
+| Sunucuya | play | 60 | 1 | 1 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
 | İstemciye | login | 6 | 0 | 0 | 6 |
 | İstemciye | config | 17 | 0 | 0 | 17 |
-| İstemciye | play | 116 | 2 | 13 | 131 |
-| **Toplam** | Tümü | 205 | 5 | 24 | 234 |
+| İstemciye | play | 126 | 0 | 5 | 131 |
+| **Toplam** | Tümü | 227 | 1 | 6 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -90,9 +90,9 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | Kimlik | Kayıt adı | Şema karşılığı | Durum | Kanıt veya sınır |
 |---|---|---|---|---|
 | `0x00` | `accept_teleportation` | `teleport_confirm` | Bağlı | `SConfirmTeleport` · `entity/player.rs` |
-| `0x01` | `block_entity_tag_query` | `query_block_nbt` | Eksik | İşleyici yok |
+| `0x01` | `block_entity_tag_query` | `query_block_nbt` | Bağlı | `handle_block_entity_tag_query` · `net/world_admin.rs` — Seviye-2 yetki, sınır kontrolü ve `CTagQuery` yanıtı. |
 | `0x02` | `bundle_item_selected` | `select_bundle_item` | Bağlı | handle_bundle_selection · net/extra_play.rs — Seçim pencereye bağlı ve kullanımda yeniden denetleniyor. |
-| `0x03` | `change_difficulty` | `set_difficulty` | Eksik | İşleyici yok |
+| `0x03` | `change_difficulty` | `set_difficulty` | Bağlı | `handle_change_difficulty` · `net/world_admin.rs` — Kilit ve seviye-2 kontrolüyle zorluk güncelleme. |
 | `0x04` | `chat_ack` | `message_acknowledgement` | Bağlı | `handle_chat_ack` · `net/chat.rs` — Onay ofsetini `LastSeenValidator` ile doğrular. |
 | `0x05` | `chat_command` | · | Bağlı | `SChatCommand` · `entity/player.rs` |
 | `0x06` | `chat_command_signed` | · | Bağlı | `handle_signed_command` · `net/extra_play.rs` — Onay zinciri ve RSA-SHA256 argüman imza doğrulaması. |
@@ -110,13 +110,13 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x12` | `container_slot_state_changed` | `set_slot_state` | Bağlı | menu_packet · net/menus.rs — Üretici menüsündeki boş yuvaların etkinlik durumu. |
 | `0x13` | `cookie_response` | · | Bağlı | `Client::cookie_answer` · `net/session.rs` |
 | `0x14` | `custom_payload` | · | Bağlı | `PlayerPluginMessageEvent` · `entity/player.rs` |
-| `0x15` | `debug_sample_subscription` | · | Eksik | İşleyici yok |
+| `0x15` | `debug_sample_subscription` | · | Bağlı | `handle_debug_sample_subscription` · `net/world_admin.rs` — Seviye-2 yetkiyle tick örnekleme aboneliği. |
 | `0x16` | `edit_book` | · | Bağlı | edit_book · net/menus.rs — Elde tutulan yazılabilir kitap, sayfa sınırları ve imza. |
-| `0x17` | `entity_tag_query` | `query_entity_nbt` | Eksik | İşleyici yok |
+| `0x17` | `entity_tag_query` | `query_entity_nbt` | Bağlı | `handle_entity_tag_query` · `net/world_admin.rs` — Seviye-2 yetkiyle varlık/oyuncu NBT yanıtı. |
 | `0x18` | `interact` | `use_entity` | Bağlı | `SInteract` · `net/packet/play.rs` — Saldırı menzili, el/hedef doğrulaması ve izleyici kamerası bağlama. |
-| `0x19` | `jigsaw_generate` | `generate_structure` | Eksik | İşleyici yok |
+| `0x19` | `jigsaw_generate` | `generate_structure` | Bağlı | `handle_jigsaw_generate` · `net/world_admin.rs` — Seviye-2 + yaratıcı doğrulaması ve son blok geçişi. |
 | `0x1A` | `keep_alive` | · | Bağlı | `SKeepAlive` · `entity/player.rs` |
-| `0x1B` | `lock_difficulty` | · | Eksik | İşleyici yok |
+| `0x1B` | `lock_difficulty` | · | Bağlı | `handle_lock_difficulty` · `net/world_admin.rs` — Seviye-2 yetkiyle zorluk kilidi ve yayını. |
 | `0x1C` | `move_player_pos` | `position` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
 | `0x1D` | `move_player_pos_rot` | `position_look` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
 | `0x1E` | `move_player_rot` | `look` | Bağlı | MovementFlags zemin ve yatay çarpışma bitlerini bağımsız saklar. |
@@ -128,11 +128,11 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x24` | `ping_request` | · | Bağlı | `SPlayPingRequest` · `entity/player.rs` |
 | `0x25` | `place_recipe` | `craft_recipe_request` | Bağlı | place_recipe · net/recipes.rs — 2×2 ve 3×3 üretim, miktar denetimi ve eksik malzeme önizlemesi. |
 | `0x26` | `player_abilities` | `abilities` | Bağlı | `SPlayerAbilities` · `entity/player.rs` |
-| `0x27` | `player_action` | `block_dig` | Kısmi | `SPlayerAction` · `entity/player.rs` — Kazma ve eşya işlemleri var. Kazma doğrulamasında açık işler bulunuyor. |
+| `0x27` | `player_action` | `block_dig` | Bağlı | `handle_player_action` · `net/packet/play.rs` — Oyun modu, sınır, kırılabilirlik, kazma süresi ve sıra onayı. |
 | `0x28` | `player_command` | `entity_action` | Bağlı | `SPlayerCommand` · `net/packet/play.rs` — Eğilme, kamera çıkışı, koşma, süzülme ve at zıplaması. |
 | `0x29` | `player_input` | · | Bağlı | `SPlayerInput` · `entity/player.rs` |
 | `0x2A` | `player_loaded` | · | Bağlı | `SPlayerLoaded` · `entity/player.rs` |
-| `0x2B` | `pong` | · | Kısmi | `PlayerPongEvent` · `entity/player.rs` — PlayerPongEvent yayımlanıyor, bekleyen istekle eşleşme yok. |
+| `0x2B` | `pong` | · | Bağlı | `handle_play_pong` · `net/world_admin.rs` — Bekleyen `CPlayPing` kimlik eşleştirmesi, RTT ve `PlayerPongEvent`. |
 | `0x2C` | `recipe_book_change_settings` | `recipe_book` | Bağlı | send_recipe_settings · net/recipes.rs — Dört kitap için ayarlar oyuncu NBT verisine kaydediliyor. |
 | `0x2D` | `recipe_book_seen_recipe` | `displayed_recipe` | Bağlı | mark_recipe_seen · net/recipes.rs — Bilinen ve görünür tariflerde ilk görüntüleme olayı ve kalıcılık. |
 | `0x2E` | `rename_item` | `name_item` | Bağlı | renamed · net/menus.rs — Örs önizlemesi, özel ad ve seviye bedeli. |
@@ -141,11 +141,11 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x31` | `select_trade` | · | Bağlı | choose_trade · net/menus.rs — Sunucudaki teklif seçimi ve ödeme kontrolü. |
 | `0x32` | `set_beacon` | `set_beacon_effect` | Bağlı | beacon · net/menus.rs — Piramit, ödeme ve etki seçimi denetimi. |
 | `0x33` | `set_carried_item` | `held_item_slot` | Bağlı | `SSetHeldItem` · `entity/player.rs` |
-| `0x34` | `set_command_block` | `update_command_block` | Eksik | İşleyici yok |
-| `0x35` | `set_command_minecart` | `update_command_block_minecart` | Eksik | İşleyici yok |
+| `0x34` | `set_command_block` | `update_command_block` | Bağlı | `handle_set_command_block` · `net/world_admin.rs` — Yetki/yaratıcı/sınır denetimi ve NBT eşitlemesi. |
+| `0x35` | `set_command_minecart` | `update_command_block_minecart` | Bağlı | `handle_set_command_minecart` · `net/world_admin.rs` — Yetki/yaratıcı denetimi ve vagon metaverisi. |
 | `0x36` | `set_creative_mode_slot` | `set_creative_slot` | Bağlı | `SSetCreativeSlot` · `entity/player.rs` |
-| `0x37` | `set_jigsaw_block` | `update_jigsaw_block` | Eksik | İşleyici yok |
-| `0x38` | `set_structure_block` | `update_structure_block` | Eksik | İşleyici yok |
+| `0x37` | `set_jigsaw_block` | `update_jigsaw_block` | Bağlı | `handle_set_jigsaw_block` · `net/world_admin.rs` — Yetki/yaratıcı/sınır denetimi ve 1.21.4 öncelik alanları. |
+| `0x38` | `set_structure_block` | `update_structure_block` | Bağlı | `handle_set_structure_block` · `net/world_admin.rs` — Yetki/yaratıcı/sınır denetimi, sıkı bayrak ve NBT eşitlemesi. |
 | `0x39` | `sign_update` | `update_sign` | Bağlı | `SUpdateSign` · `entity/player.rs` |
 | `0x3A` | `swing` | `arm_animation` | Bağlı | `SSwingArm` · `entity/player.rs` |
 | `0x3B` | `teleport_to_entity` | `spectate` | Bağlı | `spectator_teleport` · `entity/sync.rs` — İzleyici hedef varlığa/oyuncuya boyutlar arası ışınlanma. |
@@ -210,7 +210,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x0B` | `change_difficulty` | `difficulty` | Bağlı | CChangeDifficulty sunucunun sabit zorluk derecesini bildirir. |
 | `0x0C` | `chunk_batch_finished` | · | Bağlı | `CChunkBatchEnd` · `entity/player.rs` |
 | `0x0D` | `chunk_batch_start` | · | Bağlı | `CChunkBatchStart` · `entity/player.rs` |
-| `0x0E` | `chunks_biomes` | `chunk_biomes` | Eksik | Gönderim bulunamadı |
+| `0x0E` | `chunks_biomes` | `chunk_biomes` | Bağlı | `CChunksBiomes` · `net/world_admin.rs` — `World::set_chunk_biome` ile alt-chunk biyom yayını. |
 | `0x0F` | `clear_titles` | · | Bağlı | `CClearTitle` · `command/commands/title.rs` |
 | `0x10` | `command_suggestions` | `tab_complete` | Bağlı | `CCommandSuggestions` · `net/packet/play.rs` |
 | `0x11` | `commands` | `declare_commands` | Bağlı | `CCommands` · `command/client_suggestions.rs` — Tüm argüman kimlikleri, yönlendirme ve güvenli hata dönüşü. |
@@ -223,7 +223,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x18` | `custom_chat_completions` | `chat_suggestions` | Bağlı | `CCustomChatCompletions` · `entity/player.rs` — Ekleme, kaldırma, atama ve girişte tekrar gönderim. |
 | `0x19` | `custom_payload` | · | Bağlı | `SessionAction::Payload` · `net/session.rs` |
 | `0x1A` | `damage_event` | · | Bağlı | `CDamageEvent` · `entity/living.rs` |
-| `0x1B` | `debug_sample` | · | Eksik | Gönderim bulunamadı |
+| `0x1B` | `debug_sample` | · | Bağlı | `CDebugSample` · `server/ticker.rs` — Abone yetkili oyunculara tick süresi nanosaniye örneği. |
 | `0x1C` | `delete_chat` | `hide_message` | Bağlı | `CDeleteChat` · `net/chat.rs` — Önbellek indeksi veya tam imzayla sohbet mesajı gizleme. |
 | `0x1D` | `disconnect` | `kick_disconnect` | Bağlı | `CPlayDisconnect` · `entity/player.rs` |
 | `0x1E` | `disguised_chat` | `profileless_chat` | Bağlı | `CDisguisedChatMessage` · `entity/player.rs` |
@@ -236,12 +236,12 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x25` | `hurt_animation` | · | Bağlı | `CHurtAnimation` · `entity/living.rs` |
 | `0x26` | `initialize_border` | `initialize_world_border` | Bağlı | `CInitializeWorldBorder` · `world/border.rs` |
 | `0x27` | `keep_alive` | · | Bağlı | `CKeepAlive` · `entity/player.rs` |
-| `0x28` | `level_chunk_with_light` | `map_chunk` | Kısmi | `CChunkData` · `entity/player.rs` — Biyom ve blok varlığı yazımı eksik. |
+| `0x28` | `level_chunk_with_light` | `map_chunk` | Bağlı | `CChunkData` · `entity/player.rs` — Alt-chunk biyomları, blok varlıkları ve gökyüzü/blok ışık bölümleri. |
 | `0x29` | `level_event` | `world_event` | Bağlı | `CWorldEvent` · `block/fixtures.rs` |
 | `0x2A` | `level_particles` | `world_particles` | Bağlı | `CParticle` · `entity/player.rs` |
-| `0x2B` | `light_update` | `update_light` | Eksik | Gönderim bulunamadı |
+| `0x2B` | `light_update` | `update_light` | Bağlı | `CLightUpdate` · `world/mod.rs` — Parlaklık değişiminde ve `World::send_light_update` çağrısında ışık güncellemesi. |
 | `0x2C` | `login` | · | Bağlı | `CLogin` · `world/mod.rs` |
-| `0x2D` | `map_item_data` | `map` | Kısmi | `CMapPixels` · `entity/maps.rs` — 128 × 128 piksel ve tek isteğe bağlı işaretçi. |
+| `0x2D` | `map_item_data` | `map` | Bağlı | `CMapPixels` · `entity/maps.rs` — Çoklu işaretçi listesi, ad bileşeni ve isteğe bağlı kısmi/tam renk yaması. |
 | `0x2E` | `merchant_offers` | `trade_list` | Bağlı | COffers · net/menus.rs — Köylü ve gezgin tüccar için iki örnek teklif, menü başına kullanım sayısı. |
 | `0x2F` | `move_entity_pos` | `rel_entity_move` | Bağlı | `CUpdateEntityPos` · `net/packet/play.rs` |
 | `0x30` | `move_entity_pos_rot` | `entity_move_look` | Bağlı | `CUpdateEntityPosRot` · `net/packet/play.rs` |
@@ -251,7 +251,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x34` | `open_book` | · | Bağlı | CBook · net/packet/play.rs — Yazılı kitabı ilgili elde açar. |
 | `0x35` | `open_screen` | `open_window` | Bağlı | `COpenScreen` · `net/container.rs` |
 | `0x36` | `open_sign_editor` | `open_sign_entity` | Bağlı | `COpenSignEditor` · `net/packet/play.rs` |
-| `0x37` | `ping` | · | Eksik | Gönderim bulunamadı |
+| `0x37` | `ping` | · | Bağlı | `CPlayPing` · `net/world_admin.rs` — `Player::send_play_ping` ve girişte RTT eşleştirme sorgusu. |
 | `0x38` | `pong_response` | `ping_response` | Bağlı | `CPingResponse` · `net/packet/play.rs` |
 | `0x39` | `place_ghost_recipe` | `craft_recipe_response` | Bağlı | CGhost · net/recipes.rs — Yerleştirilemeyen tarifin önizlemesi. |
 | `0x3A` | `player_abilities` | `abilities` | Bağlı | `CPlayerAbilities` · `entity/player.rs` |
@@ -313,17 +313,17 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x72` | `store_cookie` | · | Bağlı | `SessionAction::StoreCookie` · `net/session.rs` |
 | `0x73` | `system_chat` | · | Bağlı | `CSystemChatMessage` · `entity/player.rs` |
 | `0x74` | `tab_list` | `playerlist_header` | Bağlı | `CTabList` · `world/mod.rs` — Dünya/oyuncu TAB üst-alt bilgisi ve girişte tekrar gönderim. |
-| `0x75` | `tag_query` | `nbt_query_response` | Eksik | Gönderim bulunamadı |
+| `0x75` | `tag_query` | `nbt_query_response` | Bağlı | `CTagQuery` · `net/world_admin.rs` — İşlem kimliği eşleşmeli blok/varlık NBT yanıtı. |
 | `0x76` | `take_item_entity` | `collect` | Bağlı | `CTakeItemEntity` · `entity/item.rs` |
 | `0x77` | `teleport_entity` | `entity_teleport` | Bağlı | `CTeleportEntity` · `entity/mod.rs` |
-| `0x78` | `ticking_state` | `set_ticking_state` | Eksik | Gönderim bulunamadı |
-| `0x79` | `ticking_step` | `step_tick` | Eksik | Gönderim bulunamadı |
+| `0x78` | `ticking_state` | `set_ticking_state` | Bağlı | `CTickingState` · `server/mod.rs` — Girişte ve tick hızı/dondurma değişiminde durum eşitlemesi. |
+| `0x79` | `ticking_step` | `step_tick` | Bağlı | `CTickingStep` · `server/mod.rs` — Adım sayısı yayını ve dondurulmuş tick adımlama. |
 | `0x7A` | `transfer` | · | Bağlı | `CTransfer` · `command/commands/transfer.rs` |
 | `0x7B` | `update_advancements` | `advancements` | Eksik | Gönderim bulunamadı |
 | `0x7C` | `update_attributes` | `entity_update_attributes` | Bağlı | `CAttributes` · `entity/sync.rs` — Varlık `max_health` ve oyuncu etkileşim/can nitelikleri. |
 | `0x7D` | `update_mob_effect` | `entity_effect` | Bağlı | `CUpdateMobEffect` · `entity/player.rs` |
 | `0x7E` | `update_recipes` | `declare_recipes` | Bağlı | CRecipeInputs · net/recipes.rs — Dört pişirme türünün malzemeleri. Taş kesici listesi boş. |
-| `0x7F` | `update_tags` | `tags` | Eksik | Gönderim bulunamadı |
+| `0x7F` | `update_tags` | `tags` | Bağlı | `CPlayUpdateTags` · `net/world_admin.rs` — `Player::send_play_tags` ile play aşamasında etiket yenileme. |
 | `0x80` | `projectile_power` | `set_projectile_power` | Bağlı | `CProjectilePower` · `entity/sync.rs` — Küçük ateş topu doğma grubunda ivme bildirimi. |
 | `0x81` | `custom_report_details` | · | Bağlı | `SessionAction::ReportDetails` · `net/session.rs` |
 | `0x82` | `server_links` | · | Bağlı | `Client::send_play_links` · `net/packet/login.rs` |

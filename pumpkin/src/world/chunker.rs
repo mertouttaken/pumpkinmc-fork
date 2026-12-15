@@ -40,14 +40,16 @@ pub async fn player_join(player: &Arc<Player>) {
             distance: BASIC_CONFIG.simulation_distance.get().into(),
         })
         .await;
+    let world = player.world().await;
     player
         .client
         .send_packet_now(&CChangeDifficulty::new(
-            BASIC_CONFIG.default_difficulty.clone() as u8,
-            true,
+            world.difficulty.load(std::sync::atomic::Ordering::Relaxed),
+            world
+                .difficulty_locked
+                .load(std::sync::atomic::Ordering::Relaxed),
         ))
         .await;
-    let world = player.world().await;
     let spawn = world.world_spawn_position().await;
     player
         .client

@@ -183,13 +183,27 @@ pub struct CHorseScreen {
 }
 
 use pumpkin_data::packet::clientbound::PLAY_MAP_ITEM_DATA;
+pub struct MapDecoration {
+    pub kind: crate::VarInt,
+    pub x: i8,
+    pub z: i8,
+    pub rotation: u8,
+    pub display_name: Option<pumpkin_util::text::TextComponent>,
+}
+pub struct MapPatch {
+    pub columns: u8,
+    pub rows: u8,
+    pub start_x: u8,
+    pub start_z: u8,
+    pub pixels: Vec<u8>,
+}
 #[pumpkin_macros::packet(PLAY_MAP_ITEM_DATA)]
 pub struct CMapPixels {
     pub id: i32,
     pub scale: u8,
     pub locked: bool,
-    pub marker: Option<(i8, i8, u8)>,
-    pub pixels: Vec<u8>,
+    pub decorations: Option<Vec<MapDecoration>>,
+    pub patch: Option<MapPatch>,
 }
 impl crate::ClientPacket for CMapPixels {
     fn write_packet_data(
@@ -200,18 +214,28 @@ impl crate::ClientPacket for CMapPixels {
         write.write_var_int(&crate::VarInt(self.id))?;
         write.write_u8_be(self.scale)?;
         write.write_bool(self.locked)?;
-        write.write_bool(true)?;
-        write.write_var_int(&crate::VarInt(i32::from(self.marker.is_some())))?;
-        if let Some((x, z, rotation)) = self.marker {
-            write.write_var_int(&crate::VarInt(0))?;
-            write.write_i8_be(x)?;
-            write.write_i8_be(z)?;
-            write.write_u8_be(rotation)?;
-            write.write_bool(false)?;
+        write.write_option(&self.decorations, |w, list| {
+            w.write_list(list, |w, d| {
+                w.write_var_int(&d.kind)?;
+                w.write_i8_be(d.x)?;
+                w.write_i8_be(d.z)?;
+                w.write_u8_be(d.rotation)?;
+                w.write_option(&d.display_name, |w, name| w.write_slice(&name.encode()))
+            })
+        })?;
+        if let Some(patch) = &self.patch
+            && patch.columns > 0
+            && patch.rows > 0
+        {
+            write.write_u8_be(patch.columns)?;
+            write.write_u8_be(patch.rows)?;
+            write.write_u8_be(patch.start_x)?;
+            write.write_u8_be(patch.start_z)?;
+            write.write_var_int(&crate::VarInt(patch.pixels.len() as i32))?;
+            write.write_slice(&patch.pixels)
+        } else {
+            write.write_u8_be(0)
         }
-        write.write_slice(&[128, 128, 0, 0])?;
-        write.write_var_int(&crate::VarInt(self.pixels.len() as i32))?;
-        write.write_slice(&self.pixels)
     }
 }
 
@@ -266,5 +290,7 @@ pub mod chat;
 pub mod inventory;
 mod session;
 pub mod tracking;
+pub mod world_admin;
 pub use chat::*;
 pub use session::*;
+pub use world_admin::*;

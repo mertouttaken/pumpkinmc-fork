@@ -1,0 +1,704 @@
+use std::collections::HashMap;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::time::Instant;
+
+use pumpkin_data::tag::RegistryKey;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::{
+    client::play::{
+        CBlockEntityData, CChangeDifficulty, CChunksBiomes, CPlayPing, CPlayUpdateTags, CTagQuery,
+        ChunkBiomeEntry, ChunkBlockEntity, MetaDataType, Metadata, chunk_light_packet,
+    },
+    codec::var_int::VarInt,
+    ser::{NetworkReadExt, ReadingError},
+};
+use pumpkin_util::{
+    GameMode, PermissionLvl,
+    math::{position::BlockPos, vector2::Vector2},
+    text::TextComponent,
+};
+use pumpkin_world::{
+    block::registry::{get_block, get_state_by_state_id},
+    chunk::SUBCHUNKS_COUNT,
+};
+use uuid::Uuid;
+
+use crate::{
+    entity::player::Player,
+    plugin::{emit, gameplay::PlayerPongEvent},
+    world::{BlockFlags, World},
+};
+
+#[derive(Clone)]
+pub enum AdminBlockData {
+    Command {
+        command: String,
+        mode: i32,
+        track_output: bool,
+        conditional: bool,
+        automatic: bool,
+    },
+    Jigsaw {
+        name: String,
+        target: String,
+        pool: String,
+        final_state: String,
+        joint: String,
+        selection_priority: i32,
+        placement_priority: i32,
+    },
+    Structure {
+        mode: i32,
+        name: String,
+        offset: (i8, i8, i8),
+        size: (u8, u8, u8),
+        mirror: i32,
+        rotation: i32,
+        metadata: String,
+        integrity: f32,
+        seed: i64,
+        ignore_entities: bool,
+        show_air: bool,
+        show_bounding_box: bool,
+        strict: bool,
+    },
+}
+
+impl AdminBlockData {
+    pub fn to_nbt(&self, pos: BlockPos) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        nbt.put_int("x", pos.0.x);
+        nbt.put_int("y", pos.0.y);
+        nbt.put_int("z", pos.0.z);
+        match self {
+            Self::Command {
+                command,
+                track_output,
+                automatic,
+                ..
+            } => {
+                nbt.put_string("id", "minecraft:command_block".to_string());
+                nbt.put_string("Command", command.clone());
+                nbt.put_byte("TrackOutput", i8::from(*track_output));
+                nbt.put_byte("auto", i8::from(*automatic));
+                nbt.put_int("SuccessCount", 0);
+            }
+            Self::Jigsaw {
+                name,
+                target,
+                pool,
+                final_state,
+                joint,
+                selection_priority,
+                placement_priority,
+            } => {
+                nbt.put_string("id", "minecraft:jigsaw".to_string());
+                nbt.put_string("name", name.clone());
+                nbt.put_string("target", target.clone());
+                nbt.put_string("pool", pool.clone());
+                nbt.put_string("final_state", final_state.clone());
+                nbt.put_string("joint", joint.clone());
+                nbt.put_int("selection_priority", *selection_priority);
+                nbt.put_int("placement_priority", *placement_priority);
+            }
+            Self::Structure {
+                mode,
+                name,
+                offset,
+                size,
+                mirror,
+                rotation,
+                metadata,
+                integrity,
+                seed,
+                ignore_entities,
+                show_air,
+                show_bounding_box,
+                strict,
+            } => {
+                let mode_str = match mode {
+                    0 => "SAVE",
+                    1 => "LOAD",
+                    2 => "CORNER",
+                    _ => "DATA",
+                };
+                let mirror_str = match mirror {
+                    1 => "LEFT_RIGHT",
+                    2 => "FRONT_BACK",
+                    _ => "NONE",
+                };
+                let rot_str = match rotation {
+                    1 => "CLOCKWISE_90",
+                    2 => "CLOCKWISE_180",
+                    3 => "COUNTERCLOCKWISE_90",
+                    _ => "NONE",
+                };
+                nbt.put_string("id", "minecraft:structure_block".to_string());
+                nbt.put_string("mode", mode_str.to_string());
+                nbt.put_string("name", name.clone());
+                nbt.put_int("posX", i32::from(offset.0));
+                nbt.put_int("posY", i32::from(offset.1));
+                nbt.put_int("posZ", i32::from(offset.2));
+                nbt.put_int("sizeX", i32::from(size.0));
+                nbt.put_int("sizeY", i32::from(size.1));
+                nbt.put_int("sizeZ", i32::from(size.2));
+                nbt.put_string("mirror", mirror_str.to_string());
+                nbt.put_string("rotation", rot_str.to_string());
+                nbt.put_string("metadata", metadata.clone());
+                nbt.put_float("integrity", *integrity);
+                nbt.put_long("seed", *seed);
+                nbt.put_byte("ignoreEntities", i8::from(*ignore_entities));
+                nbt.put_byte("showair", i8::from(*show_air));
+                nbt.put_byte("showboundingbox", i8::from(*show_bounding_box));
+                nbt.put_byte("strict", i8::from(*strict));
+            }
+        }
+        nbt
+    }
+}
+
+#[derive(Default)]
+pub struct WorldAdminState {
+    pub blocks: HashMap<BlockPos, AdminBlockData>,
+    pub command_minecarts: HashMap<Uuid, (String, bool)>,
+    pub chunk_biomes: HashMap<Vector2<i32>, [i32; SUBCHUNKS_COUNT]>,
+}
+
+fn invalid() -> ReadingError {
+    ReadingError::Message("Invalid world/admin packet fields".into())
+}
+
+fn is_op_level_two(player: &Player) -> bool {
+    player.permission_lvl.load() >= PermissionLvl::Two
+}
+
+fn is_admin_editor(player: &Player) -> bool {
+    is_op_level_two(player) && player.gamemode.load() == GameMode::Creative
+}
+
+fn in_world_y(pos: BlockPos) -> bool {
+    (-64..320).contains(&pos.0.y)
+}
+
+impl World {
+    pub async fn chunk_block_entities(&self, chunk_pos: Vector2<i32>) -> Vec<ChunkBlockEntity> {
+        let mut out = Vec::new();
+        let min_x = chunk_pos.x << 4;
+        let max_x = min_x + 15;
+        let min_z = chunk_pos.z << 4;
+        let max_z = min_z + 15;
+
+        let admin_entries: Vec<(BlockPos, AdminBlockData)> = {
+            let guard = self.admin.read().await;
+            guard
+                .blocks
+                .iter()
+                .filter(|(pos, _)| {
+                    pos.0.x >= min_x && pos.0.x <= max_x && pos.0.z >= min_z && pos.0.z <= max_z
+                })
+                .map(|(pos, data)| (*pos, data.clone()))
+                .collect()
+        };
+        for (pos, data) in admin_entries {
+            if let Ok(state) = self.get_block_state(&pos).await
+                && let Some(kind) = state.block_entity_type
+            {
+                out.push(ChunkBlockEntity {
+                    local_x: (pos.0.x & 15) as u8,
+                    local_z: (pos.0.z & 15) as u8,
+                    y: pos.0.y as i16,
+                    kind: VarInt(kind as i32),
+                    data: data.to_nbt(pos),
+                });
+            }
+        }
+        out
+    }
+
+    pub async fn set_chunk_biome(&self, chunk_pos: Vector2<i32>, biome_id: i32) {
+        let sections = [biome_id; SUBCHUNKS_COUNT];
+        self.admin
+            .write()
+            .await
+            .chunk_biomes
+            .insert(chunk_pos, sections);
+        let entry = ChunkBiomeEntry::from_subchunk_biomes(chunk_pos.x, chunk_pos.z, &sections);
+        self.broadcast_packet_all(&CChunksBiomes { chunks: &[entry] })
+            .await;
+    }
+
+    pub async fn send_light_update(&self, chunk_pos: Vector2<i32>) {
+        let Some(chunk_arc) = self.level.loaded_chunks.get(&chunk_pos) else {
+            return;
+        };
+        let packet = {
+            let chunk = chunk_arc.read().await;
+            chunk_light_packet(&chunk)
+        };
+        self.broadcast_packet_all(&packet).await;
+    }
+
+    async fn block_entity_nbt(&self, pos: BlockPos) -> NbtCompound {
+        if let Some(admin) = self.admin.read().await.blocks.get(&pos).cloned() {
+            return admin.to_nbt(pos);
+        }
+        let mut nbt = NbtCompound::new();
+        if let Ok(block) = self.get_block(&pos).await {
+            nbt.put_int("x", pos.0.x);
+            nbt.put_int("y", pos.0.y);
+            nbt.put_int("z", pos.0.z);
+            nbt.put_string("id", format!("minecraft:{}", block.name));
+        }
+        nbt
+    }
+}
+
+impl Player {
+    pub async fn send_play_ping(&self) -> i32 {
+        let id = rand::random::<i32>();
+        *self.pending_play_ping.lock().await = Some((id, Instant::now()));
+        self.client.enqueue_packet(&CPlayPing { id }).await;
+        id
+    }
+
+    pub async fn send_play_tags(&self) {
+        let tags = [
+            RegistryKey::Block,
+            RegistryKey::Fluid,
+            RegistryKey::Item,
+            RegistryKey::EntityType,
+            RegistryKey::Enchantment,
+        ];
+        self.client
+            .enqueue_packet(&CPlayUpdateTags {
+                tags: &tags,
+                enchantment_id: |name| {
+                    pumpkin_registry::SYNCED_REGISTRIES
+                        .enchantment
+                        .get_index_of(name)
+                },
+            })
+            .await;
+    }
+
+    pub(crate) async fn handle_play_pong(
+        self: &Arc<Self>,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let id = payload.get_i32_be()?;
+        if !payload.is_empty() {
+            return Err(invalid());
+        }
+        {
+            let mut pending = self.pending_play_ping.lock().await;
+            if let Some((expected, sent_at)) = *pending
+                && expected == id
+            {
+                *pending = None;
+                let rtt = sent_at.elapsed().as_millis().min(i32::MAX as u128) as i32;
+                self.play_ping_ms.store(rtt, Relaxed);
+            }
+        }
+        emit(PlayerPongEvent {
+            player: self.clone(),
+            id,
+        })
+        .await;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_change_difficulty(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let difficulty = payload.get_u8_be()?;
+        if !payload.is_empty() || difficulty > 3 {
+            return Err(invalid());
+        }
+        if !is_op_level_two(self) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        if world.difficulty_locked.load(Relaxed) {
+            return Ok(());
+        }
+        world.difficulty.store(difficulty, Relaxed);
+        world
+            .broadcast_packet_all(&CChangeDifficulty::new(difficulty, false))
+            .await;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_lock_difficulty(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let locked = payload.get_bool()?;
+        if !payload.is_empty() {
+            return Err(invalid());
+        }
+        if !is_op_level_two(self) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        world.difficulty_locked.store(locked, Relaxed);
+        let diff = world.difficulty.load(Relaxed);
+        world
+            .broadcast_packet_all(&CChangeDifficulty::new(diff, locked))
+            .await;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_debug_sample_subscription(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let sample_type = payload.get_var_int()?.0;
+        if !payload.is_empty() || sample_type != 0 {
+            return Err(invalid());
+        }
+        if is_op_level_two(self) {
+            self.debug_sample_subscribed.store(true, Relaxed);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn handle_block_entity_tag_query(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let transaction_id = payload.get_var_int()?;
+        let pos = BlockPos::from_i64(payload.get_i64_be()?);
+        if !payload.is_empty() {
+            return Err(invalid());
+        }
+        if !is_op_level_two(self) || !in_world_y(pos) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        if !world.worldborder.lock().await.contains_block(&pos) {
+            return Ok(());
+        }
+        let nbt = world.block_entity_nbt(pos).await;
+        self.client
+            .enqueue_packet(&CTagQuery {
+                transaction_id,
+                nbt,
+            })
+            .await;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_entity_tag_query(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let transaction_id = payload.get_var_int()?;
+        let entity_id = payload.get_var_int()?.0;
+        if !payload.is_empty() {
+            return Err(invalid());
+        }
+        if !is_op_level_two(self) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        let mut nbt = NbtCompound::new();
+        if let Some(target_player) = world.get_player_by_id(entity_id).await {
+            let e = &target_player.living_entity.entity;
+            let pos = e.pos.load();
+            nbt.put_string("id", "minecraft:player".to_string());
+            nbt.put_string("Name", target_player.gameprofile.name.clone());
+            nbt.put(
+                "Pos",
+                NbtTag::List(Box::new([
+                    NbtTag::Double(pos.x),
+                    NbtTag::Double(pos.y),
+                    NbtTag::Double(pos.z),
+                ])),
+            );
+            nbt.put_float("Health", target_player.living_entity.health.load());
+        } else if let Some(target) = world.get_entity_by_id(entity_id).await {
+            let e = target.get_entity();
+            let pos = e.pos.load();
+            nbt.put_string("id", format!("minecraft:{}", e.entity_type.resource_name));
+            nbt.put(
+                "Pos",
+                NbtTag::List(Box::new([
+                    NbtTag::Double(pos.x),
+                    NbtTag::Double(pos.y),
+                    NbtTag::Double(pos.z),
+                ])),
+            );
+            nbt.put_byte("OnGround", i8::from(e.on_ground.load(Relaxed)));
+            if let Some(living) = target.get_living_entity() {
+                nbt.put_float("Health", living.health.load());
+            }
+            if let Some((cmd, track)) = world
+                .admin
+                .read()
+                .await
+                .command_minecarts
+                .get(&e.entity_uuid)
+                .cloned()
+            {
+                nbt.put_string("Command", cmd);
+                nbt.put_byte("TrackOutput", i8::from(track));
+            }
+        }
+        self.client
+            .enqueue_packet(&CTagQuery {
+                transaction_id,
+                nbt,
+            })
+            .await;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_set_command_block(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let pos = BlockPos::from_i64(payload.get_i64_be()?);
+        let command = payload.get_string_bounded(32767)?;
+        let mode = payload.get_var_int()?.0;
+        let flags = payload.get_u8_be()?;
+        if !payload.is_empty() || !(0..=2).contains(&mode) {
+            return Err(invalid());
+        }
+        if !is_admin_editor(self) || !in_world_y(pos) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        if !world.worldborder.lock().await.contains_block(&pos) {
+            return Ok(());
+        }
+        let Ok((block, state)) = world.get_block_and_block_state(&pos).await else {
+            return Ok(());
+        };
+        if !matches!(
+            block.name,
+            "command_block" | "repeating_command_block" | "chain_command_block"
+        ) {
+            return Ok(());
+        }
+        let data = AdminBlockData::Command {
+            command,
+            mode,
+            track_output: flags & 0x01 != 0,
+            conditional: flags & 0x02 != 0,
+            automatic: flags & 0x04 != 0,
+        };
+        let nbt = data.to_nbt(pos);
+        world.admin.write().await.blocks.insert(pos, data);
+        if let Some(kind) = state.block_entity_type {
+            let raw = pumpkin_nbt::Nbt::new(String::new(), nbt).write_unnamed();
+            world
+                .broadcast_packet_all(&CBlockEntityData::new(
+                    pos,
+                    VarInt(kind as i32),
+                    raw.to_vec().into_boxed_slice(),
+                ))
+                .await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn handle_set_command_minecart(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let entity_id = payload.get_var_int()?.0;
+        let command = payload.get_string_bounded(32767)?;
+        let track_output = payload.get_bool()?;
+        if !payload.is_empty() {
+            return Err(invalid());
+        }
+        if !is_admin_editor(self) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        let Some(target) = world.get_entity_by_id(entity_id).await else {
+            return Ok(());
+        };
+        let e = target.get_entity();
+        if e.entity_type.resource_name != "command_block_minecart" {
+            return Ok(());
+        }
+        world
+            .admin
+            .write()
+            .await
+            .command_minecarts
+            .insert(e.entity_uuid, (command.clone(), track_output));
+        e.send_meta_data(&[Metadata::new(23, MetaDataType::String, command)])
+            .await;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_set_jigsaw_block(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let pos = BlockPos::from_i64(payload.get_i64_be()?);
+        let name = payload.get_string_bounded(32767)?;
+        let target = payload.get_string_bounded(32767)?;
+        let pool = payload.get_string_bounded(32767)?;
+        let final_state = payload.get_string_bounded(32767)?;
+        let joint = payload.get_string_bounded(32)?;
+        let selection_priority = payload.get_var_int()?.0;
+        let placement_priority = payload.get_var_int()?.0;
+        if !payload.is_empty() || !matches!(joint.as_str(), "rollable" | "aligned") {
+            return Err(invalid());
+        }
+        if !is_admin_editor(self) || !in_world_y(pos) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        if !world.worldborder.lock().await.contains_block(&pos) {
+            return Ok(());
+        }
+        let Ok((block, state)) = world.get_block_and_block_state(&pos).await else {
+            return Ok(());
+        };
+        if block.name != "jigsaw" {
+            return Ok(());
+        }
+        let data = AdminBlockData::Jigsaw {
+            name,
+            target,
+            pool,
+            final_state,
+            joint,
+            selection_priority,
+            placement_priority,
+        };
+        let nbt = data.to_nbt(pos);
+        world.admin.write().await.blocks.insert(pos, data);
+        if let Some(kind) = state.block_entity_type {
+            let raw = pumpkin_nbt::Nbt::new(String::new(), nbt).write_unnamed();
+            world
+                .broadcast_packet_all(&CBlockEntityData::new(
+                    pos,
+                    VarInt(kind as i32),
+                    raw.to_vec().into_boxed_slice(),
+                ))
+                .await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn handle_jigsaw_generate(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let pos = BlockPos::from_i64(payload.get_i64_be()?);
+        let levels = payload.get_var_int()?.0;
+        let keep_jigsaws = payload.get_bool()?;
+        if !payload.is_empty() || !(0..=20).contains(&levels) {
+            return Err(invalid());
+        }
+        if !is_admin_editor(self) || !in_world_y(pos) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        if !world.worldborder.lock().await.contains_block(&pos) {
+            return Ok(());
+        }
+        let Ok(block) = world.get_block(&pos).await else {
+            return Ok(());
+        };
+        if block.name != "jigsaw" {
+            return Ok(());
+        }
+        let stored = world.admin.read().await.blocks.get(&pos).cloned();
+        if let Some(AdminBlockData::Jigsaw { final_state, .. }) = stored
+            && levels == 0
+            && !keep_jigsaws
+        {
+            let key = final_state.split('[').next().unwrap_or("minecraft:air");
+            if let Some(replacement) = get_block(key) {
+                world
+                    .set_block_state(&pos, replacement.default_state_id, BlockFlags::NOTIFY_ALL)
+                    .await;
+                world.admin.write().await.blocks.remove(&pos);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn handle_set_structure_block(
+        &self,
+        mut payload: &[u8],
+    ) -> Result<(), ReadingError> {
+        let pos = BlockPos::from_i64(payload.get_i64_be()?);
+        let update_type = payload.get_var_int()?.0;
+        let mode = payload.get_var_int()?.0;
+        let name = payload.get_string_bounded(32767)?;
+        let offset_x = payload.get_i8_be()?.clamp(-48, 48);
+        let offset_y = payload.get_i8_be()?.clamp(-48, 48);
+        let offset_z = payload.get_i8_be()?.clamp(-48, 48);
+        let size_x = payload.get_u8_be()?.min(48);
+        let size_y = payload.get_u8_be()?.min(48);
+        let size_z = payload.get_u8_be()?.min(48);
+        let mirror = payload.get_var_int()?.0;
+        let rotation = payload.get_var_int()?.0;
+        let metadata = payload.get_string_bounded(128)?;
+        let integrity = payload.get_f32_be()?;
+        let seed = payload.get_var_long()?.0;
+        let flags = payload.get_u8_be()?;
+        if !payload.is_empty()
+            || !(0..=3).contains(&update_type)
+            || !(0..=3).contains(&mode)
+            || !(0..=2).contains(&mirror)
+            || !(0..=3).contains(&rotation)
+            || !integrity.is_finite()
+        {
+            return Err(invalid());
+        }
+        if !is_admin_editor(self) || !in_world_y(pos) {
+            return Ok(());
+        }
+        let world = self.world().await;
+        if !world.worldborder.lock().await.contains_block(&pos) {
+            return Ok(());
+        }
+        let Ok((block, state)) = world.get_block_and_block_state(&pos).await else {
+            return Ok(());
+        };
+        if block.name != "structure_block" {
+            return Ok(());
+        }
+        let data = AdminBlockData::Structure {
+            mode,
+            name,
+            offset: (offset_x, offset_y, offset_z),
+            size: (size_x, size_y, size_z),
+            mirror,
+            rotation,
+            metadata,
+            integrity: integrity.clamp(0.0, 1.0),
+            seed,
+            ignore_entities: flags & 0x01 != 0,
+            show_air: flags & 0x02 != 0,
+            show_bounding_box: flags & 0x04 != 0,
+            strict: flags & 0x08 != 0,
+        };
+        let nbt = data.to_nbt(pos);
+        world.admin.write().await.blocks.insert(pos, data);
+        if let Some(kind) = state.block_entity_type {
+            let raw = pumpkin_nbt::Nbt::new(String::new(), nbt).write_unnamed();
+            world
+                .broadcast_packet_all(&CBlockEntityData::new(
+                    pos,
+                    VarInt(kind as i32),
+                    raw.to_vec().into_boxed_slice(),
+                ))
+                .await;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn is_breakable_state(state_id: u16) -> bool {
+    get_state_by_state_id(state_id).is_some_and(|s| s.hardness >= 0.0)
+}

@@ -88,3 +88,11 @@
 - `CPlayerChatMessage` fixes `PreviousMessage` wire encoding (no stray boolean before inline 256-byte signatures) and holds the recipient chat lock across enqueue so cache indices match wire order. `CResetChat` is sent during Play→Config reconfiguration.
 - `CPlayerInfoUpdate` implements all 8 Java 1.21.4 actions (including `InitializeChat`, `UpdateLatency` on keep-alive RTT, `UpdateDisplayName`, `UpdateListOrder`, `UpdateHat`). `CCommands` removes `unimplemented!` and supports `redirect_node`. `Scoreboard` now tracks objectives, display slots, scores (`CResetScore`), teams (`CSetPlayerTeam` all 5 modes) and replays state + `CTabList` + `CCustomChatCompletions` on join.
 - Phase 5 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
+
+## Protocol 769 phase 6
+
+- The packet audit now lists 227 wired, 1 partial and 6 missing entries. Only phase 7 (7 entries) remains.
+- Difficulty updates/locks, NBT tag queries (`block_entity_tag_query` / `entity_tag_query` → `tag_query`), debug sample subscriptions (`debug_sample`) and admin block editors (`set_command_block`, `set_command_minecart`, `set_jigsaw_block`, `jigsaw_generate`, `set_structure_block`) enforce OP level 2 (plus Creative and worldborder/Y checks for block editors).
+- `CChunkData` now writes per-subchunk biomes, block entities and computed sky/block light sections; `CChunksBiomes`, `CLightUpdate` (triggered on luminance changes), `CPlayUpdateTags`, `CPlayPing`↔`PLAY_PONG` RTT matching, `CTickingState`/`CTickingStep` and multi-decoration/patch `CMapPixels` are wired.
+- `handle_player_action` now validates gamemode, worldborder/Y bounds, Creative sequence ack, unbreakable blocks and survival break timing before breaking blocks.
+- Phase 6 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.

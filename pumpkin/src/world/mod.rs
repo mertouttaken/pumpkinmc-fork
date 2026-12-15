@@ -147,6 +147,11 @@ pub struct World {
     pub scoreboard: Mutex<Scoreboard>,
     /// Optional TAB list header and footer for players in this world.
     pub tab_list: RwLock<Option<(TextComponent, TextComponent)>>,
+    /// World difficulty (`0..=3`) and lock state.
+    pub difficulty: std::sync::atomic::AtomicU8,
+    pub difficulty_locked: std::sync::atomic::AtomicBool,
+    /// Runtime admin block NBT, command minecarts and custom chunk biomes.
+    pub admin: RwLock<crate::net::world_admin::WorldAdminState>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -187,6 +192,11 @@ impl World {
             entities: Arc::new(RwLock::new(HashMap::new())),
             scoreboard: Mutex::new(Scoreboard::new()),
             tab_list: RwLock::new(None),
+            difficulty: std::sync::atomic::AtomicU8::new(
+                pumpkin_config::BASIC_CONFIG.default_difficulty.clone() as u8,
+            ),
+            difficulty_locked: std::sync::atomic::AtomicBool::new(false),
+            admin: RwLock::new(crate::net::world_admin::WorldAdminState::default()),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
             dimension_type,
@@ -921,6 +931,8 @@ impl World {
         player.send_inventory().await;
         player.sync_player_attributes().await;
         player.send_recipe_book().await;
+        server.sync_tick_state_to_player(&player).await;
+        player.send_play_ping().await;
     }
 
     pub async fn send_world_info(
@@ -1101,7 +1113,7 @@ impl World {
                 if position == (0, 0).into() {
                     use pumpkin_protocol::client::play::CChunkData;
                     let binding = chunk.read().await;
-                    let packet = CChunkData(&binding);
+                    let packet = CChunkData::new(&binding);
                     let mut test = Vec::new();
                     packet.write_packet_data(&mut test).unwrap();
                     let len = test.len();
@@ -1517,7 +1529,18 @@ impl World {
         let old_block = Block::from_state_id(replaced_block_state_id).unwrap();
         let new_block = Block::from_state_id(block_state_id).unwrap();
 
+        let old_lum =
+            pumpkin_world::block::registry::get_state_by_state_id(replaced_block_state_id)
+                .map_or(0, |s| s.luminance);
+        let new_lum = pumpkin_world::block::registry::get_state_by_state_id(block_state_id)
+            .map_or(0, |s| s.luminance);
+        if old_lum != new_lum {
+            let (chunk_pos, _) = position.chunk_and_chunk_relative_position();
+            self.send_light_update(chunk_pos).await;
+        }
+
         if old_block != new_block {
+            self.admin.write().await.blocks.remove(position);
             if old_block.name == "spawner" {
                 self.spawners.lock().await.remove(position);
             }
