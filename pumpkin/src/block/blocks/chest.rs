@@ -343,4 +343,37 @@ impl PumpkinBlock for StorageBlock {
             }
         }
     }
+
+    async fn placed(
+        &self,
+        world: &Arc<World>,
+        block: &Block,
+        _state_id: u16,
+        block_pos: &BlockPos,
+        _old_state_id: u16,
+        _notify: bool,
+    ) {
+        if matches!(block.name, "anvil" | "chipped_anvil" | "damaged_anvil") {
+            super::falling::schedule_if_unsupported(world, block, block_pos).await;
+        }
+    }
+
+    async fn on_neighbor_update(
+        &self,
+        world: &Arc<World>,
+        block: &Block,
+        block_pos: &BlockPos,
+        _source_block: &Block,
+        _notify: bool,
+    ) {
+        if matches!(block.name, "anvil" | "chipped_anvil" | "damaged_anvil") {
+            super::falling::schedule_if_unsupported(world, block, block_pos).await;
+        }
+    }
+
+    async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
+        if matches!(block.name, "anvil" | "chipped_anvil" | "damaged_anvil") {
+            super::falling::try_fall(world, block, block_pos).await;
+        }
+    }
 }

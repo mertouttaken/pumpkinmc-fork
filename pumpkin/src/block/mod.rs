@@ -1,8 +1,10 @@
 use blocks::dirt_path::DirtPathBlock;
 use blocks::doors::register_door_blocks;
+use blocks::falling::register_falling_blocks;
 use blocks::farmland::FarmLandBlock;
 use blocks::fence_gates::register_fence_gate_blocks;
 use blocks::fences::register_fence_blocks;
+use blocks::fluids::register_fluid_blocks;
 use blocks::logs::register_log_blocks;
 use blocks::redstone::buttons::register_button_blocks;
 use blocks::redstone::observer::ObserverBlock;
@@ -102,6 +104,8 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     register_button_blocks(&mut manager);
     register_torch_blocks(&mut manager);
     register_redstone_torch_blocks(&mut manager);
+    register_falling_blocks(&mut manager);
+    register_fluid_blocks(&mut manager);
 
     Arc::new(manager)
 }

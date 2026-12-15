@@ -42,6 +42,7 @@ pub mod enchanting;
 pub mod potions;
 
 pub mod experience_orb;
+pub mod falling_block;
 pub mod hunger;
 pub mod item;
 pub mod living;

@@ -1191,13 +1191,85 @@ impl Player {
         self.finish_combat(true).await;
         self.reset_camera(false).await;
         self.dismount().await;
+
+        let world = self.world().await;
+        let (keep_inventory, show_death_messages) = {
+            let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            (rules.keep_inventory, rules.show_death_messages)
+        };
+
+        if !keep_inventory {
+            let mut dropped_stacks = Vec::new();
+            {
+                let mut inv = self.inventory.lock().await;
+                if let Ok(output) = inv.get_slot(0) {
+                    *output = None;
+                }
+                for slot in 1..=SLOT_OFFHAND {
+                    if let Ok(cell) = inv.get_slot(slot)
+                        && let Some(stack) = cell.take()
+                        && stack.item_count > 0
+                    {
+                        dropped_stacks.push(stack);
+                    }
+                }
+            }
+            if let Some(cursor) = self.carried_item.lock().await.take()
+                && cursor.item_count > 0
+            {
+                dropped_stacks.push(cursor);
+            }
+
+            let origin = self.living_entity.entity.pos.load();
+            let drop_pos = Vector3::new(origin.x, origin.y + 0.5, origin.z);
+            for stack in dropped_stacks {
+                let entity = world.create_entity(drop_pos, EntityType::ITEM);
+                let item = Arc::new(ItemEntity::from_stack(entity, stack).await);
+                item.get_entity()
+                    .set_velocity(Vector3::new(
+                        (rand::random::<f64>() - 0.5) * 0.5,
+                        0.2 + rand::random::<f64>() * 0.2,
+                        (rand::random::<f64>() - 0.5) * 0.5,
+                    ))
+                    .await;
+                world.spawn_entity(item.clone()).await;
+                item.send_meta_packet().await;
+            }
+
+            let level = self.experience_level.load(Ordering::Relaxed).max(0) as u32;
+            let drop_xp = level.saturating_mul(7).min(100);
+            if drop_xp > 0 {
+                super::experience_orb::ExperienceOrbEntity::spawn(&world, drop_pos, drop_xp).await;
+            }
+            self.set_experience(0, 0.0, 0).await;
+            self.send_inventory().await;
+            let air = ItemStack::new(0, pumpkin_data::item::Item::AIR);
+            use pumpkin_protocol::client::play::EquipmentSlot;
+            self.living_entity
+                .send_equipment_changes(&[
+                    (EquipmentSlot::MainHand, air.clone()),
+                    (EquipmentSlot::OffHand, air.clone()),
+                    (EquipmentSlot::Head, air.clone()),
+                    (EquipmentSlot::Chest, air.clone()),
+                    (EquipmentSlot::Legs, air.clone()),
+                    (EquipmentSlot::Feet, air),
+                ])
+                .await;
+        }
+
+        let death_message = TextComponent::translate(
+            "death.attack.generic",
+            [TextComponent::text(self.gameprofile.name.clone())],
+        );
         self.set_client_loaded(false);
         self.client
-            .enqueue_packet(&CCombatDeath::new(
-                self.entity_id().into(),
-                &TextComponent::text("noob"),
-            ))
+            .enqueue_packet(&CCombatDeath::new(self.entity_id().into(), &death_message))
             .await;
+        if show_death_messages {
+            world
+                .broadcast_packet_all(&CSystemChatMessage::new(&death_message, false))
+                .await;
+        }
     }
 
     pub async fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) {

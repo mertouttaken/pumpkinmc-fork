@@ -1582,6 +1582,79 @@ impl Player {
             self.launch_firework(use_item_on.hand.0, Some(p)).await;
             return Ok(());
         }
+        if matches!(
+            stack.item.id,
+            id if id == Item::WATER_BUCKET.id || id == Item::LAVA_BUCKET.id
+        ) && matches!(
+            self.gamemode.load(),
+            GameMode::Survival | GameMode::Creative
+        ) {
+            let target = if world
+                .get_block_state(&location)
+                .await
+                .is_ok_and(|s| s.replaceable)
+            {
+                location
+            } else {
+                location.offset(face.to_offset())
+            };
+            if (-64..320).contains(&target.0.y)
+                && world.worldborder.lock().await.contains_block(&target)
+                && world
+                    .get_block_state(&target)
+                    .await
+                    .is_ok_and(|s| s.air || s.replaceable || s.is_liquid)
+                && self.consume_one(slot_id, &stack, Some(Item::BUCKET)).await
+            {
+                let (fluid_state, sound) = if stack.item.id == Item::WATER_BUCKET.id {
+                    (Block::WATER.default_state_id, Sound::ItemBucketEmpty)
+                } else {
+                    (Block::LAVA.default_state_id, Sound::ItemBucketEmptyLava)
+                };
+                world
+                    .set_block_state(&target, fluid_state, BlockFlags::NOTIFY_ALL)
+                    .await;
+                world
+                    .play_block_sound(sound, SoundCategory::Blocks, target)
+                    .await;
+                return Ok(());
+            }
+        }
+        if stack.item.id == Item::BUCKET.id
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            for candidate in [location, location.offset(face.to_offset())] {
+                if let Ok((b, s)) = world.get_block_and_block_state(&candidate).await {
+                    let picked = if b.id == Block::WATER.id && s.id == Block::WATER.default_state_id
+                    {
+                        Some((Item::WATER_BUCKET, Sound::ItemBucketFill))
+                    } else if b.id == Block::LAVA.id && s.id == Block::LAVA.default_state_id {
+                        Some((Item::LAVA_BUCKET, Sound::ItemBucketFillLava))
+                    } else {
+                        None
+                    };
+                    if let Some((filled, sound)) = picked
+                        && world.worldborder.lock().await.contains_block(&candidate)
+                        && self.consume_one(slot_id, &stack, Some(filled)).await
+                    {
+                        world
+                            .set_block_state(
+                                &candidate,
+                                Block::AIR.default_state_id,
+                                BlockFlags::NOTIFY_ALL,
+                            )
+                            .await;
+                        world
+                            .play_block_sound(sound, SoundCategory::Blocks, candidate)
+                            .await;
+                        return Ok(());
+                    }
+                }
+            }
+        }
         if crate::entity::riding::vehicle(stack.item.registry_key) {
             self.place_vehicle(slot_id, &stack, Some(location)).await;
             return Ok(());
