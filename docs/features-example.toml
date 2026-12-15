@@ -8,6 +8,18 @@ pickup_interval_ticks = 8
 # Skip InventoryMoveItemEvent when true.
 disable_move_event = false
 
+[auto_piston]
+# Automatically harvest configured crops that grow in front of a piston without redstone.
+enabled = false
+# Delay in ticks before the piston breaks the crop in front of it (1-1200).
+delay_ticks = 10
+# Also trigger on sticky pistons when true.
+include_sticky_piston = false
+# World names where auto-piston is disabled.
+disabled_worlds = []
+# Block names eligible for auto-harvest.
+crops = ["sugar_cane", "bamboo", "cactus", "melon", "pumpkin", "kelp", "kelp_plant"]
+
 [messages]
 server_full = "Sunucu dolu."
 restart = "Sunucu yeniden başlatılıyor."

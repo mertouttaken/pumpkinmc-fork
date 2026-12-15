@@ -103,6 +103,7 @@ pub struct AdvancedConfiguration {
     pub messages: Messages,
     pub whitelist: Whitelist,
     pub hopper: HopperConfig,
+    pub auto_piston: AutoPistonConfig,
     pub logging: LoggingConfig,
     pub resource_pack: ResourcePackConfig,
     pub chunk: ChunkConfig,
@@ -277,6 +278,10 @@ impl LoadConfiguration for AdvancedConfiguration {
             [self.merge_radius.item, self.merge_radius.exp]
                 .iter()
                 .all(|r| (0.0..=32.0).contains(r))
+        );
+        assert!(
+            (1..=1200).contains(&self.auto_piston.delay_ticks),
+            "Invalid auto_piston delay_ticks (must be 1..=1200)"
         );
         assert!(
             self.hopper.items_per_second.is_finite()
@@ -558,5 +563,58 @@ impl Default for SpawnerSettings {
             required_player_range: 16,
             spawn_range: 4,
         }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoPistonConfig {
+    /// Automatically break configured crops that grow or appear directly in front of a piston.
+    pub enabled: bool,
+    /// Delay in ticks before the piston harvests the crop in front of it.
+    pub delay_ticks: u16,
+    /// Whether sticky pistons also auto-harvest crops.
+    pub include_sticky_piston: bool,
+    /// World names where auto-piston harvesting is disabled.
+    pub disabled_worlds: Vec<String>,
+    /// Block registry names (with or without `minecraft:` prefix) eligible for auto-harvest.
+    pub crops: Vec<String>,
+}
+
+impl Default for AutoPistonConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_ticks: 10,
+            include_sticky_piston: false,
+            disabled_worlds: Vec::new(),
+            crops: vec![
+                "sugar_cane".to_owned(),
+                "bamboo".to_owned(),
+                "cactus".to_owned(),
+                "melon".to_owned(),
+                "pumpkin".to_owned(),
+                "kelp".to_owned(),
+                "kelp_plant".to_owned(),
+            ],
+        }
+    }
+}
+
+impl AutoPistonConfig {
+    pub fn is_world_enabled(&self, world_name: &str) -> bool {
+        self.enabled
+            && !self
+                .disabled_worlds
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(world_name))
+    }
+
+    pub fn matches_crop(&self, block_name: &str) -> bool {
+        let bare = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
+        self.crops.iter().any(|c| {
+            let target = c.strip_prefix("minecraft:").unwrap_or(c);
+            target.eq_ignore_ascii_case(bare)
+        })
     }
 }

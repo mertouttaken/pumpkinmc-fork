@@ -38,6 +38,8 @@ Doğal doğum bu sürümde yüklü yüzeylerde inek, koyun, domuz, tavuk, zombi,
 
 `hopper.items_per_second = 2.5` 20 TPS'de 8 tick başına bir eşya hedefler. Giriş ve çıkış ayrı hesaplanır. `pickup_interval_ticks` yerdeki eşyaları tarama sıklığıdır. `disable_move_event` aktarım olayını kapatır.
 
+`[auto_piston]` bölümü redstone gerektirmeden pistonun baktığı blokta büyüyen ekinleri otomatik hasat eder. Vanilla uyumu için `enabled = false` ile başlar. `delay_ticks` (varsayılan 10) hasat gecikmesini, `include_sticky_piston` yapışkan piston desteğini, `disabled_worlds` devre dışı bırakılan dünyaları ve `crops` hasat edilecek blok adlarını (`sugar_cane`, `bamboo`, `cactus`, `melon`, `pumpkin`, `kelp`, `kelp_plant`) belirler.
+
 `messages` komut, whitelist, ban, IP ban, sürüm, kapasite, kapanma ve yeniden başlatma metinlerini içerir. `{command}`, `{version}` ve `{reason}` alanları otomatik doldurulur. Whitelist başlangıçta kapalıdır. `/restart` seviye 4 gerektirir ve aynı programı yeniden başlatır. `save_on_restart` toplu oyuncu kaydını yönetir. Dünya kapanış kaydı her zaman çalışır.
 
 ## Protokol ve eklenti kapsamı

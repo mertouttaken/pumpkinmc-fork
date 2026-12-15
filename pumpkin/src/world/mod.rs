@@ -517,6 +517,7 @@ impl World {
         };
 
         self.tick_scheduled_block_ticks().await;
+        self.tick_random_blocks().await;
         self.tick_sleep().await;
         let tick = self.level_time.lock().await.world_age;
         let cfg = pumpkin_config::advanced_config();
@@ -688,6 +689,68 @@ impl World {
                 pumpkin_block
                     .on_scheduled_tick(self, &block, &scheduled_tick.block_pos)
                     .await;
+            }
+        }
+    }
+
+    pub async fn tick_random_blocks(self: &Arc<Self>) {
+        let random_tick_speed = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .random_tick_speed;
+        if random_tick_speed <= 0 {
+            return;
+        }
+        let samples = random_tick_speed as usize;
+        let watched_chunks: Vec<_> = self
+            .level
+            .loaded_chunks
+            .iter()
+            .filter(|e| self.level.is_chunk_watched(e.key()))
+            .map(|e| (*e.key(), Arc::clone(e.value())))
+            .collect();
+        if watched_chunks.is_empty() {
+            return;
+        }
+
+        let mut to_tick = Vec::new();
+        for (chunk_pos, chunk) in watched_chunks {
+            let chunk_guard = chunk.read().await;
+            if let pumpkin_world::chunk::ChunkBlocks::Subchunks(subchunks) = &chunk_guard.blocks {
+                for (section_idx, subchunk) in subchunks.iter().enumerate() {
+                    if let pumpkin_world::chunk::SubchunkBlocks::Heterogeneous(blocks) = subchunk {
+                        let base_y = (section_idx as i32) * 16 - 64;
+                        for _ in 0..samples {
+                            let idx = (rand::random::<u16>() as usize) & 0x0FFF;
+                            let state_id = blocks[idx];
+                            if state_id == 0 {
+                                continue;
+                            }
+                            if let Some(block) = Block::from_state_id(state_id)
+                                && self.block_registry.get_pumpkin_block(&block).is_some()
+                            {
+                                let x = (idx & 0xF) as i32;
+                                let z = ((idx >> 4) & 0xF) as i32;
+                                let y = ((idx >> 8) & 0xF) as i32;
+                                to_tick.push((
+                                    BlockPos::new(
+                                        chunk_pos.x * 16 + x,
+                                        base_y + y,
+                                        chunk_pos.z * 16 + z,
+                                    ),
+                                    block,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (pos, block) in to_tick {
+            if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block) {
+                pumpkin_block.random_tick(&block, self, &pos).await;
             }
         }
     }

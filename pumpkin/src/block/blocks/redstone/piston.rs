@@ -3,10 +3,12 @@ use std::sync::Arc;
 use crate::block::pumpkin_block::BlockMetadata;
 use async_trait::async_trait;
 use pumpkin_data::block::{Block, BlockProperties, Boolean, HorizontalFacing};
+use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::server::play::SUseItemOn;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::block::FacingExt;
 use pumpkin_world::block::{BlockDirection, HorizontalFacingExt};
+use pumpkin_world::chunk::TickPriority;
 
 use crate::{
     block::pumpkin_block::PumpkinBlock,
@@ -200,7 +202,6 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     for (at, id) in &changes {
         world.set_block_state(at, *id, MOVE).await;
     }
-    use pumpkin_data::sound::{Sound, SoundCategory};
     world
         .play_block_sound(
             if powered {
@@ -214,6 +215,43 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
         .await;
     for (at, _) in changes {
         world.update_neighbors(&at, None).await;
+    }
+}
+
+fn auto_piston_allows(
+    cfg: &pumpkin_config::AutoPistonConfig,
+    world: &World,
+    block: &Block,
+) -> bool {
+    cfg.is_world_enabled(&world.level.level_info.level_name)
+        && (block.id == Block::PISTON.id
+            || (cfg.include_sticky_piston && block.id == Block::STICKY_PISTON.id))
+}
+
+async fn schedule_auto_harvest(world: &Arc<World>, block: &Block, pos: &BlockPos) {
+    let cfg = &pumpkin_config::advanced_config().auto_piston;
+    if !auto_piston_allows(cfg, world, block) {
+        return;
+    }
+    let Ok((base, state)) = world.get_block_and_block_state(pos).await else {
+        return;
+    };
+    if base.id != block.id {
+        return;
+    }
+    let props = PistonProps::from_state_id(state.id, block);
+    if props.extended.to_bool() {
+        return;
+    }
+    let front = pos.offset(props.facing.to_block_direction().to_offset());
+    if world
+        .get_block(&front)
+        .await
+        .is_ok_and(|b| cfg.matches_crop(b.name))
+    {
+        world
+            .schedule_block_tick(block, *pos, cfg.delay_ticks.max(1), TickPriority::Normal)
+            .await;
     }
 }
 
@@ -245,6 +283,7 @@ impl PumpkinBlock for PistonBlock {
         _notify: bool,
     ) {
         update(world, block, pos).await;
+        schedule_auto_harvest(world, block, pos).await;
     }
     async fn on_neighbor_update(
         &self,
@@ -255,6 +294,36 @@ impl PumpkinBlock for PistonBlock {
         _notify: bool,
     ) {
         update(world, block, pos).await;
+        schedule_auto_harvest(world, block, pos).await;
+    }
+    async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, pos: &BlockPos) {
+        let cfg = &pumpkin_config::advanced_config().auto_piston;
+        if !auto_piston_allows(cfg, world, block) {
+            return;
+        }
+        let Ok((base, state)) = world.get_block_and_block_state(pos).await else {
+            return;
+        };
+        if base.id != block.id {
+            return;
+        }
+        let props = PistonProps::from_state_id(state.id, block);
+        if props.extended.to_bool() {
+            return;
+        }
+        let front = pos.offset(props.facing.to_block_direction().to_offset());
+        if world
+            .get_block(&front)
+            .await
+            .is_ok_and(|b| cfg.matches_crop(b.name))
+        {
+            world
+                .break_block(&front, None, BlockFlags::NOTIFY_ALL)
+                .await;
+            world
+                .play_block_sound(Sound::BlockPistonExtend, SoundCategory::Blocks, *pos)
+                .await;
+        }
     }
     async fn on_state_replaced(
         &self,
