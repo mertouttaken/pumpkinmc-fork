@@ -5,26 +5,47 @@ use pumpkin_data::block::COLLISION_SHAPES;
 use pumpkin_data::block::CollisionShape;
 use std::sync::LazyLock;
 
-static STATE_LUMINANCE: LazyLock<Box<[u8]>> = LazyLock::new(|| {
+/// Packed per-state light properties: high 4 bits = opacity (`0..=15`), low 4 bits = luminance (`0..=15`).
+static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
     let mut table = Vec::new();
     for block_id in 0..=u16::MAX {
         let Some(block) = Block::from_id(block_id) else {
             continue;
         };
+        let is_water = block.name == "water";
+        let is_leaves = block.name.ends_with("_leaves");
         for state in block.states {
             let idx = state.id as usize;
             if idx >= table.len() {
                 table.resize(idx + 1, 0);
             }
-            table[idx] = state.get_state().luminance.min(15);
+            let st = state.get_state();
+            let lum = st.luminance.min(15);
+            let opacity = match st.opacity {
+                Some(op) => op.min(15) as u8,
+                None if is_water || is_leaves => 1,
+                None => 0,
+            };
+            table[idx] = (opacity << 4) | lum;
         }
     }
     table.into_boxed_slice()
 });
 
+/// Returns packed `(opacity << 4) | luminance` for a block state ID in O(1).
+#[inline]
+pub fn get_light_props_by_state_id(id: u16) -> u8 {
+    STATE_LIGHT_PROPS.get(id as usize).copied().unwrap_or(0)
+}
+
 #[inline]
 pub fn get_luminance_by_state_id(id: u16) -> u8 {
-    STATE_LUMINANCE.get(id as usize).copied().unwrap_or(0)
+    get_light_props_by_state_id(id) & 0x0F
+}
+
+#[inline]
+pub fn get_opacity_by_state_id(id: u16) -> u8 {
+    get_light_props_by_state_id(id) >> 4
 }
 
 pub fn get_block(registry_id: &str) -> Option<Block> {

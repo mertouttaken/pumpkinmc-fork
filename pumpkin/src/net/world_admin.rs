@@ -297,6 +297,29 @@ impl World {
     }
 
     pub async fn send_light_update(&self, chunk_pos: Vector2<i32>) {
+        let players: Vec<Arc<Player>> = self.players.read().await.values().cloned().collect();
+        if players.is_empty() {
+            return;
+        }
+        self.send_light_update_to(chunk_pos, &players).await;
+    }
+
+    pub(crate) async fn send_light_update_to(
+        &self,
+        chunk_pos: Vector2<i32>,
+        players: &[Arc<Player>],
+    ) {
+        let watchers: Vec<&Arc<Player>> = players
+            .iter()
+            .filter(|p| {
+                p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.z)
+            })
+            .collect();
+        if watchers.is_empty() {
+            return;
+        }
         let Some(chunk_arc) = self.level.loaded_chunks.get(&chunk_pos) else {
             return;
         };
@@ -304,7 +327,15 @@ impl World {
             let chunk = chunk_arc.read().await;
             chunk_light_packet(&chunk)
         };
-        self.broadcast_packet_all(&packet).await;
+        let mut buf = Vec::new();
+        if let Err(err) = pumpkin_protocol::ClientPacket::write(&packet, &mut buf) {
+            log::error!("Failed to serialize CLightUpdate: {err}");
+            return;
+        }
+        let data: bytes::Bytes = buf.into();
+        for player in watchers {
+            player.client.enqueue_packet_data(data.clone()).await;
+        }
     }
 
     async fn block_entity_nbt(&self, pos: BlockPos) -> NbtCompound {

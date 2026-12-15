@@ -165,6 +165,8 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: Mutex<HashMap<BlockPos, u16>>,
+    /// Chunks whose lighting changed during the current tick and need a single batched `CLightUpdate`.
+    unsent_light_chunks: Mutex<std::collections::HashSet<Vector2<i32>>>,
     /// Cached serialized `CChunkData` packet payloads keyed by chunk coordinates.
     chunk_packet_cache: std::sync::RwLock<HashMap<Vector2<i32>, Bytes>>,
     // TODO: entities
@@ -216,6 +218,7 @@ impl World {
             block_registry,
             sea_level: generation_settings.sea_level,
             unsent_block_changes: Mutex::new(HashMap::new()),
+            unsent_light_chunks: Mutex::new(std::collections::HashSet::new()),
             chunk_packet_cache: std::sync::RwLock::new(HashMap::new()),
         }
     }
@@ -590,7 +593,10 @@ impl World {
                 .push((position, block_state_id));
         }
 
-        if block_state_updates_by_chunk_section.is_empty() {
+        let dirty_light_chunks: Vec<Vector2<i32>> =
+            self.unsent_light_chunks.lock().await.drain().collect();
+
+        if block_state_updates_by_chunk_section.is_empty() && dirty_light_chunks.is_empty() {
             return;
         }
 
@@ -625,6 +631,10 @@ impl World {
                     player.client.enqueue_packet_data(packet_data.clone()).await;
                 }
             }
+        }
+
+        for chunk_pos in dirty_light_chunks {
+            self.send_light_update_to(chunk_pos, &players).await;
         }
     }
 
@@ -1652,12 +1662,12 @@ impl World {
             return replaced_block_state_id;
         };
 
-        let old_lum =
-            pumpkin_world::block::registry::get_luminance_by_state_id(replaced_block_state_id);
-        let new_lum = pumpkin_world::block::registry::get_luminance_by_state_id(block_state_id);
-        if old_lum != new_lum {
-            let (chunk_pos, _) = position.chunk_and_chunk_relative_position();
-            self.send_light_update(chunk_pos).await;
+        let old_light_props =
+            pumpkin_world::block::registry::get_light_props_by_state_id(replaced_block_state_id);
+        let new_light_props =
+            pumpkin_world::block::registry::get_light_props_by_state_id(block_state_id);
+        if old_light_props != new_light_props {
+            self.unsent_light_chunks.lock().await.insert(chunk_pos);
         }
 
         if old_block != new_block {

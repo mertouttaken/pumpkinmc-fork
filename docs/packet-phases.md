@@ -203,7 +203,7 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 [Dünya/yönetim işleyicileri](../pumpkin/src/net/world_admin.rs), [chunk/ışık paketleri](../pumpkin-protocol/src/client/play/chunk_data.rs) ve [yönetim paketleri](../pumpkin-protocol/src/client/play/world_admin.rs) üzerinden 22 paket yolu bağlandı. Yönetim blokları, NBT sorguları, zorluk ve tanılama abonelikleri seviye-2 yetki ve dünya sınırı denetiminden geçer.
 
-**Kapsam sınırları** — Yönetim bloğu NBT verileri (komut, jigsaw, yapı bloğu, komut vagonu) ve özel chunk biyomları dünya klasöründe `pumpkin-admin-v1.json` olarak kalıcı tutulur. Işık hesaplaması sütun gökyüzü açıklığı ve yerel blok ışık kaynağı parlaklığını gönderir; tam 3B yayılım motoru kapsam dışındadır. Yapı/jigsaw şablon dosyası üretimi ve otomatik redstone komut bloğu yürütmesi ayrıca geliştirilebilir.
+**Kapsam sınırları** — Yönetim bloğu NBT verileri (komut, jigsaw, yapı bloğu, komut vagonu) ve özel chunk biyomları dünya klasöründe `pumpkin-admin-v1.json` olarak kalıcı tutulur. Işık hesaplaması chunk içinde tam 3B BFS blok ve gökyüzü ışık yayılımı (opaklık/parlaklık tablolu) üretir ve blok değişikliklerinde tick başına tek `CLightUpdate` ile izleyen oyunculara yayınlanır; chunk sınırları arası ışık geçişi kapsam dışındadır. Yapı/jigsaw şablon dosyası üretimi ve otomatik redstone komut bloğu yürütmesi ayrıca geliştirilebilir.
 
 **Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
 
