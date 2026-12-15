@@ -926,7 +926,7 @@ impl Player {
             }
             1 => {
                 // Request stats
-                log::debug!("todo");
+                self.send_stats().await;
             }
             _ => {
                 self.kick(TextComponent::text("Invalid client status"))
@@ -1268,6 +1268,12 @@ impl Player {
                         .block_registry
                         .broken(Arc::clone(world), &block, self, location, server, state)
                         .await;
+                    self.increment_stat(
+                        crate::net::progression::STAT_MINED,
+                        i32::from(block.id),
+                        1,
+                    )
+                    .await;
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::DropItem | Status::DropItemStack => {

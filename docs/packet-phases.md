@@ -8,15 +8,15 @@
 | ✅ 4 | Entity, araçlar ve kamera              | 17    |
 | ✅ 5 | Sohbet, TAB ve scoreboard              | 13    |
 | ✅ 6 | Dünya, yönetim ve tanılama             | 22    |
-| 7   | İstatistikler ve ilerlemeler           | 7     |
+| ✅ 7 | İstatistikler ve ilerlemeler           | 7     |
 
 Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 kısmi kayıttır. Paketler yön ve aşamaya göre ayrı sayılır. Bir kaydı kapatmak için kodlama veya çözümleme, gerçek gönderim veya işleme yolu ve gerekli durum kontrolleri bulunmalıdır. Derleme, oyun içi doğrulama yerine geçmez.
 
 ## Devralacak geliştirici için
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. İlk altı faz kodlandı. Faz 7 için 7 kayıt bekliyor. Bunların 6’sı eksik, 1’i kısmi.
+Minecraft Java 1.21.4, protokol 769, dal `master`. Yedi fazın tamamı (122 başlangıç kaydı, toplam 234/234 paket) kodlandı. Kalan eksik veya kısmi kayıt yok.
 
-**Başlangıç noktası** — Faz 7’de ilerlemeler, istatistikler, başlık animasyonu ve sunucu verisiyle son fazı tamamla. Her satırın kapsamı [denetim raporunda](protocol-1.21.4.md) yazıyor.
+**Sıradaki adım** — Oyun içi ve bağlantı testleri kullanıcı tarafından yürütülecek; her fazdaki kapsam sınırları aşağıda ayrı ayrı belirtildi.
 
 Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
 
@@ -213,10 +213,16 @@ Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarif
 
 | Yön | Aşama | ID | Paket | Başlangıç | Durum |
 |---|---|---|---|---|---|
-| Sunucuya | play | `0x0A` | `client_command` | Kısmi | Bekliyor |
-| Sunucuya | play | `0x30` | `seen_advancements` | Eksik | Bekliyor |
-| İstemciye | play | `0x04` | `award_stats` | Eksik | Bekliyor |
-| İstemciye | play | `0x4F` | `select_advancements_tab` | Eksik | Bekliyor |
-| İstemciye | play | `0x50` | `server_data` | Eksik | Bekliyor |
-| İstemciye | play | `0x6D` | `set_titles_animation` | Eksik | Bekliyor |
-| İstemciye | play | `0x7B` | `update_advancements` | Eksik | Bekliyor |
+| Sunucuya | play | `0x0A` | `client_command` | Kısmi | Kodlandı |
+| Sunucuya | play | `0x30` | `seen_advancements` | Eksik | Kodlandı |
+| İstemciye | play | `0x04` | `award_stats` | Eksik | Kodlandı |
+| İstemciye | play | `0x4F` | `select_advancements_tab` | Eksik | Kodlandı |
+| İstemciye | play | `0x50` | `server_data` | Eksik | Kodlandı |
+| İstemciye | play | `0x6D` | `set_titles_animation` | Eksik | Kodlandı |
+| İstemciye | play | `0x7B` | `update_advancements` | Eksik | Kodlandı |
+
+[İlerleme ve istatistik modülü](../pumpkin/src/net/progression.rs), [protokol tanımları](../pumpkin-protocol/src/client/play/progression.rs), [sunucu önbelleği](../pumpkin/src/server/connection_cache.rs) ve [`/title` komutu](../pumpkin/src/command/commands/title.rs) üzerinden son 7 paket yolu bağlandı. İstatistikler (`PumpkinStats`), ilerleme kriter zamanları (`PumpkinAdvancements`) ve seçili ilerleme sekmesi (`PumpkinAdvancementTab`) oyuncu NBT verisinde saklanır ve yeniden girişte geri yüklenir.
+
+**Kapsam sınırları** — Varsayılan ilerleme ağacı kök ilerlemeyi (`minecraft:story/root`) otomatik verir; tam vanilla ilerleme kataloğu ve tüm istatistik kategorilerinin tetikleyicileri eklentiler veya sonraki içerik güncellemeleriyle genişletilebilir.
+
+**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.

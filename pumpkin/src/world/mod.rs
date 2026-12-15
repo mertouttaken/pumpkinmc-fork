@@ -931,6 +931,8 @@ impl World {
         player.send_inventory().await;
         player.sync_player_attributes().await;
         player.send_recipe_book().await;
+        server.send_server_data(&player).await;
+        player.send_advancements(true).await;
         server.sync_tick_state_to_player(&player).await;
         player.send_play_ping().await;
     }

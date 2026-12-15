@@ -96,3 +96,10 @@
 - `CChunkData` now writes per-subchunk biomes, block entities and computed sky/block light sections; `CChunksBiomes`, `CLightUpdate` (triggered on luminance changes), `CPlayUpdateTags`, `CPlayPing`↔`PLAY_PONG` RTT matching, `CTickingState`/`CTickingStep` and multi-decoration/patch `CMapPixels` are wired.
 - `handle_player_action` now validates gamemode, worldborder/Y bounds, Creative sequence ack, unbreakable blocks and survival break timing before breaking blocks.
 - Phase 6 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
+
+## Protocol 769 phase 7
+
+- The packet audit now lists 234 wired, 0 partial and 0 missing entries across all 7 phases (122/122 baseline rows coded).
+- `PlayerProgression` stores player statistics (`PumpkinStats`), advancement progress timestamps (`PumpkinAdvancements`) and selected tab (`PumpkinAdvancementTab`) in player NBT and restores them on reconnect.
+- `SClientCommand` action 1 responds with `CAwardStats`; `PLAY_SEEN_ADVANCEMENTS` updates the persisted tab; `CUpdateAdvancements` and `CSelectAdvancementsTab` sync on join; `CServerData` sends MOTD + raw PNG favicon bytes on join; `CSetTitleAnimation` is wired into `/title <targets> times <fadeIn> <stay> <fadeOut>`.
+- Phase 7 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.

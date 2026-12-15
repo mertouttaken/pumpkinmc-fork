@@ -515,6 +515,23 @@ impl Server {
         self.key_store.get_digest(secret)
     }
 
+    pub async fn send_server_data(&self, player: &Player) {
+        let (motd, icon) = {
+            let status = self.server_listing.lock().await;
+            (
+                TextComponent::text(status.motd().to_string()),
+                status.icon_bytes().map(|b| b.to_vec()),
+            )
+        };
+        player
+            .client
+            .enqueue_packet(&pumpkin_protocol::client::play::CServerData {
+                motd: &motd,
+                icon: icon.as_deref(),
+            })
+            .await;
+    }
+
     pub async fn sync_tick_state_to_player(&self, player: &Player) {
         let (tick_rate, is_frozen, step_ticks) = {
             let ctl = self.tick_control.lock().unwrap();

@@ -63,6 +63,7 @@ pub mod lan_broadcast;
 mod packet;
 pub mod session;
 use std::sync::atomic::Ordering;
+pub mod progression;
 mod proxy;
 pub mod query;
 pub mod rcon;

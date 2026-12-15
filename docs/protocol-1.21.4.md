@@ -19,12 +19,12 @@ Pumpkin çatalı • Protokol 769 • 15 Aralık 2026
 | Sunucuya | status | 2 | 0 | 0 | 2 |
 | Sunucuya | login | 5 | 0 | 0 | 5 |
 | Sunucuya | config | 8 | 0 | 0 | 8 |
-| Sunucuya | play | 60 | 1 | 1 | 62 |
+| Sunucuya | play | 62 | 0 | 0 | 62 |
 | İstemciye | status | 2 | 0 | 0 | 2 |
 | İstemciye | login | 6 | 0 | 0 | 6 |
 | İstemciye | config | 17 | 0 | 0 | 17 |
-| İstemciye | play | 126 | 0 | 5 | 131 |
-| **Toplam** | Tümü | 227 | 1 | 6 | 234 |
+| İstemciye | play | 131 | 0 | 0 | 131 |
+| **Toplam** | Tümü | 234 | 0 | 0 | 234 |
 
 ## Kaynaklar ve farklar
 
@@ -99,7 +99,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x07` | `chat` | `chat_message` | Bağlı | `handle_chat_message` · `net/packet/play.rs` — Onay zinciri, RSA-SHA256 doğrulaması ve imzasızlarda `disguised_chat`. |
 | `0x08` | `chat_session_update` | · | Bağlı | `handle_chat_session_update` · `net/chat.rs` — Mojang sertifika anahtarıyla RSA-SHA1 oturum doğrulaması ve yayını. |
 | `0x09` | `chunk_batch_received` | · | Bağlı | `SChunkBatch` · `entity/player.rs` |
-| `0x0A` | `client_command` | · | Kısmi | `SClientCommand` · `entity/player.rs` — Yeniden doğma çalışıyor. İstatistik isteği yalnız günlük kaydı üretiyor. |
+| `0x0A` | `client_command` | · | Bağlı | `handle_client_status` · `net/packet/play.rs` — Yeniden doğma ve `CAwardStats` istatistik yanıtı. |
 | `0x0B` | `client_tick_end` | `tick_end` | Bağlı | `SClientTickEnd` · `entity/player.rs` |
 | `0x0C` | `client_information` | `settings` | Bağlı | Parçacık tercihi doğrulanır ve PlayerConfig içinde saklanır. |
 | `0x0D` | `command_suggestion` | `tab_complete` | Bağlı | `SCommandSuggestion` · `entity/player.rs` |
@@ -137,7 +137,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x2D` | `recipe_book_seen_recipe` | `displayed_recipe` | Bağlı | mark_recipe_seen · net/recipes.rs — Bilinen ve görünür tariflerde ilk görüntüleme olayı ve kalıcılık. |
 | `0x2E` | `rename_item` | `name_item` | Bağlı | renamed · net/menus.rs — Örs önizlemesi, özel ad ve seviye bedeli. |
 | `0x2F` | `resource_pack` | `resource_pack_receive` | Bağlı | `Client::pack_status ve PlayerResourcePackStatusEvent` · `net/session.rs` |
-| `0x30` | `seen_advancements` | `advancement_tab` | Eksik | İşleyici yok |
+| `0x30` | `seen_advancements` | `advancement_tab` | Bağlı | `handle_seen_advancements` · `net/progression.rs` — Açılan/kapanan ilerleme sekmesi oyuncu NBT kaydında saklanır. |
 | `0x31` | `select_trade` | · | Bağlı | choose_trade · net/menus.rs — Sunucudaki teklif seçimi ve ödeme kontrolü. |
 | `0x32` | `set_beacon` | `set_beacon_effect` | Bağlı | beacon · net/menus.rs — Piramit, ödeme ve etki seçimi denetimi. |
 | `0x33` | `set_carried_item` | `held_item_slot` | Bağlı | `SSetHeldItem` · `entity/player.rs` |
@@ -200,7 +200,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x01` | `add_entity` | `spawn_entity` | Bağlı | `CSpawnEntity` · `entity/mod.rs` |
 | `0x02` | `add_experience_orb` | `spawn_entity_experience_orb` | Bağlı | `CSpawnExperienceOrb` · `entity/experience_orb.rs` |
 | `0x03` | `animate` | `animation` | Bağlı | `CEntityAnimation` · `net/packet/play.rs` |
-| `0x04` | `award_stats` | `statistics` | Eksik | Gönderim bulunamadı |
+| `0x04` | `award_stats` | `statistics` | Bağlı | `CAwardStats` · `net/progression.rs` — Oyuncu NBT kalıcı istatistik listesi ve istemci isteğine yanıt. |
 | `0x05` | `block_changed_ack` | `acknowledge_player_digging` | Bağlı | `CAcknowledgeBlockChange` · `entity/player.rs` |
 | `0x06` | `block_destruction` | `block_break_animation` | Bağlı | `CSetBlockDestroyStage` · `world/mod.rs` |
 | `0x07` | `block_entity_data` | `tile_entity_data` | Bağlı | `CBlockEntityData` · `block/fixtures.rs` |
@@ -275,8 +275,8 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x4C` | `respawn` | · | Bağlı | `CRespawn` · `entity/player.rs` |
 | `0x4D` | `rotate_head` | `entity_head_rotation` | Bağlı | `CHeadRot` · `entity/mod.rs` |
 | `0x4E` | `section_blocks_update` | `multi_block_change` | Bağlı | `CMultiBlockUpdate` · `world/mod.rs` |
-| `0x4F` | `select_advancements_tab` | `select_advancement_tab` | Eksik | Gönderim bulunamadı |
-| `0x50` | `server_data` | · | Eksik | Gönderim bulunamadı |
+| `0x4F` | `select_advancements_tab` | `select_advancement_tab` | Bağlı | `CSelectAdvancementsTab` · `net/progression.rs` — Sekme seçimi ve girişte kayıtlı sekmenin geri yüklenmesi. |
+| `0x50` | `server_data` | · | Bağlı | `CServerData` · `server/mod.rs` — Girişte MOTD metin bileşeni ve ham PNG sunucu simgesi. |
 | `0x51` | `set_action_bar_text` | `action_bar` | Bağlı | `CActionBar` · `entity/player.rs` |
 | `0x52` | `set_border_center` | `world_border_center` | Bağlı | `CSetBorderCenter` · `world/border.rs` |
 | `0x53` | `set_border_lerp_size` | `world_border_lerp_size` | Bağlı | `CSetBorderLerpSize` · `world/border.rs` |
@@ -305,7 +305,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x6A` | `set_subtitle_text` | `set_title_subtitle` | Bağlı | `CSubtitle` · `entity/player.rs` |
 | `0x6B` | `set_time` | `update_time` | Bağlı | `CUpdateTime` · `entity/player.rs` |
 | `0x6C` | `set_title_text` | · | Bağlı | `CTitleText` · `entity/player.rs` |
-| `0x6D` | `set_titles_animation` | `set_title_time` | Eksik | Gönderim bulunamadı |
+| `0x6D` | `set_titles_animation` | `set_title_time` | Bağlı | `CSetTitleAnimation` · `command/commands/title.rs` — `/title <targets> times <fadeIn> <stay> <fadeOut>` ve oyuncu yardımcısı. |
 | `0x6E` | `sound_entity` | `entity_sound_effect` | Bağlı | `CEntitySoundEffect` · `entity/mod.rs` — İzlenen varlık sesleri (`Entity::play_sound`). |
 | `0x6F` | `sound` | `sound_effect` | Bağlı | `CSoundEffect` · `entity/player.rs` |
 | `0x70` | `start_configuration` | · | Bağlı | `Client::start_configuration` · `net/mod.rs` |
@@ -319,7 +319,7 @@ Yollar `pumpkin/src/` altındadır. Türler [gelen](../pumpkin-protocol/src/serv
 | `0x78` | `ticking_state` | `set_ticking_state` | Bağlı | `CTickingState` · `server/mod.rs` — Girişte ve tick hızı/dondurma değişiminde durum eşitlemesi. |
 | `0x79` | `ticking_step` | `step_tick` | Bağlı | `CTickingStep` · `server/mod.rs` — Adım sayısı yayını ve dondurulmuş tick adımlama. |
 | `0x7A` | `transfer` | · | Bağlı | `CTransfer` · `command/commands/transfer.rs` |
-| `0x7B` | `update_advancements` | `advancements` | Eksik | Gönderim bulunamadı |
+| `0x7B` | `update_advancements` | `advancements` | Bağlı | `CUpdateAdvancements` · `net/progression.rs` — Kök ilerleme, kalıcı ilerleme durumu ve verme/geri alma yolları. |
 | `0x7C` | `update_attributes` | `entity_update_attributes` | Bağlı | `CAttributes` · `entity/sync.rs` — Varlık `max_health` ve oyuncu etkileşim/can nitelikleri. |
 | `0x7D` | `update_mob_effect` | `entity_effect` | Bağlı | `CUpdateMobEffect` · `entity/player.rs` |
 | `0x7E` | `update_recipes` | `declare_recipes` | Bağlı | CRecipeInputs · net/recipes.rs — Dört pişirme türünün malzemeleri. Taş kesici listesi boş. |

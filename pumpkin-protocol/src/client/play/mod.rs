@@ -288,9 +288,11 @@ pub struct CChunkRadius {
 
 pub mod chat;
 pub mod inventory;
+pub mod progression;
 mod session;
 pub mod tracking;
 pub mod world_admin;
 pub use chat::*;
+pub use progression::*;
 pub use session::*;
 pub use world_admin::*;

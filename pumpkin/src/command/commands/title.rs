@@ -6,8 +6,8 @@ use crate::{
     command::{
         CommandError, CommandExecutor, CommandSender,
         args::{
-            Arg, ConsumedArgs, FindArg, players::PlayersArgumentConsumer,
-            textcomponent::TextComponentArgConsumer,
+            Arg, ConsumedArgs, FindArg, bounded_num::BoundedNumArgumentConsumer,
+            players::PlayersArgumentConsumer, textcomponent::TextComponentArgConsumer,
         },
         tree::CommandTree,
         tree::builder::{argument, literal},
@@ -21,6 +21,51 @@ const DESCRIPTION: &str = "Displays a title.";
 const ARG_TARGETS: &str = "targets";
 
 const ARG_TITLE: &str = "title";
+const ARG_FADE_IN: &str = "fadeIn";
+const ARG_STAY: &str = "stay";
+const ARG_FADE_OUT: &str = "fadeOut";
+
+struct TitleTimesExecutor;
+
+#[async_trait]
+impl CommandExecutor for TitleTimesExecutor {
+    async fn execute<'a>(
+        &self,
+        sender: &mut CommandSender,
+        _server: &crate::server::Server,
+        args: &ConsumedArgs<'a>,
+    ) -> Result<(), CommandError> {
+        let Some(Arg::Players(targets)) = args.get(&ARG_TARGETS) else {
+            return Err(CommandError::InvalidConsumption(Some(ARG_TARGETS.into())));
+        };
+        let Ok(fade_in) = BoundedNumArgumentConsumer::<i32>::find_arg(args, ARG_FADE_IN)? else {
+            return Err(CommandError::InvalidConsumption(Some(ARG_FADE_IN.into())));
+        };
+        let Ok(stay) = BoundedNumArgumentConsumer::<i32>::find_arg(args, ARG_STAY)? else {
+            return Err(CommandError::InvalidConsumption(Some(ARG_STAY.into())));
+        };
+        let Ok(fade_out) = BoundedNumArgumentConsumer::<i32>::find_arg(args, ARG_FADE_OUT)? else {
+            return Err(CommandError::InvalidConsumption(Some(ARG_FADE_OUT.into())));
+        };
+        for target in targets {
+            target.set_title_animation(fade_in, stay, fade_out).await;
+        }
+        sender
+            .send_message(if targets.len() == 1 {
+                TextComponent::translate(
+                    "commands.title.times.single",
+                    [TextComponent::text(targets[0].gameprofile.name.clone())],
+                )
+            } else {
+                TextComponent::translate(
+                    "commands.title.times.multiple",
+                    [TextComponent::text(targets.len().to_string())],
+                )
+            })
+            .await;
+        Ok(())
+    }
+}
 
 /// bool: Whether to reset or not
 struct ClearOrResetExecutor(bool);
@@ -129,7 +174,19 @@ pub fn init_command_tree() -> CommandTree {
                     argument(ARG_TITLE, TextComponentArgConsumer)
                         .execute(TitleExecutor(TitleMode::ActionBar)),
                 ),
+            )
+            .then(
+                literal("times").then(
+                    argument(ARG_FADE_IN, BoundedNumArgumentConsumer::<i32>::new().min(0)).then(
+                        argument(ARG_STAY, BoundedNumArgumentConsumer::<i32>::new().min(0)).then(
+                            argument(
+                                ARG_FADE_OUT,
+                                BoundedNumArgumentConsumer::<i32>::new().min(0),
+                            )
+                            .execute(TitleTimesExecutor),
+                        ),
+                    ),
+                ),
             ),
-        // TODO: times
     )
 }

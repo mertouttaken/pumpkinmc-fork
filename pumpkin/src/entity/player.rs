@@ -226,6 +226,7 @@ pub struct Player {
     pub pending_play_ping: Mutex<Option<(i32, Instant)>>,
     pub play_ping_ms: AtomicI32,
     pub debug_sample_subscribed: AtomicBool,
+    pub progression: Mutex<crate::net::progression::PlayerProgression>,
     pub bundle_selection: std::sync::Mutex<Option<(Option<u64>, usize, usize)>>,
     pub controls: AtomicI32,
     pub menus: crate::net::menus::MenuState,
@@ -324,6 +325,7 @@ impl Player {
             pending_play_ping: Mutex::new(None),
             play_ping_ms: AtomicI32::new(0),
             debug_sample_subscribed: AtomicBool::new(false),
+            progression: Default::default(),
             bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
             menus: Default::default(),
@@ -671,7 +673,15 @@ impl Player {
                 .await;
         }
 
-        self.tick_counter.fetch_add(1, Ordering::Relaxed);
+        let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        if tick % 20 == 0 {
+            self.increment_stat(
+                crate::net::progression::STAT_CUSTOM,
+                crate::net::progression::CUSTOM_STAT_PLAY_TIME,
+                20,
+            )
+            .await;
+        }
         self.finish_combat(false).await;
 
         if self.mining.load(Ordering::Relaxed) {
@@ -1178,6 +1188,12 @@ impl Player {
     }
 
     async fn handle_killed(&self) {
+        self.increment_stat(
+            crate::net::progression::STAT_CUSTOM,
+            crate::net::progression::CUSTOM_STAT_DEATHS,
+            1,
+        )
+        .await;
         self.finish_combat(true).await;
         self.reset_camera(false).await;
         self.dismount().await;
@@ -1651,6 +1667,7 @@ impl NBTStorage for Player {
         }
         self.inventory.lock().await.write_nbt(nbt).await;
         self.save_recipe_book(nbt).await;
+        self.progression.lock().await.save_nbt(nbt);
         nbt.put_int("XpSeed", self.enchant_seed.load(Ordering::Relaxed));
 
         self.abilities.lock().await.write_nbt(nbt).await;
@@ -1695,6 +1712,7 @@ impl NBTStorage for Player {
         }
         self.inventory.lock().await.read_nbt(nbt).await;
         self.load_recipe_book(nbt).await;
+        self.progression.lock().await.load_nbt(nbt);
         if let Some(seed) = nbt.get_int("XpSeed") {
             self.enchant_seed.store(seed, Ordering::Relaxed);
         }
@@ -1974,6 +1992,7 @@ impl Player {
             ids::PLAY_ENTITY_TAG_QUERY => self.handle_entity_tag_query(payload).await?,
             ids::PLAY_JIGSAW_GENERATE => self.handle_jigsaw_generate(payload).await?,
             ids::PLAY_LOCK_DIFFICULTY => self.handle_lock_difficulty(payload).await?,
+            ids::PLAY_SEEN_ADVANCEMENTS => self.handle_seen_advancements(payload).await?,
             ids::PLAY_SET_COMMAND_BLOCK => self.handle_set_command_block(payload).await?,
             ids::PLAY_SET_COMMAND_MINECART => self.handle_set_command_minecart(payload).await?,
             ids::PLAY_SET_JIGSAW_BLOCK => self.handle_set_jigsaw_block(payload).await?,

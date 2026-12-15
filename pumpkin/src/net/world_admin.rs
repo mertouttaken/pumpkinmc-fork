@@ -15,7 +15,6 @@ use pumpkin_protocol::{
 use pumpkin_util::{
     GameMode, PermissionLvl,
     math::{position::BlockPos, vector2::Vector2},
-    text::TextComponent,
 };
 use pumpkin_world::{
     block::registry::{get_block, get_state_by_state_id},
