@@ -22,11 +22,15 @@ impl Entity {
         self.tracker
             .viewers
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .contains_key(&p.client.id)
     }
     pub(crate) fn forget_viewer(&self, id: usize) {
-        self.tracker.viewers.lock().unwrap().remove(&id);
+        self.tracker
+            .viewers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 
     pub(crate) fn tracking_distance(&self) -> i32 {
@@ -51,7 +55,7 @@ impl Entity {
             self.tracker
                 .metadata
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(buf[0], buf.to_vec());
         }
     }
@@ -64,7 +68,7 @@ impl Entity {
             .tracker
             .viewers
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter_map(Weak::upgrade)
             .collect();
@@ -82,7 +86,13 @@ impl Entity {
         }
     }
     pub(crate) async fn forget_all(&self) {
-        let viewers = std::mem::take(&mut *self.tracker.viewers.lock().unwrap());
+        let viewers = std::mem::take(
+            &mut *self
+                .tracker
+                .viewers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
         for p in viewers.into_values().filter_map(|v| v.upgrade()) {
             p.client
                 .enqueue_packet(&CRemoveEntities::new(&[self.entity_id.into()]))
@@ -116,7 +126,7 @@ pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
     if e.tracker
         .viewers
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(p.client.id, Arc::downgrade(p))
         .is_some()
     {
@@ -141,7 +151,7 @@ pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
         .tracker
         .metadata
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .values()
         .cloned()
         .collect();
@@ -186,24 +196,28 @@ impl World {
         for target in entities {
             let e = target.get_entity();
             known.clear();
-            e.tracker.viewers.lock().unwrap().retain(|&id, weak| {
-                let Some(p) = weak.upgrade() else {
-                    return false;
-                };
-                if p.client.closed.load(std::sync::atomic::Ordering::Relaxed) {
-                    return false;
-                }
-                if visible(e, &p, true) {
-                    known.insert(id);
-                    true
-                } else {
-                    gone.entry(id)
-                        .or_insert_with(|| (p, vec![]))
-                        .1
-                        .push(e.entity_id.into());
-                    false
-                }
-            });
+            e.tracker
+                .viewers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|&id, weak| {
+                    let Some(p) = weak.upgrade() else {
+                        return false;
+                    };
+                    if p.client.closed.load(std::sync::atomic::Ordering::Relaxed) {
+                        return false;
+                    }
+                    if visible(e, &p, true) {
+                        known.insert(id);
+                        true
+                    } else {
+                        gone.entry(id)
+                            .or_insert_with(|| (p, vec![]))
+                            .1
+                            .push(e.entity_id.into());
+                        false
+                    }
+                });
             if players.is_empty() {
                 continue;
             }

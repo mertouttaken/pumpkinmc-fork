@@ -66,12 +66,6 @@ pub enum DimensionType {
     TheNether,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DataPool<T> {
-    data: T,
-    weight: i32,
-}
-
 impl DimensionType {
     pub fn name(&self) -> Identifier {
         match self {

@@ -20,7 +20,7 @@ impl<W: AsyncWrite + Unpin> EncryptionWriter<W> {
     pub fn upgrade(self, cipher: Aes128Cfb8Enc) -> Self {
         match self {
             Self::None(stream) => Self::Encrypt(Box::new(StreamEncryptor::new(cipher, stream))),
-            _ => panic!("Cannot upgrade a stream that already has a cipher!"),
+            already @ Self::Encrypt(_) => already,
         }
     }
 }
@@ -98,12 +98,14 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
-    pub fn set_encryption(&mut self, key: &[u8; 16]) {
+    pub fn set_encryption(&mut self, key: &[u8; 16]) -> Result<(), PacketEncodeError> {
         if matches!(self.writer, EncryptionWriter::Encrypt(_)) {
-            panic!("Cannot upgrade a stream that already has a cipher!");
+            return Err(PacketEncodeError::AlreadyEncrypted);
         }
-        let cipher = Aes128Cfb8Enc::new_from_slices(key, key).expect("invalid key");
+        let cipher = Aes128Cfb8Enc::new_from_slices(key, key)
+            .map_err(|_| PacketEncodeError::AlreadyEncrypted)?;
         take_mut::take(&mut self.writer, |encoder| encoder.upgrade(cipher));
+        Ok(())
     }
 
     /// Appends a Clientbound `ClientPacket` to the internal buffer and applies compression when needed.
@@ -262,6 +264,8 @@ pub enum PacketEncodeError {
     CompressionFailed(String),
     #[error("Writing packet failed: {0}")]
     Message(String),
+    #[error("Stream encryption is already enabled")]
+    AlreadyEncrypted,
 }
 
 #[cfg(test)]
@@ -328,7 +332,7 @@ mod tests {
         }
 
         if let Some(key) = key {
-            encoder.set_encryption(key);
+            encoder.set_encryption(key).unwrap();
         }
 
         let mut packet_buf = Vec::new();

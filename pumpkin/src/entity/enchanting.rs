@@ -184,7 +184,7 @@ impl Player {
         }
         shelves = shelves.min(15);
         let mut menu = view.lock().await;
-        let mut slots = menu.all_slots();
+        let slots = menu.all_slots();
         let seed = self.enchant_seed.load(Relaxed);
         let mut rng = StdRng::seed_from_u64(seed as u64);
         let mut props = [0, 0, 0, (seed & !15) as i16, -1, -1, -1, -1, -1, -1];

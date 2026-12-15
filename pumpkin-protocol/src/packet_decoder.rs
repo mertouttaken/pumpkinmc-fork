@@ -43,7 +43,7 @@ impl<R: AsyncRead + Unpin> DecryptionReader<R> {
     pub fn upgrade(self, cipher: Aes128Cfb8Dec) -> Self {
         match self {
             Self::None(stream) => Self::Decrypt(Box::new(StreamDecryptor::new(cipher, stream))),
-            _ => panic!("Cannot upgrade a stream that already has a cipher!"),
+            already @ Self::Decrypt(_) => already,
         }
     }
 }
@@ -89,12 +89,14 @@ impl<R: AsyncRead + Unpin> NetworkDecoder<R> {
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted
-    pub fn set_encryption(&mut self, key: &[u8; 16]) {
+    pub fn set_encryption(&mut self, key: &[u8; 16]) -> Result<(), PacketDecodeError> {
         if matches!(self.reader, DecryptionReader::Decrypt(_)) {
-            panic!("Cannot upgrade a stream that already has a cipher!");
+            return Err(PacketDecodeError::AlreadyEncrypted);
         }
-        let cipher = Aes128Cfb8Dec::new_from_slices(key, key).expect("invalid key");
+        let cipher = Aes128Cfb8Dec::new_from_slices(key, key)
+            .map_err(|_| PacketDecodeError::AlreadyEncrypted)?;
         take_mut::take(&mut self.reader, |decoder| decoder.upgrade(cipher));
+        Ok(())
     }
 
     pub async fn get_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
@@ -173,6 +175,8 @@ pub enum PacketDecodeError {
     NotCompressed,
     #[error("the connection has closed")]
     ConnectionClosed,
+    #[error("stream encryption is already enabled")]
+    AlreadyEncrypted,
 }
 
 impl From<ReadingError> for PacketDecodeError {
@@ -321,7 +325,7 @@ mod tests {
 
         // Initialize the decoder with encryption enabled
         let mut decoder = NetworkDecoder::new(packet.as_slice());
-        decoder.set_encryption(&key);
+        decoder.set_encryption(&key).unwrap();
 
         // Attempt to decode
         let raw_packet = decoder.get_raw_packet().await.expect("Decoding failed");
@@ -347,7 +351,7 @@ mod tests {
         // Initialize the decoder with both compression and encryption enabled
         let mut decoder = NetworkDecoder::new(packet.as_slice());
         decoder.set_compression(1000);
-        decoder.set_encryption(&key);
+        decoder.set_encryption(&key).unwrap();
 
         // Attempt to decode
         let raw_packet = decoder.get_raw_packet().await.expect("Decoding failed");

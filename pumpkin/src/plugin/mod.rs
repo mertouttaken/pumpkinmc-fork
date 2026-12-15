@@ -54,17 +54,13 @@ pub trait EventHandler<E: Event>: Send + Sync {
     ///
     /// # Arguments
     /// - `event`: A reference to the event to handle.
-    async fn handle(&self, _event: &E) {
-        unimplemented!();
-    }
+    async fn handle(&self, _event: &E) {}
 
     /// Asynchronously handles a blocking event of type `E`.
     ///
     /// # Arguments
     /// - `event`: A mutable reference to the event to handle.
-    async fn handle_blocking(&self, _event: &mut E) {
-        unimplemented!();
-    }
+    async fn handle_blocking(&self, _event: &mut E) {}
 }
 
 /// A struct representing a typed event handler.
@@ -175,11 +171,16 @@ impl PluginManager {
         let dir_entries = fs::read_dir(PLUGIN_DIR).map_err(|_| PluginsLoadError::ReadPluginDir)?;
 
         for entry in dir_entries {
-            let entry = entry.unwrap();
-            if !entry.file_type().unwrap().is_file() {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_file() {
                 continue;
             }
-            let name = entry.file_name().into_string().unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
             if let Err(err) = self.try_load_plugin(&entry.path()).await {
                 log::error!("Plugin {name}: {err}");
             }
@@ -313,7 +314,7 @@ impl PluginManager {
     /// A vector of tuples containing references to the plugin metadata and a boolean indicating
     /// whether each plugin is loaded.
     #[must_use]
-    pub fn list_plugins(&self) -> Vec<(&PluginMetadata, &bool)> {
+    pub fn list_plugins(&self) -> Vec<(&PluginMetadata<'_>, &bool)> {
         self.plugins
             .iter()
             .map(|(metadata, _, _, loaded)| (metadata, loaded))

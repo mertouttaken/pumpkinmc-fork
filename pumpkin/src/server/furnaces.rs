@@ -58,7 +58,7 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
             block: Block,
         ) -> io::Result<OpenContainer> {
             let mut storage = C::default();
-            let mut slots = storage.all_slots();
+            let slots = storage.all_slots();
             if slots.len() != record.slots.len() {
                 return Err(io::ErrorKind::InvalidData.into());
             }

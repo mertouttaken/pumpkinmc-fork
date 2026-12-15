@@ -293,13 +293,13 @@ impl PlayerInventory {
         self.offhand.as_ref()
     }
 
-    pub fn iter_items_mut(&mut self) -> IterMut<Option<ItemStack>> {
+    pub fn iter_items_mut(&mut self) -> IterMut<'_, Option<ItemStack>> {
         self.items.iter_mut()
     }
 
     pub fn slots_with_hotbar_first(
         &mut self,
-    ) -> Chain<IterMut<Option<ItemStack>>, IterMut<Option<ItemStack>>> {
+    ) -> Chain<IterMut<'_, Option<ItemStack>>, IterMut<'_, Option<ItemStack>>> {
         let (items, hotbar) = self.items.split_at_mut(SLOT_HOTBAR_START - SLOT_INV_START);
         hotbar.iter_mut().chain(items)
     }

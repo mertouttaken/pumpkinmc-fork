@@ -2,7 +2,6 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player};
 use crate::server::Server;
 use async_trait::async_trait;
 use pumpkin_data::{
-    block::Block,
     damage::DamageType,
     entity::{EntityStatus, EntityType},
     item::Item,

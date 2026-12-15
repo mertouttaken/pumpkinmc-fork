@@ -597,17 +597,32 @@ impl Player {
         match source {
             Some(i) if i >= 36 => dest_slot = i - 36,
             Some(i) => {
-                let other = inventory.get_slot(i).unwrap().take();
-                let old = std::mem::replace(inventory.get_slot(dest_slot + 36).unwrap(), other);
-                *inventory.get_slot(i).unwrap() = old;
+                let Ok(other_slot) = inventory.get_slot(i) else {
+                    return;
+                };
+                let other = other_slot.take();
+                let Ok(dest) = inventory.get_slot(dest_slot + 36) else {
+                    if let Ok(src) = inventory.get_slot(i) {
+                        *src = other;
+                    }
+                    return;
+                };
+                let old = std::mem::replace(dest, other);
+                if let Ok(src) = inventory.get_slot(i) {
+                    *src = old;
+                }
                 self.sync_inventory_slot(&mut inventory, i).await;
             }
             None if self.gamemode.load() == GameMode::Creative => {
-                let old = inventory.get_slot(36 + dest_slot).unwrap().replace(stack);
+                let Ok(dest) = inventory.get_slot(36 + dest_slot) else {
+                    return;
+                };
+                let old = dest.replace(stack);
                 if let Some(old) = old
                     && let Some(i) = inventory.get_empty_slot_no_order()
+                    && let Ok(empty_slot) = inventory.get_slot(i)
                 {
-                    *inventory.get_slot(i).unwrap() = Some(old);
+                    *empty_slot = Some(old);
                     self.sync_inventory_slot(&mut inventory, i).await;
                 }
             }
@@ -1321,7 +1336,9 @@ impl Player {
                                 == off.as_ref().map(|v| v.item_count)
                         {
                             *inv.held_item_mut() = ev.main.clone();
-                            *inv.get_slot(SLOT_OFFHAND).unwrap() = ev.off.clone();
+                            if let Ok(offhand) = inv.get_slot(SLOT_OFFHAND) {
+                                *offhand = ev.off.clone();
+                            }
                             drop(inv);
                             self.stop_eating().await;
                             self.draw.lock().await.take();
@@ -1706,8 +1723,12 @@ impl Player {
             if held.item.id == Item::ELYTRA.id {
                 let mut inv = self.inventory.lock().await;
                 let chest = pumpkin_inventory::player::SLOT_CHEST;
-                let old = inv.get_slot(chest).unwrap().replace(held);
-                *inv.get_slot(slot).unwrap() = old;
+                if let Ok(chest_slot) = inv.get_slot(chest) {
+                    let old = chest_slot.replace(held);
+                    if let Ok(hand_slot) = inv.get_slot(slot) {
+                        *hand_slot = old;
+                    }
+                }
                 drop(inv);
                 self.send_inventory().await;
                 return;
@@ -1777,7 +1798,9 @@ impl Player {
         }
         let inputs = {
             let mut inv = self.inventory.lock().await;
-            *inv.get_slot(0).unwrap() = None;
+            if let Ok(slot0) = inv.get_slot(0) {
+                *slot0 = None;
+            }
             (1..=4)
                 .filter_map(|i| inv.get_slot(i).ok()?.take())
                 .collect::<Vec<_>>()
@@ -1929,7 +1952,10 @@ impl Player {
 
         let world = self.world().await;
         // Create a new mob and UUID based on the spawn egg id
-        let mob = mob::from_type(EntityType::from_raw(entity_type.id).unwrap(), pos, &world).await;
+        let Some(kind) = EntityType::from_raw(entity_type.id) else {
+            return false;
+        };
+        let mob = mob::from_type(kind, pos, &world).await;
 
         // Set the rotation
         mob.get_entity().set_rotation(yaw, 0.0);
