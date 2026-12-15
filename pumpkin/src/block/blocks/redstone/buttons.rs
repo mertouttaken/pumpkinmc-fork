@@ -32,7 +32,9 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
 
     for block in tag_values {
         async fn click_button(world: &Arc<World>, block_pos: &BlockPos) {
-            let (block, state) = world.get_block_and_block_state(block_pos).await.unwrap();
+            let Ok((block, state)) = world.get_block_and_block_state(block_pos).await else {
+                return;
+            };
 
             let mut button_props = ButtonLikeProperties::from_state_id(state.id, &block);
             if !button_props.powered.to_bool() {
@@ -125,7 +127,9 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
                 block: &Block,
                 block_pos: &BlockPos,
             ) {
-                let state = world.get_block_state(block_pos).await.unwrap();
+                let Ok(state) = world.get_block_state(block_pos).await else {
+                    return;
+                };
                 let mut props = ButtonLikeProperties::from_state_id(state.id, block);
                 props.powered = Boolean::False;
                 world

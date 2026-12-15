@@ -57,7 +57,9 @@ impl PumpkinBlock for RepeaterBlock {
         _source_block: &Block,
         _notify: bool,
     ) {
-        let state = world.get_block_state(block_pos).await.unwrap();
+        let Ok(state) = world.get_block_state(block_pos).await else {
+            return;
+        };
         let mut rep = RepeaterProperties::from_state_id(state.id, block);
         let should_be_locked = should_be_locked(&rep.facing, world, block_pos).await;
         if !rep.locked.to_bool() && should_be_locked {
@@ -81,7 +83,9 @@ impl PumpkinBlock for RepeaterBlock {
     }
 
     async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
-        let state = world.get_block_state(block_pos).await.unwrap();
+        let Ok(state) = world.get_block_state(block_pos).await else {
+            return;
+        };
         let mut rep = RepeaterProperties::from_state_id(state.id, block);
         if rep.locked.to_bool() {
             return;
@@ -111,7 +115,9 @@ impl PumpkinBlock for RepeaterBlock {
         _server: &Server,
         world: &Arc<World>,
     ) {
-        let state = world.get_block_state(&location).await.unwrap();
+        let Ok(state) = world.get_block_state(&location).await else {
+            return;
+        };
         let props = RepeaterProperties::from_state_id(state.id, block);
         on_use(props, world, location, block).await;
     }
@@ -125,7 +131,9 @@ impl PumpkinBlock for RepeaterBlock {
         _server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        let state = world.get_block_state(&location).await.unwrap();
+        let Ok(state) = world.get_block_state(&location).await else {
+            return BlockActionResult::Continue;
+        };
         let props = RepeaterProperties::from_state_id(state.id, block);
         on_use(props, world, location, block).await;
         BlockActionResult::Consume
@@ -199,7 +207,9 @@ async fn should_be_locked(facing: &HorizontalFacing, world: &World, pos: &BlockP
 
 async fn get_power_on_side(world: &World, pos: &BlockPos, side: HorizontalFacing) -> u8 {
     let side_pos = pos.offset(side.to_block_direction().to_offset());
-    let (side_block, side_state) = world.get_block_and_block_state(&side_pos).await.unwrap();
+    let Ok((side_block, side_state)) = world.get_block_and_block_state(&side_pos).await else {
+        return 0;
+    };
     if is_diode(&side_block) {
         get_weak_power(
             &side_block,
@@ -217,12 +227,14 @@ async fn get_power_on_side(world: &World, pos: &BlockPos, side: HorizontalFacing
 
 async fn on_state_change(rep: RepeaterProperties, world: &Arc<World>, pos: &BlockPos) {
     let front_pos = pos.offset(rep.facing.opposite().to_block_direction().to_offset());
-    let front_block = world.get_block(&front_pos).await.unwrap();
-    world.update_neighbor(&front_pos, &front_block).await;
+    if let Ok(front_block) = world.get_block(&front_pos).await {
+        world.update_neighbor(&front_pos, &front_block).await;
+    }
     for direction in &BlockDirection::all() {
         let neighbor_pos = front_pos.offset(direction.to_offset());
-        let block = world.get_block(&neighbor_pos).await.unwrap();
-        world.update_neighbor(&neighbor_pos, &block).await;
+        if let Ok(block) = world.get_block(&neighbor_pos).await {
+            world.update_neighbor(&neighbor_pos, &block).await;
+        }
     }
 }
 
@@ -232,11 +244,11 @@ async fn schedule_tick(
     pos: BlockPos,
     should_be_powered: bool,
 ) {
-    let front_block = world
+    let front_is_diode = world
         .get_block(&pos.offset(rep.facing.opposite().to_block_direction().to_offset()))
         .await
-        .unwrap();
-    let priority = if is_diode(&front_block) {
+        .is_ok_and(|front_block| is_diode(&front_block));
+    let priority = if front_is_diode {
         TickPriority::ExtremelyHigh
     } else if !should_be_powered {
         TickPriority::VeryHigh

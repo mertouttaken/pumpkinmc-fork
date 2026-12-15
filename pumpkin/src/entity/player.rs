@@ -50,10 +50,10 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::client::play::CSetHeldItem;
 use pumpkin_protocol::{
-    ClientPacket, IdOr, RawPacket, ServerPacket,
+    IdOr, RawPacket, ServerPacket,
     client::play::{
-        CAcknowledgeBlockChange, CActionBar, CChunkBatchEnd, CChunkBatchStart, CChunkData,
-        CCombatDeath, CDisguisedChatMessage, CGameEvent, CKeepAlive, CParticle, CPlayDisconnect,
+        CAcknowledgeBlockChange, CActionBar, CChunkBatchEnd, CChunkBatchStart, CCombatDeath,
+        CDisguisedChatMessage, CGameEvent, CKeepAlive, CParticle, CPlayDisconnect,
         CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CRespawn, CSetExperience, CSetHealth,
         CStopSound, CSubtitle, CSystemChatMessage, CTeleportEntity, CTitleText, CUnloadChunk,
         CUpdateMobEffect, GameEvent, MetaDataType, PlayerAction,
@@ -426,6 +426,7 @@ impl Player {
         let chunks_to_clean = level.mark_chunks_as_not_watched(&radial_chunks).await;
         // Remove chunks with no watchers from the cache
         level.clean_chunks(&chunks_to_clean).await;
+        world.invalidate_chunk_caches(&chunks_to_clean);
         // Remove left over entries from all possiblily loaded chunks
         level.clean_memory();
 
@@ -650,31 +651,8 @@ impl Player {
             let world = self.world().await;
             self.client.enqueue_packet(&CChunkBatchStart).await;
             for (pos, chunk) in chunk_of_chunks {
-                let biomes = world.admin.read().await.chunk_biomes.get(&pos).copied();
-                let block_entities = world.chunk_block_entities(pos).await;
-                let packet_bytes = {
-                    let chunk = chunk.read().await;
-                    let packet = CChunkData::with_extras(
-                        &chunk,
-                        biomes.as_ref().map(|b| &b[..]),
-                        &block_entities,
-                    );
-                    let mut buf = Vec::new();
-                    match packet.write(&mut buf) {
-                        Ok(()) => Some(buf),
-                        Err(err) => {
-                            log::error!(
-                                "Failed to serialize chunk ({}, {}): {}",
-                                pos.x,
-                                pos.z,
-                                err
-                            );
-                            None
-                        }
-                    }
-                };
-                if let Some(packet_bytes) = packet_bytes {
-                    self.client.enqueue_packet_data(packet_bytes.into()).await;
+                if let Some(packet_bytes) = world.get_or_build_chunk_packet(pos, &chunk).await {
+                    self.client.enqueue_packet_data(packet_bytes).await;
                 }
                 self.send_signs(pos.x, pos.z).await;
                 self.send_spawners(pos.x, pos.z).await;
@@ -918,6 +896,7 @@ impl Player {
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(&radial_chunks).await;
         level.clean_chunks(&chunks_to_clean).await;
+        world.invalidate_chunk_caches(&chunks_to_clean);
         for chunk in chunks_to_clean {
             self.client
                 .enqueue_packet(&CUnloadChunk::new(chunk.x, chunk.z))

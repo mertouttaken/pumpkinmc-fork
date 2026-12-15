@@ -55,7 +55,13 @@ pub async fn start_query_handler(server: Arc<Server>, bound_addr: SocketAddr) {
         let valid_challenge_tokens = valid_challenge_tokens.clone();
         let server = server.clone();
         let mut buf = vec![0; 1024];
-        let (_, addr) = socket.recv_from(&mut buf).await.unwrap();
+        let (_, addr) = match socket.recv_from(&mut buf).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::warn!("Query UDP recv_from error: {err}");
+                continue;
+            }
+        };
 
         tokio::spawn(async move {
             if let Err(err) = handle_packet(
@@ -124,8 +130,8 @@ async fn handle_packet(
                                     // Although there is no documented limit, we will limit to 4 players
                                     .values()
                                     .take(4 - players.len())
-                                    .map(|player| {
-                                        CString::new(player.gameprofile.name.as_str()).unwrap()
+                                    .filter_map(|player| {
+                                        CString::new(player.gameprofile.name.as_str()).ok()
                                     })
                                     .collect::<Vec<_>>();
 

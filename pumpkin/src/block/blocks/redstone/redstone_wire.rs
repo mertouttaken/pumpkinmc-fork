@@ -31,9 +31,10 @@ impl PumpkinBlock for RedstoneWireBlock {
     // Start of placement
 
     async fn can_place_at(&self, world: &World, block_pos: &BlockPos) -> bool {
-        let floor = world.get_block_state(&block_pos.down()).await.unwrap();
-        // TODO: Only check face instead of block
-        return floor.is_solid;
+        world
+            .get_block_state(&block_pos.down())
+            .await
+            .is_ok_and(|floor| floor.is_solid)
     }
 
     async fn on_place(
@@ -125,12 +126,17 @@ impl PumpkinBlock for RedstoneWireBlock {
 
         for direction in BlockDirection::horizontal() {
             let other_block_pos = block_pos.offset(direction.to_offset());
-            let other_block = world.get_block(&other_block_pos).await.unwrap();
+            let Ok(other_block) = world.get_block(&other_block_pos).await else {
+                continue;
+            };
 
             if wire_props.is_side_connected(direction) && other_block != Block::REDSTONE_WIRE {
                 let up_block_pos = other_block_pos.up();
-                let up_block = world.get_block(&up_block_pos).await.unwrap();
-                if up_block == Block::REDSTONE_WIRE {
+                if world
+                    .get_block(&up_block_pos)
+                    .await
+                    .is_ok_and(|up_block| up_block == Block::REDSTONE_WIRE)
+                {
                     world
                         .replace_with_state_for_neighbor_update(
                             &up_block_pos,
@@ -141,8 +147,11 @@ impl PumpkinBlock for RedstoneWireBlock {
                 }
 
                 let down_block_pos = other_block_pos.down();
-                let down_block = world.get_block(&down_block_pos).await.unwrap();
-                if down_block == Block::REDSTONE_WIRE {
+                if world
+                    .get_block(&down_block_pos)
+                    .await
+                    .is_ok_and(|down_block| down_block == Block::REDSTONE_WIRE)
+                {
                     world
                         .replace_with_state_for_neighbor_update(
                             &down_block_pos,
@@ -163,7 +172,9 @@ impl PumpkinBlock for RedstoneWireBlock {
         _server: &Server,
         world: &Arc<World>,
     ) {
-        let state = world.get_block_state(&location).await.unwrap();
+        let Ok(state) = world.get_block_state(&location).await else {
+            return;
+        };
         let wire = RedstoneWireProperties::from_state_id(state.id, block);
         on_use(wire, world, &location).await;
     }
@@ -177,7 +188,9 @@ impl PumpkinBlock for RedstoneWireBlock {
         _server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        let state = world.get_block_state(&location).await.unwrap();
+        let Ok(state) = world.get_block_state(&location).await else {
+            return BlockActionResult::Continue;
+        };
         let wire = RedstoneWireProperties::from_state_id(state.id, block);
         if on_use(wire, world, &location).await {
             BlockActionResult::Consume
@@ -195,7 +208,9 @@ impl PumpkinBlock for RedstoneWireBlock {
         _notify: bool,
     ) {
         if self.can_place_at(world, pos).await {
-            let state = world.get_block_state(pos).await.unwrap();
+            let Ok(state) = world.get_block_state(pos).await else {
+                return;
+            };
             let mut wire = RedstoneWireProperties::from_state_id(state.id, block);
             let new_power = calculate_power(world, pos).await;
             if wire.power.to_index() as u8 != new_power {
@@ -338,34 +353,32 @@ fn can_connect_diagonal_to(block: &Block) -> bool {
 
 pub async fn get_side(world: &World, pos: &BlockPos, side: BlockDirection) -> WireConnection {
     let neighbor_pos: BlockPos = pos.offset(side.to_offset());
-    let (neighbor, state) = world
-        .get_block_and_block_state(&neighbor_pos)
-        .await
-        .unwrap();
+    let Ok((neighbor, state)) = world.get_block_and_block_state(&neighbor_pos).await else {
+        return WireConnection::None;
+    };
 
     if can_connect_to(world, &neighbor, side, &state).await {
         return WireConnection::Side;
     }
 
     let up_pos = pos.offset(BlockDirection::Up.to_offset());
-    let up_state = world.get_block_state(&up_pos).await.unwrap();
+    let up_solid = world
+        .get_block_state(&up_pos)
+        .await
+        .is_ok_and(|s| s.is_solid);
 
-    if !up_state.is_solid
-        && can_connect_diagonal_to(
-            &world
-                .get_block(&neighbor_pos.offset(BlockDirection::Up.to_offset()))
-                .await
-                .unwrap(),
-        )
+    if !up_solid
+        && world
+            .get_block(&neighbor_pos.offset(BlockDirection::Up.to_offset()))
+            .await
+            .is_ok_and(|b| can_connect_diagonal_to(&b))
     {
         WireConnection::Up
     } else if !state.is_solid
-        && can_connect_diagonal_to(
-            &world
-                .get_block(&neighbor_pos.offset(BlockDirection::Down.to_offset()))
-                .await
-                .unwrap(),
-        )
+        && world
+            .get_block(&neighbor_pos.offset(BlockDirection::Down.to_offset()))
+            .await
+            .is_ok_and(|b| can_connect_diagonal_to(&b))
     {
         WireConnection::Side
     } else {
@@ -568,7 +581,9 @@ impl CardinalWireConnectionExt for WestWireConnection {
 }
 
 async fn max_wire_power(wire_power: u8, world: &World, pos: BlockPos) -> u8 {
-    let (block, block_state) = world.get_block_and_block_state(&pos).await.unwrap();
+    let Ok((block, block_state)) = world.get_block_and_block_state(&pos).await else {
+        return wire_power;
+    };
     if block == Block::REDSTONE_WIRE {
         let wire = RedstoneWireProperties::from_state_id(block_state.id, &block);
         wire_power.max(wire.power.to_index() as u8)
@@ -582,20 +597,23 @@ async fn calculate_power(world: &World, pos: &BlockPos) -> u8 {
     let mut wire_power: u8 = 0;
 
     let up_pos = pos.offset(BlockDirection::Up.to_offset());
-    let (_up_block, up_state) = world.get_block_and_block_state(&up_pos).await.unwrap();
+    let up_solid = world
+        .get_block_state(&up_pos)
+        .await
+        .is_ok_and(|s| s.is_solid);
 
     for side in &BlockDirection::all() {
         let neighbor_pos = pos.offset(side.to_offset());
         wire_power = max_wire_power(wire_power, world, neighbor_pos).await;
-        let (neighbor, neighbor_state) = world
-            .get_block_and_block_state(&neighbor_pos)
-            .await
-            .unwrap();
+        let Ok((neighbor, neighbor_state)) = world.get_block_and_block_state(&neighbor_pos).await
+        else {
+            continue;
+        };
         block_power = block_power.max(
             get_redstone_power_no_dust(&neighbor, &neighbor_state, world, neighbor_pos, side).await,
         );
         if side.is_horizontal() {
-            if !up_state.is_solid
+            if !up_solid
             /*TODO: &&  !neighbor.is_transparent() */
             {
                 wire_power = max_wire_power(

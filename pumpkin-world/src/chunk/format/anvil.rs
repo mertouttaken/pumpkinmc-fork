@@ -156,7 +156,7 @@ impl Compression {
                     .map_err(CompressionError::LZ4Error)?;
                 Ok(decompressed_data.into_boxed_slice())
             }
-            Compression::Custom => todo!(),
+            Compression::Custom => Err(CompressionError::UnknownCompression),
         }
     }
 
@@ -203,7 +203,7 @@ impl Compression {
                 }
                 Ok(compressed_data)
             }
-            Compression::Custom => todo!(),
+            Compression::Custom => Err(CompressionError::UnknownCompression),
         }
     }
 

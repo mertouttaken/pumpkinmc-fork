@@ -51,9 +51,9 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                 _player_direction: &HorizontalFacing,
                 _other: bool,
             ) -> u16 {
-                if face.is_horizontal() {
+                if let Some(facing) = face.to_horizontal_facing() {
                     let mut torch_props = RWallTorchProps::default(&Block::REDSTONE_WALL_TORCH);
-                    torch_props.facing = face.to_horizontal_facing().unwrap().opposite();
+                    torch_props.facing = facing.opposite();
                     torch_props.lit =
                         Boolean::from_bool(should_be_lit(world, block_pos, face).await);
                     return torch_props.to_state_id(&Block::REDSTONE_WALL_TORCH);
@@ -73,7 +73,9 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                 _source_block: &Block,
                 _notify: bool,
             ) {
-                let state = world.get_block_state(block_pos).await.unwrap();
+                let Ok(state) = world.get_block_state(block_pos).await else {
+                    return;
+                };
 
                 if world.is_block_tick_scheduled(block_pos, block).await {
                     return;
@@ -166,7 +168,9 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                 block: &Block,
                 block_pos: &BlockPos,
             ) {
-                let state = world.get_block_state(block_pos).await.unwrap();
+                let Ok(state) = world.get_block_state(block_pos).await else {
+                    return;
+                };
                 if block == &Block::REDSTONE_WALL_TORCH {
                     let mut props = RWallTorchProps::from_state_id(state.id, block);
                     let should_be_lit_now = should_be_lit(
@@ -234,7 +238,9 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
 
 pub async fn should_be_lit(world: &World, pos: &BlockPos, face: &BlockDirection) -> bool {
     let other_pos = pos.offset(face.to_offset());
-    let (block, state) = world.get_block_and_block_state(&other_pos).await.unwrap();
+    let Ok((block, state)) = world.get_block_and_block_state(&other_pos).await else {
+        return true;
+    };
     get_redstone_power(&block, &state, world, other_pos, face).await == 0
 }
 

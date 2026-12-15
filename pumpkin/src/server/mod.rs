@@ -534,7 +534,7 @@ impl Server {
 
     pub async fn sync_tick_state_to_player(&self, player: &Player) {
         let (tick_rate, is_frozen, step_ticks) = {
-            let ctl = self.tick_control.lock().unwrap();
+            let ctl = self.tick_control.lock().unwrap_or_else(|e| e.into_inner());
             (ctl.tick_rate, ctl.frozen, ctl.step_ticks)
         };
         player
@@ -557,7 +557,7 @@ impl Server {
     pub async fn set_tick_rate(&self, rate: f32) {
         let clamped = rate.clamp(1.0, 10_000.0);
         let is_frozen = {
-            let mut ctl = self.tick_control.lock().unwrap();
+            let mut ctl = self.tick_control.lock().unwrap_or_else(|e| e.into_inner());
             ctl.tick_rate = clamped;
             ctl.frozen
         };
@@ -572,7 +572,7 @@ impl Server {
 
     pub async fn set_tick_frozen(&self, frozen: bool) {
         let tick_rate = {
-            let mut ctl = self.tick_control.lock().unwrap();
+            let mut ctl = self.tick_control.lock().unwrap_or_else(|e| e.into_inner());
             ctl.frozen = frozen;
             if !frozen {
                 ctl.step_ticks = 0;
@@ -591,7 +591,7 @@ impl Server {
     pub async fn step_ticks(&self, steps: i32) {
         let steps = steps.max(0);
         {
-            let mut ctl = self.tick_control.lock().unwrap();
+            let mut ctl = self.tick_control.lock().unwrap_or_else(|e| e.into_inner());
             ctl.frozen = true;
             ctl.step_ticks = steps;
         }

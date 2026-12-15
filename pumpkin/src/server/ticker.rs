@@ -144,7 +144,11 @@ impl Ticker {
         let started_at = Instant::now();
         let mut deadline = started_at;
         while !SHOULD_STOP.load(std::sync::atomic::Ordering::Relaxed) {
-            let rate = server.tick_control.lock().unwrap().tick_rate;
+            let rate = server
+                .tick_control
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tick_rate;
             if rate.is_finite() && rate > 0.0 {
                 self.tick_interval =
                     Duration::from_secs_f64(1.0 / f64::from(rate)).max(Duration::from_millis(1));
@@ -156,7 +160,10 @@ impl Ticker {
             let now = Instant::now();
             deadline = self.next_deadline(deadline, now);
             let run_simulation = {
-                let mut ctl = server.tick_control.lock().unwrap();
+                let mut ctl = server
+                    .tick_control
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if !ctl.frozen {
                     true
                 } else if ctl.step_ticks > 0 {

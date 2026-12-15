@@ -26,7 +26,9 @@ use crate::world::World;
 type DoorProperties = pumpkin_data::block::OakDoorLikeProperties;
 
 async fn toggle_door(world: &Arc<World>, block_pos: &BlockPos) {
-    let (block, block_state) = world.get_block_and_block_state(block_pos).await.unwrap();
+    let Ok((block, block_state)) = world.get_block_and_block_state(block_pos).await else {
+        return;
+    };
     let mut door_props = DoorProperties::from_state_id(block_state.id, &block);
     door_props.open = door_props.open.flip();
 
@@ -36,10 +38,6 @@ async fn toggle_door(world: &Arc<World>, block_pos: &BlockPos) {
     };
     let other_pos = block_pos.offset(other_half.to_offset());
 
-    let (other_block, other_state_id) = world.get_block_and_block_state(&other_pos).await.unwrap();
-    let mut other_door_props = DoorProperties::from_state_id(other_state_id.id, &other_block);
-    other_door_props.open = door_props.open;
-
     world
         .set_block_state(
             block_pos,
@@ -47,13 +45,19 @@ async fn toggle_door(world: &Arc<World>, block_pos: &BlockPos) {
             BlockFlags::NOTIFY_LISTENERS,
         )
         .await;
-    world
-        .set_block_state(
-            &other_pos,
-            other_door_props.to_state_id(&other_block),
-            BlockFlags::NOTIFY_LISTENERS,
-        )
-        .await;
+    if let Ok((other_block, other_state_id)) = world.get_block_and_block_state(&other_pos).await
+        && other_block.id == block.id
+    {
+        let mut other_door_props = DoorProperties::from_state_id(other_state_id.id, &other_block);
+        other_door_props.open = door_props.open;
+        world
+            .set_block_state(
+                &other_pos,
+                other_door_props.to_state_id(&other_block),
+                BlockFlags::NOTIFY_LISTENERS,
+            )
+            .await;
+    }
 }
 
 fn can_open_door(block: &Block, player: &Player) -> bool {

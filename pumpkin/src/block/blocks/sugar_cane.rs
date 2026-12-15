@@ -25,12 +25,11 @@ impl PumpkinBlock for SugarCaneBlock {
     }
 
     async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
-        if world.get_block_state(&pos.up()).await.unwrap().air {
-            let state_id = world
-                .get_block_state(pos)
-                .await
-                .expect("`location` should be a sugar cane")
-                .id;
+        if world.get_block_state(&pos.up()).await.is_ok_and(|s| s.air) {
+            let Ok(current) = world.get_block_state(pos).await else {
+                return;
+            };
+            let state_id = current.id;
             let age = CactusLikeProperties::from_state_id(state_id, block).age;
             if age == Integer0To15::L15 {
                 world
@@ -72,7 +71,9 @@ impl PumpkinBlock for SugarCaneBlock {
     }
 
     async fn can_place_at(&self, world: &World, pos: &BlockPos) -> bool {
-        let block = world.get_block(&pos.down()).await.unwrap();
+        let Ok(block) = world.get_block(&pos.down()).await else {
+            return false;
+        };
 
         if block == Block::SUGAR_CANE {
             return true;
@@ -81,11 +82,11 @@ impl PumpkinBlock for SugarCaneBlock {
         // TODO: use tags
         if block == Block::DIRT || block == Block::SAND {
             for direction in BlockDirection::horizontal() {
-                let block = world
+                if world
                     .get_block(&pos.down().offset(direction.to_offset()))
                     .await
-                    .unwrap();
-                if block == Block::WATER {
+                    .is_ok_and(|b| b == Block::WATER)
+                {
                     return true;
                 }
             }

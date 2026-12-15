@@ -40,9 +40,13 @@ struct UpdateNode {
 
 impl UpdateNode {
     async fn new(world: &World, pos: BlockPos) -> Self {
+        let state = world
+            .get_block_state(&pos)
+            .await
+            .unwrap_or_else(|_| Block::AIR.states[0].get_state());
         Self {
             pos,
-            state: world.get_block_state(&pos).await.unwrap(),
+            state,
             visited: false,
             neighbors: None,
             xbias: 0,
@@ -290,8 +294,10 @@ impl RedstoneWireTurbo {
 
         while !self.update_queue[0].is_empty() || !self.update_queue[1].is_empty() {
             for node_id in self.update_queue[0].clone() {
-                let block = &Block::from_state_id(self.nodes[node_id.index].state.id).unwrap();
-                if block == &Block::REDSTONE_WIRE {
+                let Some(block) = Block::from_state_id(self.nodes[node_id.index].state.id) else {
+                    continue;
+                };
+                if block == Block::REDSTONE_WIRE {
                     self.update_node(world, node_id, self.current_walk_layer)
                         .await;
                 } else {
@@ -299,7 +305,7 @@ impl RedstoneWireTurbo {
                     // never change the state of the block. If that changes in the future,
                     // the cached state will need to be updated
                     world
-                        .update_neighbor(&self.nodes[node_id.index].pos, block)
+                        .update_neighbor(&self.nodes[node_id.index].pos, &block)
                         .await;
                 }
             }
@@ -329,9 +335,9 @@ impl RedstoneWireTurbo {
             let node = &mut self.nodes[upd1.index];
             let mut wire = unwrap_wire(&node.state);
             wire.power = new_wire.power;
-            node.state = world
-                .get_state_by_id(wire.to_state_id(&Block::REDSTONE_WIRE))
-                .unwrap();
+            if let Ok(state) = world.get_state_by_id(wire.to_state_id(&Block::REDSTONE_WIRE)) {
+                node.state = state;
+            }
 
             self.propagate_changes(world, upd1, layer).await;
         }
@@ -360,15 +366,12 @@ impl RedstoneWireTurbo {
         for side in &BlockDirection::all() {
             let neighbor_pos = pos.offset(side.to_offset());
             let neighbor = &self.nodes[self.node_cache[&neighbor_pos].index].state;
+            let Some(neighbor_block) = Block::from_state_id(neighbor.id) else {
+                continue;
+            };
             wire_power = wire_power.max(
-                get_redstone_power_no_dust(
-                    &Block::from_state_id(neighbor.id).unwrap(),
-                    neighbor,
-                    world,
-                    neighbor_pos,
-                    side,
-                )
-                .await,
+                get_redstone_power_no_dust(&neighbor_block, neighbor, world, neighbor_pos, side)
+                    .await,
             );
         }
 
@@ -415,8 +418,10 @@ impl RedstoneWireTurbo {
 
     fn get_max_current_strength(&self, upd: NodeId, strength: u8) -> u8 {
         let node = &self.nodes[upd.index];
-        let block = &Block::from_state_id(node.state.id).unwrap();
-        if block == &Block::REDSTONE_WIRE {
+        let Some(block) = Block::from_state_id(node.state.id) else {
+            return strength;
+        };
+        if block == Block::REDSTONE_WIRE {
             (unwrap_wire(&node.state).power.to_index() as u8).max(strength)
         } else {
             strength

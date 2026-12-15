@@ -165,6 +165,8 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: Mutex<HashMap<BlockPos, u16>>,
+    /// Cached serialized `CChunkData` packet payloads keyed by chunk coordinates.
+    chunk_packet_cache: std::sync::RwLock<HashMap<Vector2<i32>, Bytes>>,
     // TODO: entities
 }
 
@@ -204,7 +206,69 @@ impl World {
             block_registry,
             sea_level: generation_settings.sea_level,
             unsent_block_changes: Mutex::new(HashMap::new()),
+            chunk_packet_cache: std::sync::RwLock::new(HashMap::new()),
         }
+    }
+
+    pub fn invalidate_chunk_cache(&self, pos: Vector2<i32>) {
+        self.chunk_packet_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&pos);
+    }
+
+    pub fn invalidate_chunk_caches(&self, chunks: &[Vector2<i32>]) {
+        if chunks.is_empty() {
+            return;
+        }
+        let mut cache = self
+            .chunk_packet_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for pos in chunks {
+            cache.remove(pos);
+        }
+    }
+
+    pub async fn get_or_build_chunk_packet(
+        &self,
+        pos: Vector2<i32>,
+        chunk: &SyncChunk,
+    ) -> Option<Bytes> {
+        if let Some(cached) = self
+            .chunk_packet_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&pos)
+            .cloned()
+        {
+            return Some(cached);
+        }
+        let biomes = self.admin.read().await.chunk_biomes.get(&pos).copied();
+        let block_entities = self.chunk_block_entities(pos).await;
+        let packet_bytes: Bytes = {
+            let chunk = chunk.read().await;
+            let packet = pumpkin_protocol::client::play::CChunkData::with_extras(
+                &chunk,
+                biomes.as_ref().map(|b| &b[..]),
+                &block_entities,
+            );
+            let mut buf = Vec::new();
+            if let Err(err) = packet.write(&mut buf) {
+                log::error!("Failed to serialize chunk ({}, {}): {}", pos.x, pos.z, err);
+                return None;
+            }
+            buf.into()
+        };
+        let mut cache = self
+            .chunk_packet_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(pos, packet_bytes.clone());
+        Some(packet_bytes)
     }
 
     pub async fn shutdown(&self) {
@@ -416,6 +480,7 @@ impl World {
                 .collect();
             if !stale.is_empty() {
                 self.level.clean_chunks(&stale).await;
+                self.invalidate_chunk_caches(&stale);
             }
         }
         let limit = pumpkin_config::advanced_config()
@@ -1529,7 +1594,7 @@ impl World {
             // No backing chunk was loaded. Never create a replacement on a write.
             return block_state_id;
         };
-        let (_, relative) = position.chunk_and_chunk_relative_position();
+        let (chunk_pos, relative) = position.chunk_and_chunk_relative_position();
         let relative = ChunkRelativeBlockCoordinates::from(relative);
         let mut chunk = chunk.write().await;
         let replaced_block_state_id = chunk
@@ -1541,6 +1606,7 @@ impl World {
             return block_state_id;
         }
         chunk.dirty = true;
+        self.invalidate_chunk_cache(chunk_pos);
 
         chunk.blocks.set_block(relative, block_state_id);
         let mut changes = self.unsent_block_changes.lock().await;
@@ -1853,7 +1919,9 @@ impl World {
         block_pos: &BlockPos,
         except: Option<&BlockDirection>,
     ) {
-        let source_block = self.get_block(block_pos).await.unwrap();
+        let Ok(source_block) = self.get_block(block_pos).await else {
+            return;
+        };
         for direction in BlockDirection::update_order() {
             if Some(&direction) == except {
                 continue;
@@ -1883,7 +1951,9 @@ impl World {
         neighbor_block_pos: &BlockPos,
         source_block: &Block,
     ) {
-        let neighbor_block = self.get_block(neighbor_block_pos).await.unwrap();
+        let Ok(neighbor_block) = self.get_block(neighbor_block_pos).await else {
+            return;
+        };
 
         if let Some(neighbor_pumpkin_block) = self.block_registry.get_pumpkin_block(&neighbor_block)
         {
@@ -1920,7 +1990,9 @@ impl World {
         }
 
         let neighbor_pos = block_pos.offset(direction.to_offset());
-        let neighbor_state_id = self.get_block_state_id(&neighbor_pos).await.unwrap();
+        let Ok(neighbor_state_id) = self.get_block_state_id(&neighbor_pos).await else {
+            return;
+        };
 
         let new_state_id = self
             .block_registry

@@ -221,6 +221,7 @@ impl World {
             .await
             .chunk_biomes
             .insert(chunk_pos, sections);
+        self.invalidate_chunk_cache(chunk_pos);
         let entry = ChunkBiomeEntry::from_subchunk_biomes(chunk_pos.x, chunk_pos.z, &sections);
         self.broadcast_packet_all(&CChunksBiomes { chunks: &[entry] })
             .await;
@@ -489,6 +490,7 @@ impl Player {
         };
         let nbt = data.to_nbt(pos);
         world.admin.write().await.blocks.insert(pos, data);
+        world.invalidate_chunk_cache(pos.chunk_and_chunk_relative_position().0);
         if let Some(kind) = state.block_entity_type {
             let raw = pumpkin_nbt::Nbt::new(String::new(), nbt).write_unnamed();
             world
@@ -573,6 +575,7 @@ impl Player {
         };
         let nbt = data.to_nbt(pos);
         world.admin.write().await.blocks.insert(pos, data);
+        world.invalidate_chunk_cache(pos.chunk_and_chunk_relative_position().0);
         if let Some(kind) = state.block_entity_type {
             let raw = pumpkin_nbt::Nbt::new(String::new(), nbt).write_unnamed();
             world
@@ -620,6 +623,7 @@ impl Player {
                     .set_block_state(&pos, replacement.default_state_id, BlockFlags::NOTIFY_ALL)
                     .await;
                 world.admin.write().await.blocks.remove(&pos);
+                world.invalidate_chunk_cache(pos.chunk_and_chunk_relative_position().0);
             }
         }
         Ok(())
@@ -684,6 +688,7 @@ impl Player {
         };
         let nbt = data.to_nbt(pos);
         world.admin.write().await.blocks.insert(pos, data);
+        world.invalidate_chunk_cache(pos.chunk_and_chunk_relative_position().0);
         if let Some(kind) = state.block_entity_type {
             let raw = pumpkin_nbt::Nbt::new(String::new(), nbt).write_unnamed();
             world

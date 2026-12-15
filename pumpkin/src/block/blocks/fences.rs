@@ -22,7 +22,7 @@ fn connects_to(from: &Block, to: &Block, to_state_id: u16, direction: BlockDirec
         return true;
     }
 
-    if to.is_tagged_with("c:fence_gates").unwrap() {
+    if to.is_tagged_with("c:fence_gates").unwrap_or(false) {
         let fence_gate_props = FenceGateProperties::from_state_id(to_state_id, to);
         if BlockDirection::from_cardinal_direction(fence_gate_props.facing).to_axis()
             == direction.rotate_clockwise().to_axis()
@@ -32,11 +32,11 @@ fn connects_to(from: &Block, to: &Block, to_state_id: u16, direction: BlockDirec
     }
 
     // If the block is not a wooden fence, it cannot connect to a wooden fence
-    if !from.is_tagged_with("c:fences/wooden").unwrap() {
+    if !from.is_tagged_with("c:fences/wooden").unwrap_or(false) {
         return false;
     }
 
-    to.is_tagged_with("c:fences/wooden").unwrap()
+    to.is_tagged_with("c:fences/wooden").unwrap_or(false)
 }
 
 /// This returns an index and not a state id making it so all fences can use the same state calculation function
@@ -45,8 +45,10 @@ pub async fn fence_state(world: &World, block: &Block, block_pos: &BlockPos) -> 
 
     for direction in BlockDirection::horizontal() {
         let offset = block_pos.offset(direction.to_offset());
-        let (other_block, other_block_state) =
-            world.get_block_and_block_state(&offset).await.unwrap();
+        let Ok((other_block, other_block_state)) = world.get_block_and_block_state(&offset).await
+        else {
+            continue;
+        };
 
         if connects_to(block, &other_block, other_block_state.id, direction) {
             match direction {

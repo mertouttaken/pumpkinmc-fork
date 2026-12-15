@@ -124,6 +124,11 @@ pub async fn update_position(player: &Arc<Player>) {
 
         if !chunks_to_clean.is_empty() {
             level.clean_chunks(&chunks_to_clean).await;
+            entity
+                .world
+                .read()
+                .await
+                .invalidate_chunk_caches(&chunks_to_clean);
         }
         for chunk in unloading_chunks {
             player

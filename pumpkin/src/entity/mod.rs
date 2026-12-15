@@ -567,21 +567,47 @@ impl NBTStorage for Entity {
     }
 
     async fn read_nbt(&mut self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-        let position = nbt.get_list("Pos").unwrap();
-        let x = position[0].extract_double().unwrap_or(0.0);
-        let y = position[1].extract_double().unwrap_or(0.0);
-        let z = position[2].extract_double().unwrap_or(0.0);
-        dbg!(y);
-        self.set_pos(Vector3::new(x, y, z));
-        let velocity = nbt.get_list("Motion").unwrap();
-        let x = velocity[0].extract_double().unwrap_or(0.0);
-        let y = velocity[1].extract_double().unwrap_or(0.0);
-        let z = velocity[2].extract_double().unwrap_or(0.0);
-        self.velocity.store(Vector3::new(x, y, z));
-        let rotation = nbt.get_list("Rotation").unwrap();
-        let yaw = rotation[0].extract_float().unwrap_or(0.0);
-        let pitch = rotation[1].extract_float().unwrap_or(0.0);
-        self.set_rotation(yaw, pitch);
+        if let Some(position) = nbt.get_list("Pos") {
+            let x = position
+                .first()
+                .and_then(|v| v.extract_double())
+                .unwrap_or(0.0);
+            let y = position
+                .get(1)
+                .and_then(|v| v.extract_double())
+                .unwrap_or(0.0);
+            let z = position
+                .get(2)
+                .and_then(|v| v.extract_double())
+                .unwrap_or(0.0);
+            self.set_pos(Vector3::new(x, y, z));
+        }
+        if let Some(velocity) = nbt.get_list("Motion") {
+            let x = velocity
+                .first()
+                .and_then(|v| v.extract_double())
+                .unwrap_or(0.0);
+            let y = velocity
+                .get(1)
+                .and_then(|v| v.extract_double())
+                .unwrap_or(0.0);
+            let z = velocity
+                .get(2)
+                .and_then(|v| v.extract_double())
+                .unwrap_or(0.0);
+            self.velocity.store(Vector3::new(x, y, z));
+        }
+        if let Some(rotation) = nbt.get_list("Rotation") {
+            let yaw = rotation
+                .first()
+                .and_then(|v| v.extract_float())
+                .unwrap_or(0.0);
+            let pitch = rotation
+                .get(1)
+                .and_then(|v| v.extract_float())
+                .unwrap_or(0.0);
+            self.set_rotation(yaw, pitch);
+        }
         self.on_ground
             .store(nbt.get_bool("OnGround").unwrap_or(false), Ordering::Relaxed);
         // todo more...
