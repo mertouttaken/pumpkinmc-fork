@@ -11,11 +11,16 @@ use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2},
 };
 use pumpkin_world::{
-    block::registry::get_block_by_state_id, coordinates::ChunkRelativeBlockCoordinates,
+    block::registry::get_block_by_state_id,
+    chunk::{SUBCHUNKS_COUNT, SubchunkRef},
     item::ItemStack,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, io, sync::atomic::Ordering::Relaxed};
+
+fn default_dirty_rows() -> [u64; 128] {
+    [0; 128]
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Chart {
@@ -24,6 +29,10 @@ pub struct Chart {
     scale: u8,
     locked: bool,
     pixels: Vec<u8>,
+    #[serde(skip)]
+    revision: u64,
+    #[serde(skip, default = "default_dirty_rows")]
+    dirty_row_rev: [u64; 128],
 }
 fn center(n: i32, scale: u8) -> i32 {
     let size = 128 << scale;
@@ -37,6 +46,8 @@ impl Chart {
             scale,
             locked: false,
             pixels: vec![0; 16384],
+            revision: 0,
+            dirty_row_rev: [0; 128],
         }
     }
 }
@@ -109,32 +120,52 @@ impl World {
             .get(&Vector2::new(x >> 4, z >> 4))?;
         let chunk = entry.try_read().ok()?;
         let (_, relative) = BlockPos::new(x, 0, z).chunk_and_chunk_relative_position();
-        let mut at = ChunkRelativeBlockCoordinates::from(relative);
-        for y in (-64..320).rev() {
-            at.y = pumpkin_world::coordinates::Height(y);
-            let id = chunk.blocks.get_block(at)?;
-            if id == 0 {
-                continue;
+        let lx = (relative.x & 15) as usize;
+        let lz = (relative.z & 15) as usize;
+        let col = lz * 16 + lx;
+        for sec in (0..SUBCHUNKS_COUNT).rev() {
+            match chunk.blocks.subchunk(sec) {
+                SubchunkRef::Homogeneous(0) => continue,
+                SubchunkRef::Homogeneous(id) => {
+                    if let Some(color) = map_block_color(id) {
+                        return Some(color);
+                    }
+                }
+                SubchunkRef::Heterogeneous(blocks) => {
+                    for ly in (0..16).rev() {
+                        let id = blocks[ly * 256 + col];
+                        if id == 0 {
+                            continue;
+                        }
+                        if let Some(color) = map_block_color(id) {
+                            return Some(color);
+                        }
+                    }
+                }
             }
-            let b = get_block_by_state_id(id)?;
-            let color = match b.name {
-                "air" | "cave_air" | "void_air" | "glass" | "short_grass" | "tall_grass"
-                | "fern" => continue,
-                "grass_block" | "moss_block" => 1,
-                "sand" | "sandstone" | "end_stone" => 2,
-                "lava" | "fire" => 4,
-                "ice" | "packed_ice" => 5,
-                "snow" | "snow_block" => 8,
-                "dirt" | "coarse_dirt" | "farmland" | "dirt_path" => 10,
-                "water" | "kelp" | "seagrass" => 12,
-                n if n.ends_with("_leaves") => 7,
-                n if n.ends_with("_log") || n.ends_with("_planks") => 13,
-                _ => 11,
-            };
-            return Some(color * 4 + if color == 12 { 1 } else { 2 });
         }
         Some(0)
     }
+}
+
+fn map_block_color(state_id: u16) -> Option<u8> {
+    let b = get_block_by_state_id(state_id)?;
+    let color = match b.name {
+        "air" | "cave_air" | "void_air" | "glass" | "short_grass" | "tall_grass" | "fern" => {
+            return None;
+        }
+        "grass_block" | "moss_block" => 1,
+        "sand" | "sandstone" | "end_stone" => 2,
+        "lava" | "fire" => 4,
+        "ice" | "packed_ice" => 5,
+        "snow" | "snow_block" => 8,
+        "dirt" | "coarse_dirt" | "farmland" | "dirt_path" => 10,
+        "water" | "kelp" | "seagrass" => 12,
+        n if n.ends_with("_leaves") => 7,
+        n if n.ends_with("_log") || n.ends_with("_planks") => 13,
+        _ => 11,
+    };
+    Some(color * 4 + if color == 12 { 1 } else { 2 })
 }
 impl Player {
     pub async fn new_map(&self, slot: usize, s: &ItemStack) {
@@ -208,8 +239,12 @@ impl Player {
                     if (x as f64 - px).hypot(z as f64 - pz) > 128. / stride as f64 {
                         continue;
                     }
-                    if let Some(color) = w.surface(chart.x + x * stride, chart.z + z * stride) {
+                    if let Some(color) = w.surface(chart.x + x * stride, chart.z + z * stride)
+                        && chart.pixels[i] != color
+                    {
                         chart.pixels[i] = color;
+                        chart.revision = chart.revision.wrapping_add(1);
+                        chart.dirty_row_rev[i / 128] = chart.revision;
                     }
                 }
             }
@@ -227,18 +262,50 @@ impl Player {
                     display_name: None,
                 });
             }
-            let packet = CMapPixels {
-                id: id as i32,
-                scale: chart.scale,
-                locked: chart.locked,
-                decorations: Some(decorations),
-                patch: Some(MapPatch {
+            let last_rev = {
+                let mut revs = self.map_revisions.lock().unwrap_or_else(|e| e.into_inner());
+                let prev = revs.get(&id).copied();
+                revs.insert(id, chart.revision);
+                prev
+            };
+            let patch = match last_rev {
+                None => Some(MapPatch {
                     columns: 128,
                     rows: 128,
                     start_x: 0,
                     start_z: 0,
                     pixels: chart.pixels.clone(),
                 }),
+                Some(rev) if rev == chart.revision => None,
+                Some(rev) => {
+                    let mut min_z = 128usize;
+                    let mut max_z = 0usize;
+                    for (z, &row_rev) in chart.dirty_row_rev.iter().enumerate() {
+                        if row_rev != 0 && row_rev > rev {
+                            min_z = min_z.min(z);
+                            max_z = max_z.max(z);
+                        }
+                    }
+                    if min_z <= max_z {
+                        let rows = (max_z - min_z + 1) as u8;
+                        Some(MapPatch {
+                            columns: 128,
+                            rows,
+                            start_x: 0,
+                            start_z: min_z as u8,
+                            pixels: chart.pixels[min_z * 128..(max_z + 1) * 128].to_vec(),
+                        })
+                    } else {
+                        None
+                    }
+                }
+            };
+            let packet = CMapPixels {
+                id: id as i32,
+                scale: chart.scale,
+                locked: chart.locked,
+                decorations: Some(decorations),
+                patch,
             };
             drop(all);
             self.client.enqueue_packet(&packet).await;

@@ -3,6 +3,29 @@ use pumpkin_data::block::BlockState;
 use pumpkin_data::block::BlockStateRef;
 use pumpkin_data::block::COLLISION_SHAPES;
 use pumpkin_data::block::CollisionShape;
+use std::sync::LazyLock;
+
+static STATE_LUMINANCE: LazyLock<Box<[u8]>> = LazyLock::new(|| {
+    let mut table = Vec::new();
+    for block_id in 0..=u16::MAX {
+        let Some(block) = Block::from_id(block_id) else {
+            continue;
+        };
+        for state in block.states {
+            let idx = state.id as usize;
+            if idx >= table.len() {
+                table.resize(idx + 1, 0);
+            }
+            table[idx] = state.get_state().luminance.min(15);
+        }
+    }
+    table.into_boxed_slice()
+});
+
+#[inline]
+pub fn get_luminance_by_state_id(id: u16) -> u8 {
+    STATE_LUMINANCE.get(id as usize).copied().unwrap_or(0)
+}
 
 pub fn get_block(registry_id: &str) -> Option<Block> {
     let key = registry_id.replace("minecraft:", "");

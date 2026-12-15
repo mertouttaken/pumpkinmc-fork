@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{collections::HashMap, io::Write};
 
 use crate::{
     ClientPacket, VarInt,
@@ -11,7 +11,8 @@ use pumpkin_macros::packet;
 use pumpkin_util::math::ceil_log2;
 use pumpkin_world::{
     DIRECT_PALETTE_BITS,
-    chunk::{ChunkData, SUBCHUNKS_COUNT},
+    block::registry::get_luminance_by_state_id,
+    chunk::{ChunkData, SUBCHUNK_VOLUME, SUBCHUNKS_COUNT, SubchunkRef},
 };
 
 use super::world_admin::{CLightUpdate, ChunkBlockEntity};
@@ -36,48 +37,91 @@ pub fn build_chunk_light(
 
     // Track sky exposure top-down per (x, z) column.
     let mut exposed = [true; 256];
-    let subchunks: Vec<_> = chunk.blocks.array_iter_subchunks().collect();
-    let mut sky_reversed = Vec::with_capacity(subchunks.len());
-    let mut block_reversed = Vec::with_capacity(subchunks.len());
+    let mut exposed_count: u16 = 256;
+    let mut sky_reversed = Vec::with_capacity(SUBCHUNKS_COUNT);
+    let mut block_reversed = Vec::with_capacity(SUBCHUNKS_COUNT);
 
-    for subchunk in subchunks.iter().rev() {
-        let mut sky = [0u8; 2048];
-        let mut block = [0u8; 2048];
-        let mut has_block_light = false;
-        for y in (0..16).rev() {
-            for z in 0..16 {
-                for x in 0..16 {
-                    let idx = (y * 16 + z) * 16 + x;
-                    let state = subchunk[idx];
-                    let col = z * 16 + x;
-                    if state != 0 {
-                        exposed[col] = false;
+    for section_idx in (0..SUBCHUNKS_COUNT).rev() {
+        match chunk.blocks.subchunk(section_idx) {
+            SubchunkRef::Homogeneous(0) => {
+                let sky = if exposed_count == 256 {
+                    [0xFFu8; 2048]
+                } else if exposed_count == 0 {
+                    [0u8; 2048]
+                } else {
+                    let mut row = [0u8; 128];
+                    for pair in 0..128 {
+                        let lo = if exposed[pair * 2] { 0x0Fu8 } else { 0u8 };
+                        let hi = if exposed[pair * 2 + 1] { 0xF0u8 } else { 0u8 };
+                        row[pair] = lo | hi;
                     }
-                    let sky_level = if exposed[col] { 15u8 } else { 0u8 };
-                    let nibble_idx = idx / 2;
-                    if idx % 2 == 1 {
-                        sky[nibble_idx] |= sky_level << 4;
-                    } else {
-                        sky[nibble_idx] |= sky_level;
+                    let mut sky = [0u8; 2048];
+                    for y in 0..16 {
+                        sky[y * 128..(y + 1) * 128].copy_from_slice(&row);
                     }
-                    if state != 0
-                        && let Some(st) =
-                            pumpkin_world::block::registry::get_state_by_state_id(state)
-                        && st.luminance > 0
-                    {
-                        let lum = st.luminance.min(15);
-                        if idx % 2 == 1 {
-                            block[nibble_idx] |= lum << 4;
-                        } else {
-                            block[nibble_idx] |= lum;
+                    sky
+                };
+                sky_reversed.push(sky);
+                block_reversed.push(([0u8; 2048], false));
+            }
+            SubchunkRef::Homogeneous(state) => {
+                if exposed_count > 0 {
+                    exposed.fill(false);
+                    exposed_count = 0;
+                }
+                let lum = get_luminance_by_state_id(state);
+                let (block, has_block_light) = if lum > 0 {
+                    ([(lum << 4) | lum; 2048], true)
+                } else {
+                    ([0u8; 2048], false)
+                };
+                sky_reversed.push([0u8; 2048]);
+                block_reversed.push((block, has_block_light));
+            }
+            SubchunkRef::Heterogeneous(subchunk) => {
+                let mut sky = [0u8; 2048];
+                let mut block = [0u8; 2048];
+                let mut has_block_light = false;
+                for y in (0..16).rev() {
+                    let y_off = y * 256;
+                    for z in 0..16 {
+                        let row_off = y_off + z * 16;
+                        let col_off = z * 16;
+                        for x in 0..16 {
+                            let idx = row_off + x;
+                            let state = subchunk[idx];
+                            let col = col_off + x;
+                            if state != 0 && exposed[col] {
+                                exposed[col] = false;
+                                exposed_count -= 1;
+                            }
+                            if exposed[col] {
+                                let nibble_idx = idx >> 1;
+                                if idx & 1 == 1 {
+                                    sky[nibble_idx] |= 0xF0;
+                                } else {
+                                    sky[nibble_idx] |= 0x0F;
+                                }
+                            }
+                            if state != 0 {
+                                let lum = get_luminance_by_state_id(state);
+                                if lum > 0 {
+                                    let nibble_idx = idx >> 1;
+                                    if idx & 1 == 1 {
+                                        block[nibble_idx] |= lum << 4;
+                                    } else {
+                                        block[nibble_idx] |= lum;
+                                    }
+                                    has_block_light = true;
+                                }
+                            }
                         }
-                        has_block_light = true;
                     }
                 }
+                sky_reversed.push(sky);
+                block_reversed.push((block, has_block_light));
             }
         }
-        sky_reversed.push(sky);
-        block_reversed.push((block, has_block_light));
     }
 
     for (section_idx, (sky, (block, has_block_light))) in sky_reversed
@@ -158,6 +202,110 @@ impl<'a> CChunkData<'a> {
     }
 }
 
+fn write_single_palette(data_buf: &mut Vec<u8>, state: u16) -> Result<(), WritingError> {
+    data_buf.write_u8_be(0)?;
+    data_buf.write_var_int(&VarInt(i32::from(state)))?;
+    data_buf.write_var_int(&VarInt(0))
+}
+
+fn write_heterogeneous_subchunk(
+    data_buf: &mut Vec<u8>,
+    subchunk: &[u16; SUBCHUNK_VOLUME],
+) -> Result<(), WritingError> {
+    let mut block_count: i16 = 0;
+    let mut palette: Vec<u16> = Vec::with_capacity(16);
+    let mut palette_map: Option<HashMap<u16, u8>> = None;
+    let mut indices = [0u8; SUBCHUNK_VOLUME];
+    let mut direct = false;
+
+    let first = subchunk[0];
+    palette.push(first);
+    let mut last_state = first;
+    let mut last_idx: u8 = 0;
+
+    for (pos, &state) in subchunk.iter().enumerate() {
+        if state != 0 {
+            block_count += 1;
+        }
+        if direct {
+            continue;
+        }
+        if state == last_state {
+            indices[pos] = last_idx;
+            continue;
+        }
+        let idx = if let Some(map) = palette_map.as_mut() {
+            if let Some(&existing) = map.get(&state) {
+                existing
+            } else if palette.len() < 256 {
+                let next = palette.len() as u8;
+                palette.push(state);
+                map.insert(state, next);
+                next
+            } else {
+                direct = true;
+                continue;
+            }
+        } else if let Some(existing) = palette.iter().position(|&b| b == state) {
+            existing as u8
+        } else {
+            let next = palette.len() as u8;
+            palette.push(state);
+            if palette.len() > 16 {
+                let mut map = HashMap::with_capacity(32);
+                for (i, &id) in palette.iter().enumerate() {
+                    map.insert(id, i as u8);
+                }
+                palette_map = Some(map);
+            }
+            next
+        };
+        last_state = state;
+        last_idx = idx;
+        indices[pos] = idx;
+    }
+
+    data_buf.write_i16_be(block_count)?;
+
+    if direct {
+        data_buf.write_u8_be(DIRECT_PALETTE_BITS as u8)?;
+        let per_long = 64 / DIRECT_PALETTE_BITS as usize;
+        let data_array_len = SUBCHUNK_VOLUME.div_ceil(per_long);
+        data_buf.write_var_int(&VarInt(data_array_len as i32))?;
+        data_buf.reserve(data_array_len * 8);
+        for block_clump in subchunk.chunks(per_long) {
+            let mut out_long: u64 = 0;
+            for (i, &block) in block_clump.iter().enumerate() {
+                out_long |= u64::from(block) << (i as u32 * DIRECT_PALETTE_BITS);
+            }
+            data_buf.write_i64_be(out_long as i64)?;
+        }
+    } else if palette.len() == 1 {
+        write_single_palette(data_buf, palette[0])?;
+    } else {
+        let bits = u32::from(ceil_log2(palette.len() as u32)).max(4);
+        data_buf.write_u8_be(bits as u8)?;
+        data_buf.write_var_int(&VarInt(palette.len() as i32))?;
+        for &id in &palette {
+            data_buf.write_var_int(&VarInt(i32::from(id)))?;
+        }
+
+        let per_long = 64 / bits as usize;
+        let data_array_len = SUBCHUNK_VOLUME.div_ceil(per_long);
+        data_buf.write_var_int(&VarInt(data_array_len as i32))?;
+        data_buf.reserve(data_array_len * 8);
+        for clump in indices.chunks(per_long) {
+            let mut out_long: u64 = 0;
+            for (i, &idx) in clump.iter().enumerate() {
+                out_long |= u64::from(idx) << (i as u32 * bits);
+            }
+            data_buf.write_i64_be(out_long as i64)?;
+        }
+    }
+
+    Ok(())
+}
+
 impl ClientPacket for CChunkData<'_> {
     fn write_packet_data(&self, write: impl Write) -> Result<(), WritingError> {
         let mut write = write;
@@ -170,76 +318,21 @@ impl ClientPacket for CChunkData<'_> {
         pumpkin_nbt::serializer::to_bytes_unnamed(&self.chunk.heightmap, &mut write)
             .map_err(|err| WritingError::Serde(err.to_string()))?;
 
-        let mut data_buf = Vec::new();
+        let mut data_buf = Vec::with_capacity(4096);
 
-        for (section_idx, subchunk) in self.chunk.blocks.array_iter_subchunks().enumerate() {
-            let block_count = subchunk.iter().filter(|&&id| id != 0).count() as i16;
-            // Block count
-            data_buf.write_i16_be(block_count)?;
-
-            // Block states
-            let palette = &subchunk;
-            enum PaletteType {
-                Single,
-                Indirect(u32),
-                Direct,
-            }
-            let palette_type = {
-                let palette_bit_len = ceil_log2(palette.len() as u32);
-                if palette_bit_len == 0 {
-                    PaletteType::Single
-                } else if palette_bit_len <= 4 {
-                    PaletteType::Indirect(4)
-                } else if palette_bit_len <= 8 {
-                    PaletteType::Indirect(palette_bit_len as u32)
-                } else {
-                    PaletteType::Direct
+        for section_idx in 0..SUBCHUNKS_COUNT {
+            match self.chunk.blocks.subchunk(section_idx) {
+                SubchunkRef::Homogeneous(state) => {
+                    let block_count = if state == 0 {
+                        0i16
+                    } else {
+                        SUBCHUNK_VOLUME as i16
+                    };
+                    data_buf.write_i16_be(block_count)?;
+                    write_single_palette(&mut data_buf, state)?;
                 }
-            };
-
-            match palette_type {
-                PaletteType::Single => {
-                    data_buf.write_u8_be(0)?;
-                    data_buf.write_var_int(&VarInt(*palette.first().unwrap() as i32))?;
-                    data_buf.write_var_int(&VarInt(0))?;
-                }
-                PaletteType::Indirect(block_size) => {
-                    data_buf.write_u8_be(block_size as u8)?;
-                    data_buf.write_var_int(&VarInt(palette.len() as i32 - 1))?;
-
-                    for id in palette.iter() {
-                        data_buf.write_var_int(&VarInt(*id as i32))?;
-                    }
-
-                    let data_array_len = subchunk.len().div_ceil(64 / block_size as usize);
-                    data_buf.write_var_int(&VarInt(data_array_len as i32))?;
-
-                    data_buf.reserve(data_array_len * 8);
-                    for block_clump in subchunk.chunks(64 / block_size as usize) {
-                        let mut out_long: i64 = 0;
-                        for block in block_clump.iter().rev() {
-                            let index = palette
-                                .iter()
-                                .position(|b| b == block)
-                                .expect("Block state present in subchunk palette");
-                            out_long = (out_long << block_size) | (index as i64);
-                        }
-                        data_buf.write_i64_be(out_long)?;
-                    }
-                }
-                PaletteType::Direct => {
-                    data_buf.write_u8_be(DIRECT_PALETTE_BITS as u8)?;
-                    let data_array_len = subchunk.len().div_ceil(64 / DIRECT_PALETTE_BITS as usize);
-                    data_buf.write_var_int(&VarInt(data_array_len as i32))?;
-
-                    data_buf.reserve(data_array_len * 8);
-                    for block_clump in subchunk.chunks(64 / DIRECT_PALETTE_BITS as usize) {
-                        let mut out_long: i64 = 0;
-                        for (i, &block) in block_clump.iter().enumerate() {
-                            out_long |= (block as i64) << (i as u32 * DIRECT_PALETTE_BITS);
-                        }
-                        data_buf.write_i64_be(out_long)?;
-                    }
+                SubchunkRef::Heterogeneous(subchunk) => {
+                    write_heterogeneous_subchunk(&mut data_buf, subchunk)?;
                 }
             }
 

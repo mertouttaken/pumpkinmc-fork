@@ -50,7 +50,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::client::play::CSetHeldItem;
 use pumpkin_protocol::{
-    IdOr, RawPacket, ServerPacket,
+    ClientPacket, IdOr, RawPacket, ServerPacket,
     client::play::{
         CAcknowledgeBlockChange, CActionBar, CChunkBatchEnd, CChunkBatchStart, CChunkData,
         CCombatDeath, CDisguisedChatMessage, CGameEvent, CKeepAlive, CParticle, CPlayDisconnect,
@@ -144,18 +144,14 @@ impl ChunkManager {
         state_available && !self.chunk_queue.is_empty()
     }
 
-    pub fn next_chunk(&mut self) -> Box<[SyncChunk]> {
+    pub fn next_chunk(&mut self) -> Box<[(Vector2<i32>, SyncChunk)]> {
         let chunk_size = self.chunk_queue.len().min(self.chunks_per_tick).min(
             pumpkin_config::advanced_config()
                 .performance
                 .chunk_tasks_per_tick as usize,
         );
         let mut chunks = Vec::with_capacity(chunk_size);
-        chunks.extend(
-            self.chunk_queue
-                .drain(0..chunk_size)
-                .map(|(_, chunk)| chunk),
-        );
+        chunks.extend(self.chunk_queue.drain(0..chunk_size));
 
         match &mut self.batches_sent_since_ack {
             BatchState::Count(count) => {
@@ -227,6 +223,7 @@ pub struct Player {
     pub play_ping_ms: AtomicI32,
     pub debug_sample_subscribed: AtomicBool,
     pub progression: Mutex<crate::net::progression::PlayerProgression>,
+    pub(crate) map_revisions: std::sync::Mutex<std::collections::HashMap<usize, u64>>,
     pub bundle_selection: std::sync::Mutex<Option<(Option<u64>, usize, usize)>>,
     pub controls: AtomicI32,
     pub menus: crate::net::menus::MenuState,
@@ -326,6 +323,7 @@ impl Player {
             play_ping_ms: AtomicI32::new(0),
             debug_sample_subscribed: AtomicBool::new(false),
             progression: Default::default(),
+            map_revisions: Default::default(),
             bundle_selection: Default::default(),
             controls: AtomicI32::new(0),
             menus: Default::default(),
@@ -650,26 +648,39 @@ impl Player {
         if let Some(chunk_of_chunks) = chunk_of_chunks {
             let chunk_count = chunk_of_chunks.len();
             let world = self.world().await;
-            self.client.send_packet_now(&CChunkBatchStart).await;
-            for chunk in chunk_of_chunks {
-                let pos = chunk.read().await.position;
+            self.client.enqueue_packet(&CChunkBatchStart).await;
+            for (pos, chunk) in chunk_of_chunks {
                 let biomes = world.admin.read().await.chunk_biomes.get(&pos).copied();
                 let block_entities = world.chunk_block_entities(pos).await;
-                {
+                let packet_bytes = {
                     let chunk = chunk.read().await;
-                    self.client
-                        .send_packet_now(&CChunkData::with_extras(
-                            &chunk,
-                            biomes.as_ref().map(|b| &b[..]),
-                            &block_entities,
-                        ))
-                        .await;
+                    let packet = CChunkData::with_extras(
+                        &chunk,
+                        biomes.as_ref().map(|b| &b[..]),
+                        &block_entities,
+                    );
+                    let mut buf = Vec::new();
+                    match packet.write(&mut buf) {
+                        Ok(()) => Some(buf),
+                        Err(err) => {
+                            log::error!(
+                                "Failed to serialize chunk ({}, {}): {}",
+                                pos.x,
+                                pos.z,
+                                err
+                            );
+                            None
+                        }
+                    }
+                };
+                if let Some(packet_bytes) = packet_bytes {
+                    self.client.enqueue_packet_data(packet_bytes.into()).await;
                 }
                 self.send_signs(pos.x, pos.z).await;
                 self.send_spawners(pos.x, pos.z).await;
             }
             self.client
-                .send_packet_now(&CChunkBatchEnd::new(chunk_count))
+                .enqueue_packet(&CChunkBatchEnd::new(chunk_count))
                 .await;
         }
 

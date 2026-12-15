@@ -129,6 +129,13 @@ pub enum ChunkBlocks {
     Subchunks(Box<[SubchunkBlocks; SUBCHUNKS_COUNT]>),
 }
 
+/// Borrowed view of a single 16x16x16 subchunk without allocating.
+#[derive(Clone, Copy, Debug)]
+pub enum SubchunkRef<'a> {
+    Homogeneous(u16),
+    Heterogeneous(&'a [u16; SUBCHUNK_VOLUME]),
+}
+
 /// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
 ///
 /// A subchunk can be:
@@ -262,6 +269,17 @@ impl ChunkBlocks {
                     *self = Self::Homogeneous(new_block)
                 }
             }
+        }
+    }
+
+    #[inline]
+    pub fn subchunk(&self, idx: usize) -> SubchunkRef<'_> {
+        match self {
+            Self::Homogeneous(block) => SubchunkRef::Homogeneous(*block),
+            Self::Subchunks(subchunks) => match &subchunks[idx] {
+                SubchunkBlocks::Homogeneous(block) => SubchunkRef::Homogeneous(*block),
+                SubchunkBlocks::Heterogeneous(blocks) => SubchunkRef::Heterogeneous(blocks),
+            },
         }
     }
 

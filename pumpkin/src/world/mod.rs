@@ -444,8 +444,9 @@ impl World {
             self.refresh_viewers(&entities_to_tick).await;
         }
 
+        let active_players: Vec<_> = self.players.read().await.values().cloned().collect();
         let mut contacts = std::collections::HashSet::new();
-        for player in self.players.read().await.values() {
+        for player in &active_players {
             let p = player.position();
             for x in [-0.23, 0.23] {
                 for z in [-0.23, 0.23] {
@@ -463,16 +464,16 @@ impl World {
             crate::block::blocks::redstone::plates::touch(self, pos).await;
         }
         // Entity ticks
-        self.natural_spawns(tick, &ticking_players, &entities_to_tick)
+        self.natural_spawns(tick, &active_players, &entities_to_tick)
             .await;
         for entity in entities_to_tick {
-            if !crate::entity::tracker::active(entity.as_ref(), tick, &ticking_players).await {
+            if !crate::entity::tracker::active(entity.as_ref(), tick, &active_players).await {
                 continue;
             }
             entity.tick(server).await;
-            // This boolean thing prevents deadlocks. Since we lock players, we can't broadcast packets.
+            let entity_box = entity.get_entity().bounding_box.load();
             let mut collied_player = None;
-            for player in self.players.read().await.values() {
+            for player in &active_players {
                 if player.gamemode.load() == pumpkin_util::GameMode::Spectator
                     || player.living_entity.health.load() <= 0.0
                 {
@@ -485,7 +486,7 @@ impl World {
                     .load()
                     // This is vanilla, but TODO: change this when is in a vehicle
                     .expand(1.0, 0.5, 1.0)
-                    .intersects(&entity.get_entity().bounding_box.load())
+                    .intersects(&entity_box)
                 {
                     collied_player = Some(player.clone());
                     break;
@@ -503,26 +504,44 @@ impl World {
             let chunk_section = chunk_section_from_pos(&position);
             block_state_updates_by_chunk_section
                 .entry(chunk_section)
-                .or_insert(Vec::new())
+                .or_insert_with(Vec::new)
                 .push((position, block_state_id));
         }
 
-        // TODO: only send packet to players who have the chunks loaded
-        // TODO: Send light updates to update the wire directly next to a broken block
-        for chunk_section in block_state_updates_by_chunk_section.values() {
-            if chunk_section.is_empty() {
+        if block_state_updates_by_chunk_section.is_empty() {
+            return;
+        }
+
+        let players: Vec<Arc<Player>> = self.players.read().await.values().cloned().collect();
+        if players.is_empty() {
+            return;
+        }
+
+        for (chunk_section, updates) in block_state_updates_by_chunk_section {
+            if updates.is_empty() {
                 continue;
             }
-            if chunk_section.len() == 1 {
-                let (block_pos, block_state_id) = chunk_section[0];
-                self.broadcast_packet_all(&CBlockUpdate::new(
-                    block_pos,
-                    i32::from(block_state_id).into(),
-                ))
-                .await;
+            let mut packet_buf = Vec::new();
+            let serialized = if updates.len() == 1 {
+                let (block_pos, block_state_id) = updates[0];
+                CBlockUpdate::new(block_pos, i32::from(block_state_id).into())
+                    .write(&mut packet_buf)
             } else {
-                self.broadcast_packet_all(&CMultiBlockUpdate::new(chunk_section.clone()))
-                    .await;
+                CMultiBlockUpdate::new(updates).write(&mut packet_buf)
+            };
+            if let Err(err) = serialized {
+                log::error!("Failed to serialize block update packet: {err}");
+                continue;
+            }
+            let packet_data: Bytes = packet_buf.into();
+            for player in &players {
+                if player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_section.x, chunk_section.z)
+                {
+                    player.client.enqueue_packet_data(packet_data.clone()).await;
+                }
             }
         }
     }
@@ -1548,10 +1567,8 @@ impl World {
         };
 
         let old_lum =
-            pumpkin_world::block::registry::get_state_by_state_id(replaced_block_state_id)
-                .map_or(0, |s| s.luminance);
-        let new_lum = pumpkin_world::block::registry::get_state_by_state_id(block_state_id)
-            .map_or(0, |s| s.luminance);
+            pumpkin_world::block::registry::get_luminance_by_state_id(replaced_block_state_id);
+        let new_lum = pumpkin_world::block::registry::get_luminance_by_state_id(block_state_id);
         if old_lum != new_lum {
             let (chunk_pos, _) = position.chunk_and_chunk_relative_position();
             self.send_light_update(chunk_pos).await;
