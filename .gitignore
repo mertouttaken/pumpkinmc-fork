@@ -106,6 +106,8 @@ plugins/**/*.dylib
 plugins/**/*.dll
 world/*
 
+graphify-out
+
 # docker-compose
 data/*
 
