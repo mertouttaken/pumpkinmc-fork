@@ -28,7 +28,7 @@ This repository is a **fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) 
 ## What this fork changes
 
 - **Protocol 769 audit:** All 234 packet entries in `assets/packets.json` (78 serverbound, 156 clientbound) have a receive or send path. All seven phases are implemented. Details: [docs/protocol-1.21.4.md](https://claude.ai/chat/docs/protocol-1.21.4.md). "Wired" does not mean every field and game rule is fully verified.
-- **Fixed tick scheduling:** Late wakeups do not accumulate. After a long stall the schedule resets so the server does not run a burst of catch-up ticks. The Turkish `/tps` command reports completed ticks per time window.
+- **Fixed tick scheduling:** Late wakeups do not accumulate. After a long stall the schedule resets so the server does not run a burst of catch-up ticks. The `/tps` command reports completed ticks per time window.
 - **Persistence:** JSON sidecar files in the world folder store chests, furnaces, signs, maps, spawners, mobs, scoreboard, bossbars, gamerules and admin blocks.
 - **Gameplay mechanics:** Water and lava flow, falling blocks, inventory and XP drops on death, a zombie movement solver, knockback, spawners, enchanting, brewing, containers and more.
 - **Plugin event system:** Packet receive/send, block, player, world, server and gameplay events run by priority.
