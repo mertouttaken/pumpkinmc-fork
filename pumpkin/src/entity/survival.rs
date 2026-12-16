@@ -26,6 +26,7 @@ pub struct SurvivalState {
     pub freeze_ticks: AtomicU16,
     pub env_damage_ticks: AtomicU8,
     pub blocking: AtomicBool,
+    pub shield_cooldown_ticks: AtomicU16,
     pub on_fire_synced: AtomicBool,
 }
 
@@ -38,6 +39,7 @@ impl Default for SurvivalState {
             freeze_ticks: AtomicU16::new(0),
             env_damage_ticks: AtomicU8::new(0),
             blocking: AtomicBool::new(false),
+            shield_cooldown_ticks: AtomicU16::new(0),
             on_fire_synced: AtomicBool::new(false),
         }
     }
@@ -51,6 +53,7 @@ impl SurvivalState {
         self.freeze_ticks.store(0, Relaxed);
         self.env_damage_ticks.store(0, Relaxed);
         self.blocking.store(false, Relaxed);
+        self.shield_cooldown_ticks.store(0, Relaxed);
         self.on_fire_synced.store(false, Relaxed);
     }
 }
@@ -175,6 +178,9 @@ fn is_suffocating_block(block: &Block, solid: bool) -> bool {
 
 impl Player {
     pub async fn start_blocking(&self, slot: usize) {
+        if self.survival.shield_cooldown_ticks.load(Relaxed) > 0 {
+            return;
+        }
         self.survival.blocking.store(true, Relaxed);
         self.hand_animation(if slot == SLOT_OFFHAND { 3 } else { 1 })
             .await;
@@ -184,6 +190,24 @@ impl Player {
         if self.survival.blocking.swap(false, Relaxed) {
             self.hand_animation(0).await;
         }
+    }
+
+    /// Disables the player's shield for `ticks` (vanilla axe hit = 100 ticks / 5 seconds).
+    pub async fn disable_shield(&self, ticks: u16) {
+        self.survival.shield_cooldown_ticks.store(ticks, Relaxed);
+        self.stop_blocking().await;
+        self.begin_cooldown("shield", i32::from(ticks)).await;
+        let world = self.world().await;
+        world
+            .play_sound(
+                Sound::ItemShieldBreak,
+                SoundCategory::Players,
+                &self.position(),
+            )
+            .await;
+        world
+            .send_entity_status(&self.living_entity.entity, EntityStatus::BreakShield)
+            .await;
     }
 
     pub async fn reset_survival_state(&self) {
@@ -202,6 +226,11 @@ impl Player {
         let gm = self.gamemode.load();
         if gm == GameMode::Spectator || self.living_entity.health.load() <= 0.0 {
             return;
+        }
+
+        let scd = self.survival.shield_cooldown_ticks.load(Relaxed);
+        if scd > 0 {
+            self.survival.shield_cooldown_ticks.store(scd - 1, Relaxed);
         }
 
         let cfg = &pumpkin_config::advanced_config().survival;
@@ -434,6 +463,7 @@ impl Player {
         // Shield blocking
         if cfg.shield_blocking_enabled
             && self.survival.blocking.load(Relaxed)
+            && self.survival.shield_cooldown_ticks.load(Relaxed) == 0
             && is_shield_blockable(damage_type)
         {
             let world = self.world().await;

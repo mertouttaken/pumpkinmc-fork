@@ -1591,6 +1591,37 @@ impl Player {
             self.gamemode.load(),
             GameMode::Survival | GameMode::Creative
         ) {
+            // Waterlogging: pour water into any waterloggable block (slabs, stairs, fences, chests, etc.)
+            if stack.item.id == Item::WATER_BUCKET.id {
+                for candidate in [location, location.offset(face.to_offset())] {
+                    if let Ok((b, s)) = world.get_block_and_block_state(&candidate).await
+                        && crate::block::fixtures::prop(&b, s.id, "waterlogged") == "false"
+                    {
+                        let logged =
+                            crate::block::fixtures::state(&b, s.id, &[("waterlogged", "true")]);
+                        if logged != s.id
+                            && world.worldborder.lock().await.contains_block(&candidate)
+                            && self.consume_one(slot_id, &stack, Some(Item::BUCKET)).await
+                        {
+                            world
+                                .set_block_state(&candidate, logged, BlockFlags::NOTIFY_ALL)
+                                .await;
+                            crate::block::blocks::fluids::spread_from_waterlogged(
+                                &world, candidate,
+                            )
+                            .await;
+                            world
+                                .play_block_sound(
+                                    Sound::ItemBucketEmpty,
+                                    SoundCategory::Blocks,
+                                    candidate,
+                                )
+                                .await;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             let target = if world
                 .get_block_state(&location)
                 .await
@@ -1630,6 +1661,27 @@ impl Player {
         {
             for candidate in [location, location.offset(face.to_offset())] {
                 if let Ok((b, s)) = world.get_block_and_block_state(&candidate).await {
+                    if crate::block::fixtures::prop(&b, s.id, "waterlogged") == "true" {
+                        let dry =
+                            crate::block::fixtures::state(&b, s.id, &[("waterlogged", "false")]);
+                        if world.worldborder.lock().await.contains_block(&candidate)
+                            && self
+                                .consume_one(slot_id, &stack, Some(Item::WATER_BUCKET))
+                                .await
+                        {
+                            world
+                                .set_block_state(&candidate, dry, BlockFlags::NOTIFY_ALL)
+                                .await;
+                            world
+                                .play_block_sound(
+                                    Sound::ItemBucketFill,
+                                    SoundCategory::Blocks,
+                                    candidate,
+                                )
+                                .await;
+                            return Ok(());
+                        }
+                    }
                     let picked = if b.id == Block::WATER.id && s.id == Block::WATER.default_state_id
                     {
                         Some((Item::WATER_BUCKET, Sound::ItemBucketFill))
@@ -1757,8 +1809,16 @@ impl Player {
                     .await;
                 return;
             }
-            if matches!(held.item.registry_key, "egg" | "fire_charge") {
-                if !self.begin_cooldown(held.item.registry_key, 4).await {
+            if matches!(
+                held.item.registry_key,
+                "egg" | "fire_charge" | "ender_pearl" | "snowball"
+            ) {
+                let cd = if held.item.registry_key == "ender_pearl" {
+                    20
+                } else {
+                    4
+                };
+                if !self.begin_cooldown(held.item.registry_key, cd).await {
                     return;
                 }
                 self.toss(slot, &held).await;

@@ -170,6 +170,8 @@ impl Player {
     }
     pub async fn toss(&self, slot: usize, s: &ItemStack) {
         let fire = s.item.id == Item::FIRE_CHARGE.id;
+        let pearl = s.item.id == Item::ENDER_PEARL.id;
+        let snowball = s.item.id == Item::SNOWBALL.id;
         if !self.consume_one(slot, s, None).await {
             return;
         }
@@ -183,14 +185,19 @@ impl Player {
             -pitch.sin() * speed,
             yaw.cos() * pitch.cos() * speed,
         );
+        let proj_type = if fire {
+            EntityType::SMALL_FIREBALL
+        } else if pearl {
+            EntityType::ENDER_PEARL
+        } else if snowball {
+            EntityType::SNOWBALL
+        } else {
+            EntityType::EGG
+        };
         let entity = w.create_entity(
             self.position()
                 .add_raw(0., if e.sneaking.load(Relaxed) { 1.17 } else { 1.52 }, 0.),
-            if fire {
-                EntityType::SMALL_FIREBALL
-            } else {
-                EntityType::EGG
-            },
+            proj_type,
         );
         entity.velocity.store(v);
         entity.spawn_data.store(self.entity_id(), Relaxed);
@@ -206,6 +213,10 @@ impl Player {
         .await;
         e.play_sound(if fire {
             Sound::EntityBlazeShoot
+        } else if pearl {
+            Sound::EntityEnderPearlThrow
+        } else if snowball {
+            Sound::EntitySnowballThrow
         } else {
             Sound::EntityEggThrow
         })
@@ -332,7 +343,10 @@ impl EntityBase for Shot {
                 | EntityType::WITHER_SKULL
                 | EntityType::DRAGON_FIREBALL
         );
-        let egg = self.entity.entity_type == EntityType::EGG;
+        let egg = matches!(
+            self.entity.entity_type,
+            EntityType::EGG | EntityType::SNOWBALL | EntityType::ENDER_PEARL
+        );
         let kind = if fire {
             DamageType::FIREBALL
         } else if egg {
@@ -398,7 +412,31 @@ impl EntityBase for Shot {
             }
         }
         if hit || stop {
-            if egg {
+            if self.entity.entity_type == EntityType::ENDER_PEARL && age <= 160 {
+                if let Some(owner) = w.get_player_by_id(self.owner).await
+                    && owner.living_entity.health.load() > 0.0
+                {
+                    let oe = &owner.living_entity.entity;
+                    owner.living_entity.fall_distance.store(0.0);
+                    owner.teleport(pos, oe.yaw.load(), oe.pitch.load()).await;
+                    w.play_sound(
+                        Sound::EntityPlayerTeleport,
+                        pumpkin_data::sound::SoundCategory::Players,
+                        &pos,
+                    )
+                    .await;
+                    if matches!(
+                        owner.gamemode.load(),
+                        GameMode::Survival | GameMode::Adventure
+                    ) {
+                        owner.damage(5.0, DamageType::ENDER_PEARL).await;
+                    }
+                    if rand::random::<u8>() % 20 == 0 {
+                        let mite = super::mob::from_type(EntityType::ENDERMITE, pos, &w).await;
+                        w.spawn_entity(mite).await;
+                    }
+                }
+            } else if self.entity.entity_type == EntityType::EGG {
                 w.send_entity_status(
                     &self.entity,
                     pumpkin_data::entity::EntityStatus::PlayDeathSoundOrAddProjectileHitParticles,

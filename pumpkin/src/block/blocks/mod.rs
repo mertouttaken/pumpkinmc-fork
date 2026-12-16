@@ -7,6 +7,7 @@ use crate::{entity::player::Player, server::Server};
 
 pub(crate) mod chest;
 pub(crate) mod crafting_table;
+pub(crate) mod crops;
 pub(crate) mod dirt_path;
 pub(crate) mod doors;
 pub(crate) mod falling;

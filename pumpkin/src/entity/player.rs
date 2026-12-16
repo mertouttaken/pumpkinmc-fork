@@ -461,6 +461,7 @@ impl Player {
         let mut add_damage = 0.0;
         let mut add_speed = 0.0;
 
+        let holding_axe = item_slot.is_some_and(|s| s.item.registry_key.ends_with("_axe"));
         // Get the attack damage
         if let Some(item_stack) = item_slot {
             let sharp = super::enchanting::level(item_stack, "sharpness");
@@ -509,6 +510,21 @@ impl Player {
 
         if matches!(attack_type, AttackType::Critical) {
             damage *= 1.5;
+        }
+
+        // Vanilla axe shield break: disables a blocking player's shield for 5 seconds (100 ticks).
+        if holding_axe
+            && advanced_config().survival.shield_blocking_enabled
+            && let Some(victim_player) = world.get_player_by_id(victim_entity.entity_id).await
+            && victim_player.survival.blocking.load(Ordering::Relaxed)
+            && victim_player
+                .survival
+                .shield_cooldown_ticks
+                .load(Ordering::Relaxed)
+                == 0
+        {
+            victim_player.disable_shield(100).await;
+            return;
         }
 
         if !victim

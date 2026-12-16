@@ -1,3 +1,4 @@
+use blocks::crops::register_crop_blocks;
 use blocks::dirt_path::DirtPathBlock;
 use blocks::doors::register_door_blocks;
 use blocks::falling::register_falling_blocks;
@@ -111,6 +112,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     register_redstone_torch_blocks(&mut manager);
     register_falling_blocks(&mut manager);
     register_fluid_blocks(&mut manager);
+    register_crop_blocks(&mut manager);
 
     Arc::new(manager)
 }

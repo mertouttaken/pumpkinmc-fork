@@ -221,16 +221,23 @@ async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
             if let Ok((b, s)) = world
                 .get_block_and_block_state(&pos.offset(dir.to_offset()))
                 .await
-                && b.id == kind.block().id
-                && let Some(n_lvl) = kind.level(s.id)
             {
-                if n_lvl == 0 {
+                if b.id == kind.block().id
+                    && let Some(n_lvl) = kind.level(s.id)
+                {
+                    if n_lvl == 0 {
+                        source_neighbors += 1;
+                        best_horizontal = 0;
+                    } else if n_lvl >= 8 {
+                        best_horizontal = 0;
+                    } else if n_lvl < best_horizontal {
+                        best_horizontal = n_lvl;
+                    }
+                } else if kind == FluidKind::Water
+                    && crate::block::fixtures::prop(&b, s.id, "waterlogged") == "true"
+                {
                     source_neighbors += 1;
                     best_horizontal = 0;
-                } else if n_lvl >= 8 {
-                    best_horizontal = 0;
-                } else if n_lvl < best_horizontal {
-                    best_horizontal = n_lvl;
                 }
             }
         }
@@ -453,4 +460,40 @@ pub fn register_fluid_blocks(manager: &mut BlockRegistry) {
         id: "lava",
         kind: FluidKind::Lava,
     });
+}
+
+/// Spreads water outward from a freshly waterlogged block (e.g., slab/stair/fence).
+pub async fn spread_from_waterlogged(world: &Arc<World>, pos: BlockPos) {
+    if !pumpkin_config::advanced_config()
+        .world_physics
+        .fluid_flow_enabled
+    {
+        return;
+    }
+    let below = pos.down();
+    if let Ok((b, s)) = world.get_block_and_block_state(&below).await
+        && can_fluid_replace(FluidKind::Water, &b, &s)
+    {
+        world
+            .set_block_state(
+                &below,
+                FluidKind::Water.state_with_level(8),
+                BlockFlags::NOTIFY_ALL,
+            )
+            .await;
+    }
+    for dir in BlockDirection::horizontal() {
+        let side = pos.offset(dir.to_offset());
+        if let Ok((b, s)) = world.get_block_and_block_state(&side).await
+            && can_fluid_replace(FluidKind::Water, &b, &s)
+        {
+            world
+                .set_block_state(
+                    &side,
+                    FluidKind::Water.state_with_level(1),
+                    BlockFlags::NOTIFY_ALL,
+                )
+                .await;
+        }
+    }
 }
