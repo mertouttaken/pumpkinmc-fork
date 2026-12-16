@@ -172,6 +172,7 @@ impl Player {
         let fire = s.item.id == Item::FIRE_CHARGE.id;
         let pearl = s.item.id == Item::ENDER_PEARL.id;
         let snowball = s.item.id == Item::SNOWBALL.id;
+        let wind = s.item.id == Item::WIND_CHARGE.id;
         if !self.consume_one(slot, s, None).await {
             return;
         }
@@ -191,6 +192,8 @@ impl Player {
             EntityType::ENDER_PEARL
         } else if snowball {
             EntityType::SNOWBALL
+        } else if wind {
+            EntityType::WIND_CHARGE
         } else {
             EntityType::EGG
         };
@@ -207,7 +210,13 @@ impl Player {
             entity,
             owner: self.entity_id(),
             pickup: None,
-            damage: if fire { 5. } else { 0. },
+            damage: if fire {
+                5.
+            } else if wind {
+                1.
+            } else {
+                0.
+            },
             age: AtomicU32::new(0),
         }))
         .await;
@@ -217,6 +226,8 @@ impl Player {
             Sound::EntityEnderPearlThrow
         } else if snowball {
             Sound::EntitySnowballThrow
+        } else if wind {
+            Sound::EntityWindChargeThrow
         } else {
             Sound::EntityEggThrow
         })
@@ -342,6 +353,7 @@ impl EntityBase for Shot {
                 | EntityType::FIREBALL
                 | EntityType::WITHER_SKULL
                 | EntityType::DRAGON_FIREBALL
+                | EntityType::WIND_CHARGE
         );
         let egg = matches!(
             self.entity.entity_type,
@@ -412,7 +424,44 @@ impl EntityBase for Shot {
             }
         }
         if hit || stop {
-            if self.entity.entity_type == EntityType::ENDER_PEARL && age <= 160 {
+            if self.entity.entity_type == EntityType::WIND_CHARGE && age <= 160 {
+                w.play_sound(
+                    Sound::EntityWindChargeWindBurst,
+                    pumpkin_data::sound::SoundCategory::Neutral,
+                    &pos,
+                )
+                .await;
+                for p in w.get_nearby_players(pos, 3.5).await.into_values() {
+                    let pe = &p.living_entity.entity;
+                    let delta = p.position().add_raw(0.0, 0.5, 0.0).sub(&pos);
+                    let dist = delta.length().max(0.2);
+                    let scale = (1.0 - (dist / 3.8)).max(0.25);
+                    let vel = Vector3::new(
+                        delta.x / dist * 0.85 * scale,
+                        (delta.y / dist * 0.65 + 0.75) * scale,
+                        delta.z / dist * 0.85 * scale,
+                    );
+                    if p.entity_id() == self.owner {
+                        p.living_entity.fall_distance.store(0.0);
+                    }
+                    pe.set_velocity(vel).await;
+                }
+                for m in &mobs {
+                    let me = m.get_entity();
+                    let delta = me.pos.load().add_raw(0.0, 0.5, 0.0).sub(&pos);
+                    let dist = delta.length();
+                    if dist <= 3.5 {
+                        let d = dist.max(0.2);
+                        let scale = (1.0 - (d / 3.8)).max(0.25);
+                        me.set_velocity(Vector3::new(
+                            delta.x / d * 0.85 * scale,
+                            (delta.y / d * 0.65 + 0.65) * scale,
+                            delta.z / d * 0.85 * scale,
+                        ))
+                        .await;
+                    }
+                }
+            } else if self.entity.entity_type == EntityType::ENDER_PEARL && age <= 160 {
                 if let Some(owner) = w.get_player_by_id(self.owner).await
                     && owner.living_entity.health.load() > 0.0
                 {

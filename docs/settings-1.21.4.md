@@ -57,3 +57,8 @@ Doğal doğum bu sürümde yüklü yüzeylerde inek, koyun, domuz, tavuk, zombi,
 [Oyun olayları](../pumpkin/src/plugin/api/events/gameplay.rs) etkileşim, envanter, hareket, komut, kanal, araç, TNT ve spawner yollarına bağlanır. [Paket olayları](../pumpkin/src/plugin/api/events/network.rs) Play aşamasında gelen ve giden paketleri Rust eklentilerine açar. Java eklentileri doğrudan çalışmaz. İmzalı komutların kriptografik doğrulaması eksik olduğundan gerçek imza taşıyan komutlar kabul edilmez. [234 satırlık paket denetimi](protocol-1.21.4.md) kapsamı ayrı ayrı gösterir.
 
 Mob davranışlarında takip, yakın saldırı, menzilli saldırı, kaçma, yem takibi ve yerel engel aşma geliştirildi. Tam yol arama, özel boss davranışları ve türlere özgü tüm hedef kuralları henüz yok.
+
+## Kapsam Dışı (Bilinçli Olarak Eklenmeyecekler)
+
+- **Advancement (İlerleme) sistemi** bu çatalın kapsamı dışındadır ve eklenmeyecektir.
+- **`/execute`, `/fill`, `/clone`, `/data`, `/locate`** komutları bu çatalda bilinçli olarak yer almayacaktır.

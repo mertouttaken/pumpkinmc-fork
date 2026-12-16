@@ -218,6 +218,87 @@ impl EntityBase for MobEntity {
             return;
         }
         self.follow_leash().await;
+        // Iron Golem village defense: attacks nearby hostile mobs with heavy upward knockback.
+        if living.entity.entity_type == EntityType::IRON_GOLEM {
+            let world = living.entity.world.read().await.clone();
+            let tick = world.level_time.lock().await.world_age;
+            if tick % 10 == 0 {
+                let my_pos = living.entity.pos.load();
+                let target = {
+                    let entities = world.entities.read().await;
+                    entities
+                        .values()
+                        .filter(|other| {
+                            let oe = other.get_entity();
+                            oe.entity_id != living.entity.entity_id
+                                && other
+                                    .get_living_entity()
+                                    .is_some_and(|l| l.health.load() > 0.0)
+                                && matches!(
+                                    oe.entity_type.resource_name,
+                                    "zombie"
+                                        | "husk"
+                                        | "drowned"
+                                        | "zombie_villager"
+                                        | "skeleton"
+                                        | "stray"
+                                        | "bogged"
+                                        | "spider"
+                                        | "cave_spider"
+                                        | "pillager"
+                                        | "vindicator"
+                                        | "ravager"
+                                        | "witch"
+                                        | "evoker"
+                                        | "vex"
+                                        | "slime"
+                                        | "magma_cube"
+                                )
+                                && oe.pos.load().squared_distance_to_vec(my_pos) <= 256.0
+                        })
+                        .min_by(|a, b| {
+                            my_pos
+                                .squared_distance_to_vec(a.get_entity().pos.load())
+                                .total_cmp(
+                                    &my_pos.squared_distance_to_vec(b.get_entity().pos.load()),
+                                )
+                        })
+                        .cloned()
+                };
+                if let Some(hostile) = target {
+                    let hp = hostile.get_entity().pos.load();
+                    let dist_sq = my_pos.squared_distance_to_vec(hp);
+                    if dist_sq <= 10.24 {
+                        world
+                            .broadcast_packet_all(
+                                &pumpkin_protocol::client::play::CEntityAnimation::new(
+                                    living.entity.entity_id.into(),
+                                    pumpkin_protocol::client::play::Animation::SwingMainArm as u8,
+                                ),
+                            )
+                            .await;
+                        if hostile
+                            .damage(15.0, pumpkin_data::damage::DamageType::MOB_ATTACK)
+                            .await
+                        {
+                            hostile
+                                .get_entity()
+                                .set_velocity(Vector3::new(0.0, 0.5, 0.0))
+                                .await;
+                        }
+                    } else {
+                        self.navigator
+                            .lock()
+                            .await
+                            .set_progress(super::ai::path::NavigatorGoal {
+                                current_progress: my_pos,
+                                destination: hp,
+                                speed: 0.25,
+                            });
+                    }
+                }
+            }
+        }
         if pumpkin_config::advanced_config().mob_ai.boss_ai_enabled
             && matches!(
                 living.entity.entity_type,

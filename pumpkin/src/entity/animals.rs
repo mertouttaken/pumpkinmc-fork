@@ -3,7 +3,11 @@ use super::{
     mob::{self, MobEntity},
     player::Player,
 };
-use pumpkin_data::{entity::EntityStatus, item::Item, sound::Sound};
+use pumpkin_data::{
+    entity::{EntityStatus, EntityType},
+    item::Item,
+    sound::Sound,
+};
 use pumpkin_protocol::client::play::{EquipmentSlot, MetaDataType, Metadata};
 use pumpkin_util::GameMode;
 use pumpkin_world::item::ItemStack;
@@ -126,6 +130,92 @@ impl Player {
         if e.bounding_box.load().squared_magnitude(self.position()) > 25. {
             return;
         }
+        let held = self.hand_stack(hand).await;
+        let key = held.as_ref().map_or("", |(_, s)| s.item.registry_key);
+        if e.entity_type == EntityType::VILLAGER
+            && matches!(key, "bread" | "carrot" | "potato" | "beetroot")
+            && let Some((slot, ref stack)) = held
+            && let Some(m) = target.mob()
+        {
+            let mut animal = m.animal.lock().await;
+            if animal.age == 0 && animal.love == 0 && self.consume_one(slot, stack, None).await {
+                animal.love = 600;
+                drop(animal);
+                world
+                    .send_entity_status(e, EntityStatus::AddVillagerHeartParticles)
+                    .await;
+                // Check for a willing partner villager within 6 blocks to breed a baby villager.
+                let my_pos = e.pos.load();
+                let partner = {
+                    let entities = world.entities.read().await;
+                    entities
+                        .values()
+                        .find(|other| {
+                            let oe = other.get_entity();
+                            oe.entity_id != e.entity_id
+                                && oe.entity_type == EntityType::VILLAGER
+                                && oe.pos.load().squared_distance_to_vec(my_pos) <= 36.0
+                        })
+                        .cloned()
+                };
+                if let Some(partner) = partner
+                    && let Some(pm) = partner.mob()
+                {
+                    let mut pa = pm.animal.lock().await;
+                    if pa.age == 0 && pa.love > 0 {
+                        let cooldown = pumpkin_config::advanced_config()
+                            .performance
+                            .breeding_delay_ticks;
+                        pa.love = 0;
+                        pa.age = cooldown;
+                        drop(pa);
+                        let mut ma = m.animal.lock().await;
+                        ma.love = 0;
+                        ma.age = cooldown;
+                        drop(ma);
+                        let baby =
+                            super::mob::from_type(EntityType::VILLAGER, my_pos, &world).await;
+                        if let Some(bm) = baby.mob() {
+                            bm.animal.lock().await.age = -24000;
+                        }
+                        world.spawn_entity(baby.clone()).await;
+                        baby.get_entity()
+                            .send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, true)])
+                            .await;
+                    }
+                }
+                return;
+            }
+            drop(animal);
+        }
+        if e.entity_type == EntityType::ZOMBIE_VILLAGER
+            && key == "golden_apple"
+            && let Some((slot, ref stack)) = held
+            && let Some(m) = target.mob()
+            && m.living_entity
+                .get_effect(pumpkin_data::entity::EffectType::Weakness)
+                .await
+                .is_some()
+            && self.consume_one(slot, stack, None).await
+        {
+            let pos = e.pos.load();
+            e.remove().await;
+            let cured = super::mob::from_type(EntityType::VILLAGER, pos, &world).await;
+            let cured_uuid = cured.get_entity().entity_uuid;
+            world.spawn_entity(cured).await;
+            world
+                .play_sound(
+                    Sound::EntityZombieVillagerCure,
+                    pumpkin_data::sound::SoundCategory::Neutral,
+                    &pos,
+                )
+                .await;
+            // Grant initial cured villager bonus XP so it starts at Apprentice tier.
+            let mut raids = world.raids.lock().await;
+            raids.get_or_init_villager(cured_uuid, super::mob::villager::Profession::Farmer);
+            raids.record_trade(cured_uuid, 0, 15);
+            return;
+        }
         if matches!(e.entity_type.resource_name, "villager" | "wandering_trader")
             && hand == 0
             && self.open_container.load().is_none()
@@ -144,8 +234,6 @@ impl Player {
         {
             return;
         }
-        let held = self.hand_stack(hand).await;
-        let key = held.as_ref().map_or("", |(_, s)| s.item.registry_key);
         let name = e.entity_type.resource_name;
         let owner = self.gameprofile.id;
         if hand == 0 && held.is_none() && self.hand_stack(1).await.is_some() {

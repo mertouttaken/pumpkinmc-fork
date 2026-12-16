@@ -716,6 +716,49 @@ impl World {
     pub async fn tick_raids(self: &std::sync::Arc<Self>, players: &[std::sync::Arc<Player>]) {
         let day_time = self.level_time.lock().await.time_of_day;
         self.raids.lock().await.maybe_restock(day_time);
+        // Natural Iron Golem spawning when 3+ villagers cluster without a nearby golem.
+        if !players.is_empty() && rand::random::<u8>() % 15 == 0 {
+            let (villager_positions, golem_positions): (Vec<Vector3<f64>>, Vec<Vector3<f64>>) = {
+                let entities = self.entities.read().await;
+                let mut v = Vec::new();
+                let mut g = Vec::new();
+                for ent in entities.values() {
+                    let e = ent.get_entity();
+                    if e.entity_type == EntityType::VILLAGER {
+                        v.push(e.pos.load());
+                    } else if e.entity_type == EntityType::IRON_GOLEM {
+                        g.push(e.pos.load());
+                    }
+                }
+                (v, g)
+            };
+            if villager_positions.len() >= 3 {
+                for &vp in &villager_positions {
+                    let cluster = villager_positions
+                        .iter()
+                        .filter(|p| p.squared_distance_to_vec(vp) <= 256.0)
+                        .count();
+                    let has_golem = golem_positions
+                        .iter()
+                        .any(|gp| gp.squared_distance_to_vec(vp) <= 576.0);
+                    if cluster >= 3 && !has_golem {
+                        let gx = vp.x.floor() as i32;
+                        let gz = vp.z.floor() as i32;
+                        let gy = self
+                            .get_top_block(pumpkin_util::math::vector2::Vector2::new(gx, gz))
+                            .await
+                            + 1;
+                        let spawn_pos =
+                            Vector3::new(f64::from(gx) + 0.5, f64::from(gy), f64::from(gz) + 0.5);
+                        let golem =
+                            crate::entity::mob::from_type(EntityType::IRON_GOLEM, spawn_pos, self)
+                                .await;
+                        self.spawn_entity(golem).await;
+                        break;
+                    }
+                }
+            }
+        }
         if !pumpkin_config::advanced_config().mob_ai.raids_enabled || players.is_empty() {
             return;
         }

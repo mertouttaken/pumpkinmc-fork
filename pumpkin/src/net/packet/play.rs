@@ -1811,12 +1811,12 @@ impl Player {
             }
             if matches!(
                 held.item.registry_key,
-                "egg" | "fire_charge" | "ender_pearl" | "snowball"
+                "egg" | "fire_charge" | "ender_pearl" | "snowball" | "wind_charge"
             ) {
-                let cd = if held.item.registry_key == "ender_pearl" {
-                    20
-                } else {
-                    4
+                let cd = match held.item.registry_key {
+                    "ender_pearl" => 20,
+                    "wind_charge" => 10,
+                    _ => 4,
                 };
                 if !self.begin_cooldown(held.item.registry_key, cd).await {
                     return;

@@ -462,6 +462,11 @@ impl Player {
         let mut add_speed = 0.0;
 
         let holding_axe = item_slot.is_some_and(|s| s.item.registry_key.ends_with("_axe"));
+        let holding_mace =
+            item_slot.is_some_and(|s| s.item.id == pumpkin_data::item::Item::MACE.id);
+        let mace_density = item_slot.map_or(0, |s| super::enchanting::level(s, "density"));
+        let mace_breach = item_slot.map_or(0, |s| super::enchanting::level(s, "breach"));
+        let mace_wind_burst = item_slot.map_or(0, |s| super::enchanting::level(s, "wind_burst"));
         // Get the attack damage
         if let Some(item_stack) = item_slot {
             let sharp = super::enchanting::level(item_stack, "sharpness");
@@ -512,6 +517,28 @@ impl Player {
             damage *= 1.5;
         }
 
+        // Vanilla 1.21.4 Mace smash attack when falling > 1.5 blocks.
+        let mut mace_smash = false;
+        let mut mace_fall = 0.0f32;
+        if holding_mace && !attacker_entity.on_ground.load(Ordering::Relaxed) {
+            let fall = self.living_entity.fall_distance.load();
+            if fall > 1.5 {
+                mace_smash = true;
+                mace_fall = fall;
+                let bonus = if fall <= 3.0 {
+                    4.0 * fall
+                } else if fall <= 8.0 {
+                    12.0 + 2.0 * (fall - 3.0)
+                } else {
+                    22.0 + (fall - 8.0)
+                } + f32::from(mace_density) * 0.5 * fall;
+                damage += f64::from(bonus);
+                if mace_breach > 0 {
+                    damage *= 1.0 + 0.15 * f64::from(mace_breach);
+                }
+            }
+        }
+
         // Vanilla axe shield break: disables a blocking player's shield for 5 seconds (100 ticks).
         if holding_axe
             && advanced_config().survival.shield_blocking_enabled
@@ -560,6 +587,43 @@ impl Player {
                     knockback_strength,
                 )
                 .await;
+            }
+            if mace_smash {
+                self.living_entity.fall_distance.store(0.0);
+                let smash_sound = if mace_fall > 5.0 {
+                    Sound::ItemMaceSmashGroundHeavy
+                } else {
+                    Sound::ItemMaceSmashGround
+                };
+                world
+                    .play_sound(smash_sound, SoundCategory::Players, &pos)
+                    .await;
+                // AoE smash knockback to nearby entities within 3.5 blocks.
+                let nearby: Vec<_> = world
+                    .entities
+                    .read()
+                    .await
+                    .values()
+                    .filter(|e| {
+                        let ent = e.get_entity();
+                        ent.entity_id != attacker_entity.entity_id
+                            && ent.entity_id != victim_entity.entity_id
+                            && e.get_living_entity().is_some()
+                            && ent.pos.load().squared_distance_to_vec(pos) <= 12.25
+                    })
+                    .cloned()
+                    .collect();
+                for other in nearby {
+                    let oe = other.get_entity();
+                    let delta = oe.pos.load().sub(&pos);
+                    let dist = delta.length().max(0.1);
+                    let push = Vector3::new(delta.x / dist * 0.65, 0.45, delta.z / dist * 0.65);
+                    oe.set_velocity(push).await;
+                }
+                if mace_wind_burst > 0 {
+                    let boost = Vector3::new(0.0, 0.7 + 0.35 * f64::from(mace_wind_burst), 0.0);
+                    attacker_entity.set_velocity(boost).await;
+                }
             }
         }
 
