@@ -60,7 +60,10 @@ pub fn has_comparator_output(name: &str) -> bool {
             | "beehive"
             | "end_portal_frame"
             | "respawn_anchor"
+            | "sculk_sensor"
+            | "calibrated_sculk_sensor"
     ) || name.ends_with("shulker_box")
+        || name.ends_with("copper_bulb")
 }
 
 #[async_trait]
@@ -416,6 +419,17 @@ async fn read_analog_signal(
                 _ => 15,
             })
         }
+        "sculk_sensor" | "calibrated_sculk_sensor" => Some(
+            prop(block, state_id, "power")
+                .parse::<u8>()
+                .unwrap_or(0)
+                .min(15),
+        ),
+        name if name.ends_with("copper_bulb") => Some(if prop(block, state_id, "lit") == "true" {
+            15
+        } else {
+            0
+        }),
         _ => None,
     }
 }

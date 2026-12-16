@@ -67,6 +67,16 @@ dispenser_trigger_delay_ticks = 4
 dispenser_tnt_and_fluids = true
 # Enable Slime/Honey sticky piston structures and movable unextended pistons.
 slime_honey_pistons = true
+# Enable Java Edition piston quasi-connectivity (powering from 1 block above).
+piston_quasi_connectivity = true
+# Enable Daylight Detector daylight/night analog signal output.
+daylight_detector_enabled = true
+# Enable Sculk Sensor and Calibrated Sculk Sensor vibration detection.
+sculk_sensor_enabled = true
+# Enable Copper Bulb 1-block T-flip-flop latching and comparator output.
+copper_bulb_enabled = true
+# Enable Note Block instrument tuning and redstone playback.
+note_block_enabled = true
 
 [world_physics]
 # Gravity for sand, gravel, anvils, concrete powder, and dragon eggs.

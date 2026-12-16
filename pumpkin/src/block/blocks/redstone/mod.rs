@@ -12,8 +12,11 @@ use crate::world::World;
 
 pub(crate) mod buttons;
 pub(crate) mod comparator;
+pub(crate) mod copper_bulb;
+pub(crate) mod daylight_detector;
 pub(crate) mod dispenser;
 pub(crate) mod lever;
+pub(crate) mod note_block;
 pub(crate) mod observer;
 pub(crate) mod piston;
 pub(crate) mod plates;
@@ -22,7 +25,9 @@ pub(crate) mod redstone_lamp;
 pub(crate) mod redstone_torch;
 pub(crate) mod redstone_wire;
 pub(crate) mod repeater;
+pub(crate) mod sculk_sensor;
 pub(crate) mod target_block;
+pub(crate) mod tripwire;
 pub(crate) mod turbo;
 
 pub async fn update_wire_neighbors(world: &Arc<World>, pos: &BlockPos) {

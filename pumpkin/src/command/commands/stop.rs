@@ -11,7 +11,7 @@ const NAMES: [&str; 1] = ["stop"];
 
 const DESCRIPTION: &str = "Stop the server.";
 
-struct Executor(bool);
+struct Executor;
 
 #[async_trait]
 impl CommandExecutor for Executor {
@@ -26,18 +26,11 @@ impl CommandExecutor for Executor {
                 TextComponent::translate("commands.stop.stopping", []).color_named(NamedColor::Red),
             )
             .await;
-        if self.0 {
-            crate::RESTART.store(true, std::sync::atomic::Ordering::Release);
-        }
         stop_server();
         Ok(())
     }
 }
 
 pub fn init_command_tree() -> CommandTree {
-    CommandTree::new(NAMES, DESCRIPTION).execute(Executor(false))
-}
-
-pub fn restart_tree() -> CommandTree {
-    CommandTree::new(["restart"], "Restart the server.").execute(Executor(true))
+    CommandTree::new(NAMES, DESCRIPTION).execute(Executor)
 }

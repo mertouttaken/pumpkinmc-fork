@@ -13,7 +13,6 @@ use std::sync::Arc;
 struct Plate(&'static str);
 pub fn register(registry: &mut BlockRegistry) {
     for id in [
-        "daylight_detector",
         "stone_pressure_plate",
         "polished_blackstone_pressure_plate",
         "light_weighted_pressure_plate",

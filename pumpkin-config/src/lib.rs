@@ -714,6 +714,16 @@ pub struct RedstoneConfig {
     pub dispenser_tnt_and_fluids: bool,
     /// Enable Slime/Honey sticky block pushing/pulling and movable unextended pistons.
     pub slime_honey_pistons: bool,
+    /// Enable Java Edition piston quasi-connectivity (powering from 1 block above).
+    pub piston_quasi_connectivity: bool,
+    /// Enable Daylight Detector daylight/night analog signal output.
+    pub daylight_detector_enabled: bool,
+    /// Enable Sculk Sensor and Calibrated Sculk Sensor vibration detection.
+    pub sculk_sensor_enabled: bool,
+    /// Enable Copper Bulb 1-block T-flip-flop latching and comparator output.
+    pub copper_bulb_enabled: bool,
+    /// Enable Note Block instrument tuning and redstone playback.
+    pub note_block_enabled: bool,
 }
 
 impl Default for RedstoneConfig {
@@ -726,6 +736,11 @@ impl Default for RedstoneConfig {
             dispenser_trigger_delay_ticks: 4,
             dispenser_tnt_and_fluids: true,
             slime_honey_pistons: true,
+            piston_quasi_connectivity: true,
+            daylight_detector_enabled: true,
+            sculk_sensor_enabled: true,
+            copper_bulb_enabled: true,
+            note_block_enabled: true,
         }
     }
 }

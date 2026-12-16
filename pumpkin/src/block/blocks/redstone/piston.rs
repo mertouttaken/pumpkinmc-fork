@@ -241,6 +241,15 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
             break;
         }
     }
+    // Java Edition quasi-connectivity: pistons also detect power at pos.up().
+    if !powered
+        && pumpkin_config::advanced_config()
+            .redstone
+            .piston_quasi_connectivity
+        && super::block_receives_redstone_power(world, &pos.up()).await
+    {
+        powered = true;
+    }
     if props.extended.to_bool() == powered {
         return;
     }

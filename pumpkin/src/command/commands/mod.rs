@@ -100,7 +100,6 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(pardon::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(pardonip::init_command_tree(), PermissionLvl::Three);
     // Four
-    dispatcher.register(stop::restart_tree(), PermissionLvl::Four);
     dispatcher.register(stop::init_command_tree(), PermissionLvl::Four);
 
     dispatcher
