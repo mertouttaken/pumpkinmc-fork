@@ -212,6 +212,11 @@ impl World {
             log::error!("Cannot load beacons: {err}");
             beacons::BeaconStore::default()
         });
+        let raids =
+            crate::entity::mob::villager::RaidManager::load(&world_path).unwrap_or_else(|err| {
+                log::error!("Cannot load villager state: {err}");
+                crate::entity::mob::villager::RaidManager::default()
+            });
         let saved_difficulty = u8::try_from(level.level_info.difficulty)
             .ok()
             .filter(|&d| d <= 3)
@@ -234,7 +239,7 @@ impl World {
             gamerules: std::sync::RwLock::new(rules),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
             beacons: std::sync::RwLock::new(beacons),
-            raids: Mutex::new(crate::entity::mob::villager::RaidManager::default()),
+            raids: Mutex::new(raids),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),

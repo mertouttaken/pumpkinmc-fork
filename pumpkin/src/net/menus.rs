@@ -33,6 +33,7 @@ struct Local {
     name: Option<String>,
     disabled: u16,
     trader: Option<i32>,
+    trader_uuid: Option<uuid::Uuid>,
     trade: usize,
     offers: Vec<(ItemStack, ItemStack)>,
     uses: Vec<i32>,
@@ -384,20 +385,31 @@ impl Player {
         self.open_container.store(Some(key));
         let world = self.world().await;
         let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
-        let (profession, level, xp) = if ai_cfg.villager_professions_and_leveling {
-            let prof =
+        let trader_uuid = world
+            .get_entity_by_id(entity)
+            .await
+            .map(|e| e.get_entity().entity_uuid);
+        let (profession, level, xp, uses) = if ai_cfg.villager_professions_and_leveling {
+            let detected =
                 crate::entity::mob::villager::detect_villager_profession(&world, entity).await;
-            let (lvl, xp) = world.raids.lock().await.villager_level(entity);
-            (prof, lvl, xp)
+            if let Some(uid) = trader_uuid {
+                world.raids.lock().await.get_or_init_villager(uid, detected)
+            } else {
+                let count = detected.trades(1).len();
+                (detected, 1, 0, vec![0; count])
+            }
         } else {
-            (crate::entity::mob::villager::Profession::Farmer, 1, 0)
+            let prof = crate::entity::mob::villager::Profession::Farmer;
+            let count = prof.trades(1).len();
+            (prof, 1, 0, vec![0; count])
         };
         let offers = profession.trades(level);
         {
             let mut local = self.menus.local.lock().await;
             local.trader = Some(entity);
+            local.trader_uuid = trader_uuid;
             local.trade = 0;
-            local.uses = vec![0; offers.len()];
+            local.uses = uses;
             local.offers = offers;
             local.level = level;
             local.xp = xp;
@@ -699,28 +711,24 @@ impl Player {
             if let Some(used) = state.uses.get_mut(i) {
                 *used += 1;
             }
-            let trader_id = state.trader;
+            let trader_uuid = state.trader_uuid;
             drop(state);
             if pumpkin_config::advanced_config()
                 .mob_ai
                 .villager_professions_and_leveling
-                && let Some(id) = trader_id
+                && let Some(uid) = trader_uuid
             {
                 let world = self.world().await;
-                let (new_level, new_xp) = {
-                    let mut raids = world.raids.lock().await;
-                    raids.add_villager_xp(id, 5);
-                    raids.villager_level(id)
-                };
-                let mut state = self.menus.local.lock().await;
-                state.xp = new_xp;
-                if new_level > state.level {
-                    state.level = new_level;
-                    let prof =
-                        crate::entity::mob::villager::detect_villager_profession(&world, id).await;
-                    let updated = prof.trades(new_level);
-                    state.uses.resize(updated.len(), 0);
-                    state.offers = updated;
+                if let Some((prof, new_level, new_xp, new_uses)) =
+                    world.raids.lock().await.record_trade(uid, i, 5)
+                {
+                    let mut state = self.menus.local.lock().await;
+                    state.xp = new_xp;
+                    state.uses = new_uses;
+                    if new_level > state.level {
+                        state.level = new_level;
+                        state.offers = prof.trades(new_level);
+                    }
                 }
             }
         }

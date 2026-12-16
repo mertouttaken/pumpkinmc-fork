@@ -29,6 +29,9 @@ struct Focus {
     lost: u8,
     ticks: u32,
     last_seen: Option<Vector3<f64>>,
+    warden_anger: std::collections::HashMap<uuid::Uuid, u8>,
+    warden_last_pos: std::collections::HashMap<uuid::Uuid, Vector3<f64>>,
+    warden_investigate: Option<Vector3<f64>>,
 }
 
 pub struct TargetGoal {
@@ -45,7 +48,8 @@ impl TargetGoal {
             "enderman" | "ghast" => 64.,
             "zombie" | "husk" | "zombie_villager" | "drowned" => 35.,
             "skeleton" | "stray" | "bogged" | "pillager" | "vindicator" | "ravager"
-            | "piglin_brute" | "blaze" | "warden" => 32.,
+            | "piglin_brute" | "blaze" | "warden" | "evoker" => 32.,
+            "witch" => 24.,
             "creeper" | "spider" | "cave_spider" | "wither_skeleton" | "silverfish"
             | "endermite" | "zoglin" | "hoglin" | "vex" | "phantom" | "guardian"
             | "elder_guardian" | "slime" | "magma_cube" => 16.,
@@ -60,6 +64,38 @@ impl TargetGoal {
             range,
         }
     }
+}
+
+async fn player_staring_at_enderman(player: &Player, enderman_eye: Vector3<f64>) -> bool {
+    // Wearing a carved pumpkin protects from Enderman gaze aggro.
+    let wearing_pumpkin = {
+        let inv = player.inventory.lock().await;
+        inv.armor_slots()[0]
+            .as_ref()
+            .is_some_and(|s| s.item.id == pumpkin_data::item::Item::CARVED_PUMPKIN.id)
+    };
+    if wearing_pumpkin {
+        return false;
+    }
+    let pe = player.get_entity();
+    let p_eye = player
+        .position()
+        .add_raw(0.0, f64::from(pe.standing_eye_height), 0.0);
+    let to_enderman = enderman_eye.sub(&p_eye);
+    let dist = to_enderman.length();
+    if dist < 0.5 || dist > 64.0 {
+        return false;
+    }
+    let yaw = f64::from(pe.yaw.load()).to_radians();
+    let pitch = f64::from(pe.pitch.load()).to_radians();
+    let look = Vector3::new(
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    let dir = to_enderman.multiply(1.0 / dist, 1.0 / dist, 1.0 / dist);
+    let dot = look.x * dir.x + look.y * dir.y + look.z * dir.z;
+    dot > 1.0 - (0.025 / dist)
 }
 
 fn world_difficulty(world: &World) -> Difficulty {
@@ -227,6 +263,47 @@ impl Goal for TargetGoal {
                 .total_cmp(&pos.squared_distance_to_vec(b.position()))
         });
         let eye = pos.add_raw(0., f64::from(attacker.standing_eye_height), 0.);
+
+        // Warden sound/vibration anger system (0-150 anger per player)
+        if name == "warden" {
+            if focus.ticks % 20 == 0 {
+                focus.warden_anger.retain(|_, v| {
+                    *v = v.saturating_sub(1);
+                    *v > 0
+                });
+            }
+            for p in &candidates {
+                let pid = p.gameprofile.id;
+                let p_pos = p.position();
+                let pe = p.get_entity();
+                let dist_sq = pos.squared_distance_to_vec(p_pos);
+                let prev = focus.warden_last_pos.insert(pid, p_pos);
+                let moved_sq = prev.map_or(0.0, |old| old.squared_distance_to_vec(p_pos));
+                let sneaking = pe.sneaking.load(Relaxed);
+                let sprinting = pe.sprinting.load(Relaxed);
+                let airborne = !pe.on_ground.load(Relaxed);
+                let vibrated = dist_sq <= 256.0
+                    && ((!sneaking && (moved_sq > 0.04 || airborne))
+                        || sprinting
+                        || dist_sq <= 2.25
+                        || mob.living_entity.player_hit_ticks.load(Relaxed) > 0);
+                if vibrated && focus.ticks % 10 == 1 {
+                    let entry = focus.warden_anger.entry(pid).or_insert(0);
+                    let was_angry = *entry >= 80;
+                    *entry = entry.saturating_add(35).min(150);
+                    let new_anger = *entry;
+                    focus.warden_investigate = Some(p_pos);
+                    if !was_angry && new_anger >= 80 {
+                        attacker.play_sound(Sound::EntityWardenRoar).await;
+                    } else if new_anger >= 40 {
+                        attacker.play_sound(Sound::EntityWardenListeningAngry).await;
+                    } else {
+                        attacker.play_sound(Sound::EntityWardenListening).await;
+                    }
+                }
+            }
+        }
+
         let mut selected = None;
         for p in candidates {
             let tracking = focus.id == Some(p.gameprofile.id);
@@ -235,12 +312,43 @@ impl Goal for TargetGoal {
             }
             let dest = p.position();
             let dist = pos.squared_distance_to_vec(dest);
+            // Enderman neutrality: stays passive until stared at in the eyes or provoked by damage.
+            if name == "enderman" && !tracking {
+                let hurt = mob.living_entity.player_hit_ticks.load(Relaxed) > 0;
+                if !hurt {
+                    let stared = player_staring_at_enderman(&p, eye).await
+                        && visible(
+                            &world,
+                            eye,
+                            dest.add_raw(0., f64::from(p.get_entity().standing_eye_height), 0.),
+                        )
+                        .await;
+                    if !stared {
+                        continue;
+                    }
+                    attacker.play_sound(Sound::EntityEndermanStare).await;
+                }
+            }
+            // Warden only locks on and attacks players with anger >= 80.
+            if name == "warden" {
+                let anger = focus
+                    .warden_anger
+                    .get(&p.gameprofile.id)
+                    .copied()
+                    .unwrap_or(0);
+                if anger < 80 {
+                    continue;
+                }
+            }
             let check = !tracking
                 || dist < 9.
                 || name == "creeper"
                 || ranged && wait <= 1
                 || focus.ticks % 5 == 0;
-            let seen = if check {
+            let seen = if name == "warden" {
+                // Warden tracks angry targets by vibration/scent even without direct sight.
+                true
+            } else if check {
                 visible(
                     &world,
                     eye,
@@ -296,6 +404,21 @@ impl Goal for TargetGoal {
             focus.id = None;
             focus.lost = 0;
             focus.last_seen = None;
+            // Warden investigates suspicious vibrations (anger 40..79) even before full aggro.
+            if name == "warden"
+                && let Some(vib_pos) = focus.warden_investigate
+            {
+                if pos.squared_distance_to_vec(vib_pos) < 4.0 {
+                    focus.warden_investigate = None;
+                } else {
+                    let mut nav = mob.navigator.lock().await;
+                    nav.set_progress(NavigatorGoal {
+                        current_progress: pos,
+                        destination: vib_pos,
+                        speed: 0.22,
+                    });
+                }
+            }
             return;
         };
         let dest = focus.last_seen.unwrap_or(pos);
@@ -453,6 +576,76 @@ impl Goal for TargetGoal {
             if hp > 0.0 && hp < max_hp {
                 mob.living_entity.set_health((hp + 1.0).min(max_hp)).await;
             }
+        }
+
+        // Witch self-healing & splash potion attacks
+        if name == "witch" {
+            let hp = mob.living_entity.health.load();
+            if hp > 0.0 && hp < 13.0 && focus.ticks % 50 == 0 {
+                mob.living_entity.set_health((hp + 6.0).min(26.0)).await;
+                attacker.play_sound(Sound::EntityWitchDrink).await;
+            }
+            if seen && dist <= 144.0 && self.cooldown.load(Relaxed) <= 1 && eligible(&target) {
+                self.cooldown.store(60, Relaxed);
+                attacker.play_sound(Sound::EntityWitchThrow).await;
+                let roll = rand::random::<u8>() % 3;
+                match roll {
+                    0 => {
+                        target.receive_effect(EffectType::Poison, 200, 0, 1.0).await;
+                    }
+                    1 => {
+                        target
+                            .receive_effect(EffectType::Slowness, 200, 0, 1.0)
+                            .await;
+                    }
+                    _ => {
+                        target
+                            .damage(scaled_damage(6.0, &diff), DamageType::MAGIC)
+                            .await;
+                    }
+                }
+                return;
+            }
+        }
+
+        // Evoker Vex summoning & Evoker Fangs burst
+        if name == "evoker"
+            && seen
+            && dist <= 256.0
+            && self.cooldown.load(Relaxed) <= 1
+            && eligible(&target)
+        {
+            self.cooldown.store(90, Relaxed);
+            if dist <= 36.0 {
+                attacker.play_sound(Sound::EntityEvokerPrepareAttack).await;
+                target
+                    .damage(scaled_damage(6.0, &diff), DamageType::MAGIC)
+                    .await;
+            } else {
+                attacker.play_sound(Sound::EntityEvokerPrepareSummon).await;
+                let nearby_vex = {
+                    let entities = world.entities.read().await;
+                    entities
+                        .values()
+                        .filter(|e| {
+                            e.get_entity().entity_type == EntityType::VEX
+                                && e.get_entity().pos.load().squared_distance_to_vec(pos) < 400.0
+                        })
+                        .count()
+                };
+                if nearby_vex < 4 {
+                    for dx in [-1.5, 1.5] {
+                        let vex = crate::entity::mob::from_type(
+                            EntityType::VEX,
+                            pos.add_raw(dx, 1.5, 0.0),
+                            &world,
+                        )
+                        .await;
+                        world.spawn_entity(vex).await;
+                    }
+                }
+            }
+            return;
         }
 
         if !seen || self.cooldown.load(Relaxed) > 1 || !eligible(&target) || name == "creeper" {

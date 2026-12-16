@@ -225,3 +225,113 @@ pub async fn find_path(
     path.reverse();
     Some(path)
 }
+
+async fn is_3d_passable(world: &World, pos: BlockPos, aquatic: bool) -> bool {
+    let Some(state) = loaded_state(world, pos).await else {
+        return false;
+    };
+    if aquatic {
+        return get_block_by_state_id(state).is_some_and(|b| b.name == "water");
+    }
+    is_passable_state(state) && !is_hazard(state)
+}
+
+/// Bounded 3D voxel A* pathfinder for flying (air) and aquatic (water) mobs.
+/// Navigates cleanly around cave walls, pillars, and ceilings within `max_expansions`.
+pub async fn find_path_3d(
+    world: &World,
+    start: BlockPos,
+    goal: BlockPos,
+    aquatic: bool,
+    max_expansions: usize,
+) -> Option<Vec<BlockPos>> {
+    if start == goal {
+        return Some(Vec::new());
+    }
+    let manhattan =
+        (start.0.x - goal.0.x).abs() + (start.0.y - goal.0.y).abs() + (start.0.z - goal.0.z).abs();
+    if manhattan > 56 {
+        return None;
+    }
+
+    let mut nodes: Vec<Node> = Vec::with_capacity(max_expansions.min(192));
+    let mut visited: HashMap<BlockPos, usize> = HashMap::with_capacity(max_expansions.min(192));
+    let mut open: BinaryHeap<Reverse<(i32, usize)>> = BinaryHeap::new();
+
+    nodes.push(Node {
+        pos: start,
+        g: 0,
+        parent: None,
+    });
+    visited.insert(start, 0);
+    open.push(Reverse((heuristic(start, goal), 0)));
+
+    let mut best_idx = 0usize;
+    let mut best_h = heuristic(start, goal);
+    let mut expansions = 0usize;
+
+    const DIRS_6: [(i32, i32, i32); 6] = [
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 1, 0),
+        (0, -1, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ];
+
+    while let Some(Reverse((_, idx))) = open.pop() {
+        let cur = nodes[idx];
+        let cur_h = heuristic(cur.pos, goal);
+        if cur_h < best_h {
+            best_h = cur_h;
+            best_idx = idx;
+        }
+        if cur.pos == goal || cur_h <= 14 {
+            best_idx = idx;
+            break;
+        }
+        expansions += 1;
+        if expansions >= max_expansions {
+            break;
+        }
+
+        for (dx, dy, dz) in DIRS_6 {
+            let cand = cur.pos.offset(Vector3::new(dx, dy, dz));
+            if !is_3d_passable(world, cand, aquatic).await {
+                continue;
+            }
+            let next_g = cur.g + if dy != 0 { 11 } else { 10 };
+            if let Some(&existing_idx) = visited.get(&cand) {
+                if next_g < nodes[existing_idx].g {
+                    nodes[existing_idx].g = next_g;
+                    nodes[existing_idx].parent = Some(idx);
+                    open.push(Reverse((next_g + heuristic(cand, goal), existing_idx)));
+                }
+            } else {
+                let next_idx = nodes.len();
+                nodes.push(Node {
+                    pos: cand,
+                    g: next_g,
+                    parent: Some(idx),
+                });
+                visited.insert(cand, next_idx);
+                open.push(Reverse((next_g + heuristic(cand, goal), next_idx)));
+            }
+        }
+    }
+
+    if best_idx == 0 {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut cur = Some(best_idx);
+    while let Some(i) = cur {
+        let node = nodes[i];
+        if node.parent.is_some() {
+            path.push(node.pos);
+        }
+        cur = node.parent;
+    }
+    path.reverse();
+    Some(path)
+}

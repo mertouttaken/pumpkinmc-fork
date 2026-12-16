@@ -1,4 +1,8 @@
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use pumpkin_data::{
     entity::{EffectType, EntityType},
@@ -7,7 +11,10 @@ use pumpkin_data::{
 };
 use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
 use pumpkin_world::item::ItemStack;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+const VILLAGERS_FILE: &str = "pumpkin-villagers-v1.json";
 
 use crate::{
     entity::player::Player,
@@ -17,7 +24,7 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Profession {
     Farmer,
     Librarian,
@@ -516,10 +523,18 @@ pub async fn detect_villager_profession(world: &World, entity_id: i32) -> Profes
     Profession::from_entity_id(entity_id)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VillagerRecord {
+    pub profession: Profession,
+    pub xp: u32,
+    pub uses: Vec<i32>,
+}
+
 #[derive(Default)]
 pub struct RaidManager {
     pub active: Option<ActiveRaid>,
-    pub villager_xp: HashMap<i32, u32>,
+    pub villagers: HashMap<Uuid, VillagerRecord>,
+    pub last_restock_window: i64,
 }
 
 pub struct ActiveRaid {
@@ -533,20 +548,124 @@ pub struct ActiveRaid {
 }
 
 impl RaidManager {
-    pub fn villager_level(&self, entity_id: i32) -> (u8, u32) {
-        let xp = self.villager_xp.get(&entity_id).copied().unwrap_or(0);
-        let level = match xp {
+    fn path(world_path: &Path) -> PathBuf {
+        world_path.join(VILLAGERS_FILE)
+    }
+
+    pub fn load(world_path: &Path) -> io::Result<Self> {
+        let path = Self::path(world_path);
+        let raw = match fs::read_to_string(&path) {
+            Ok(data) => data,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err),
+        };
+        let villagers: HashMap<Uuid, VillagerRecord> = serde_json::from_str(&raw)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        Ok(Self {
+            active: None,
+            villagers,
+            last_restock_window: -1,
+        })
+    }
+
+    pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        fs::create_dir_all(world_path)?;
+        let data = serde_json::to_vec_pretty(&self.villagers).map_err(io::Error::other)?;
+        let path = Self::path(world_path);
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, data)?;
+        fs::rename(&tmp, &path)
+    }
+
+    pub fn level_for_xp(xp: u32) -> u8 {
+        match xp {
             0..=9 => 1,
             10..=69 => 2,
             70..=149 => 3,
             150..=249 => 4,
             _ => 5,
-        };
-        (level, xp)
+        }
     }
 
-    pub fn add_villager_xp(&mut self, entity_id: i32, amount: u32) {
-        *self.villager_xp.entry(entity_id).or_insert(0) += amount;
+    pub fn get_or_init_villager(
+        &mut self,
+        uuid: Uuid,
+        detected_profession: Profession,
+    ) -> (Profession, u8, u32, Vec<i32>) {
+        let rec = self.villagers.entry(uuid).or_insert_with(|| {
+            let count = detected_profession.trades(1).len();
+            VillagerRecord {
+                profession: detected_profession,
+                xp: 0,
+                uses: vec![0; count],
+            }
+        });
+        if rec.xp == 0 && rec.profession != detected_profession {
+            rec.profession = detected_profession;
+            rec.uses = vec![0; detected_profession.trades(1).len()];
+        }
+        let level = Self::level_for_xp(rec.xp);
+        let needed = rec.profession.trades(level).len();
+        if rec.uses.len() < needed {
+            rec.uses.resize(needed, 0);
+        }
+        (rec.profession, level, rec.xp, rec.uses.clone())
+    }
+
+    pub fn record_trade(
+        &mut self,
+        uuid: Uuid,
+        trade_idx: usize,
+        xp_gain: u32,
+    ) -> Option<(Profession, u8, u32, Vec<i32>)> {
+        let rec = self.villagers.get_mut(&uuid)?;
+        if let Some(u) = rec.uses.get_mut(trade_idx) {
+            *u += 1;
+        }
+        rec.xp += xp_gain;
+        let level = Self::level_for_xp(rec.xp);
+        let needed = rec.profession.trades(level).len();
+        if rec.uses.len() < needed {
+            rec.uses.resize(needed, 0);
+        }
+        let out = (rec.profession, level, rec.xp, rec.uses.clone());
+        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        if let Err(err) = self.save(&world_path) {
+            log::error!("Failed to save villager state: {err}");
+        }
+        Some(out)
+    }
+
+    /// Vanilla twice-daily restock cycle (morning ~2000 ticks and afternoon ~9000 ticks).
+    pub fn maybe_restock(&mut self, day_time: i64) {
+        let day = day_time / 24_000;
+        let time_of_day = day_time.rem_euclid(24_000);
+        let slot = if time_of_day >= 9_000 {
+            day * 2 + 1
+        } else if time_of_day >= 2_000 {
+            day * 2
+        } else {
+            return;
+        };
+        if slot <= self.last_restock_window {
+            return;
+        }
+        self.last_restock_window = slot;
+        let mut changed = false;
+        for rec in self.villagers.values_mut() {
+            for u in &mut rec.uses {
+                if *u != 0 {
+                    *u = 0;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+            if let Err(err) = self.save(&world_path) {
+                log::error!("Failed to save restocked villagers: {err}");
+            }
+        }
     }
 }
 
@@ -563,10 +682,13 @@ async fn spawn_raid_wave(
         2 => {
             specs.extend([EntityType::PILLAGER; 3]);
             specs.extend([EntityType::VINDICATOR; 2]);
+            specs.push(EntityType::WITCH);
         }
         _ => {
             specs.extend([EntityType::PILLAGER; 3]);
             specs.extend([EntityType::VINDICATOR; 2]);
+            specs.push(EntityType::WITCH);
+            specs.push(EntityType::EVOKER);
             specs.push(EntityType::RAVAGER);
         }
     }
@@ -592,6 +714,8 @@ impl World {
     /// Checks for Bad Omen raid triggers near villagers and progresses active raid waves.
     /// Called every 40 ticks (2 seconds) from `World::tick` for minimal CPU overhead.
     pub async fn tick_raids(self: &std::sync::Arc<Self>, players: &[std::sync::Arc<Player>]) {
+        let day_time = self.level_time.lock().await.time_of_day;
+        self.raids.lock().await.maybe_restock(day_time);
         if !pumpkin_config::advanced_config().mob_ai.raids_enabled || players.is_empty() {
             return;
         }

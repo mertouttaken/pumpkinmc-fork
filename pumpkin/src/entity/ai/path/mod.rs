@@ -102,7 +102,52 @@ impl Navigator {
                 (t, if aquatic { 0.14 } else { 0.2 })
             };
 
-            let delta = dest.sub(&pos);
+            let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
+            if self.repath_cooldown > 0 {
+                self.repath_cooldown -= 1;
+            }
+            let mut steer_dest = dest;
+            if ai_cfg.astar_enabled && pos.squared_distance_to_vec(dest) >= 4.0 {
+                let start_block = BlockPos::floored(pos.x, pos.y, pos.z);
+                let dest_block = BlockPos::floored(dest.x, dest.y, dest.z);
+                let dest_moved = self
+                    .cached_dest
+                    .is_none_or(|c| c.0.squared_distance_to_vec(dest_block.0) > 6);
+                if self.repath_cooldown == 0
+                    && (dest_moved || self.waypoint_idx >= self.waypoints.len())
+                {
+                    if let Some(path) = astar::find_path_3d(
+                        &world,
+                        start_block,
+                        dest_block,
+                        aquatic,
+                        ai_cfg.astar_max_expansions,
+                    )
+                    .await
+                    {
+                        self.waypoints = path;
+                        self.waypoint_idx = 0;
+                        self.cached_dest = Some(dest_block);
+                    }
+                    self.repath_cooldown = ai_cfg.astar_repath_interval_ticks;
+                }
+                while self.waypoint_idx < self.waypoints.len() {
+                    let wp = self.waypoints[self.waypoint_idx];
+                    let wp_vec = Vector3::new(
+                        f64::from(wp.0.x) + 0.5,
+                        f64::from(wp.0.y) + 0.2,
+                        f64::from(wp.0.z) + 0.5,
+                    );
+                    if pos.squared_distance_to_vec(wp_vec) < 0.75 {
+                        self.waypoint_idx += 1;
+                    } else {
+                        steer_dest = wp_vec;
+                        break;
+                    }
+                }
+            }
+
+            let delta = steer_dest.sub(&pos);
             let dist = delta.length();
             if dist <= 0.35 {
                 self.idle_target = None;
