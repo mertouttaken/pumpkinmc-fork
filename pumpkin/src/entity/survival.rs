@@ -466,6 +466,7 @@ impl Player {
             && self.survival.shield_cooldown_ticks.load(Relaxed) == 0
             && is_shield_blockable(damage_type)
         {
+            self.damage_held_shield(amount).await;
             let world = self.world().await;
             world
                 .play_sound(
@@ -520,6 +521,7 @@ impl Player {
         };
 
         if cfg.vanilla_armor_formula && !bypasses_armor(damage_type) && defense > 0.0 {
+            self.damage_armor(amount).await;
             let effective_def =
                 (defense - (4.0 * amount) / (toughness + 8.0)).clamp(defense / 5.0, 20.0);
             amount *= 1.0 - effective_def / 25.0;
@@ -599,4 +601,279 @@ impl Player {
             .await;
         true
     }
+
+    /// Applies durability loss to a single inventory slot (honoring Unbreaking and Creative).
+    /// Elytra caps at `max - 1` (431) without deleting itself; all other items break with sound.
+    pub async fn damage_item_slot(&self, slot: usize, amount: u32, is_armor: bool) {
+        if amount == 0 || self.gamemode.load() == GameMode::Creative {
+            return;
+        }
+        let mut broke = false;
+        let sync_packet = {
+            let mut inv = self.inventory.lock().await;
+            let Ok(cell) = inv.get_slot(slot) else {
+                return;
+            };
+            let Some(stack) = cell.as_mut() else {
+                return;
+            };
+            let Some(max) = max_durability(stack.item.registry_key) else {
+                return;
+            };
+            let unbreaking = super::enchanting::level(stack, "unbreaking");
+            let mut actual = 0u32;
+            for _ in 0..amount {
+                let apply = if unbreaking == 0 {
+                    true
+                } else if is_armor {
+                    // Vanilla armor Unbreaking: 60% + 40% / (level + 1)
+                    (rand::random::<u16>() % 100) < (60 + 40 / (u16::from(unbreaking) + 1))
+                } else {
+                    // Vanilla tool/weapon Unbreaking: 1 / (level + 1)
+                    (rand::random::<u8>() % (unbreaking + 1)) == 0
+                };
+                if apply {
+                    actual += 1;
+                }
+            }
+            if actual == 0 {
+                return;
+            }
+            let cur = get_item_damage(stack);
+            let next = cur.saturating_add(actual);
+            if stack.item.id == Item::ELYTRA.id {
+                let clamped = next.min(max - 1);
+                if clamped == cur {
+                    return;
+                }
+                set_item_damage(stack, clamped);
+            } else if next >= max {
+                *cell = None;
+                broke = true;
+            } else {
+                set_item_damage(stack, next);
+            }
+            let data = Slot::from(cell.as_ref());
+            inv.increment_state_id();
+            Some((inv.state_id as i32, data))
+        };
+
+        if let Some((state_id, data)) = sync_packet {
+            self.client
+                .enqueue_packet(&CSetContainerSlot::new(0, state_id, slot as i16, &data))
+                .await;
+        }
+        if broke {
+            self.world()
+                .await
+                .play_sound(
+                    Sound::EntityItemBreak,
+                    SoundCategory::Players,
+                    &self.position(),
+                )
+                .await;
+        }
+    }
+
+    /// Damages all worn armor slots when taking armor-applicable damage (vanilla formula).
+    pub async fn damage_armor(&self, raw_damage: f32) {
+        if self.gamemode.load() == GameMode::Creative || raw_damage <= 0.0 {
+            return;
+        }
+        let points = (raw_damage / 4.0).floor().max(1.0) as u32;
+        for slot in [
+            pumpkin_inventory::player::SLOT_HELM,
+            pumpkin_inventory::player::SLOT_CHEST,
+            pumpkin_inventory::player::SLOT_LEG,
+            pumpkin_inventory::player::SLOT_BOOT,
+        ] {
+            self.damage_item_slot(slot, points, true).await;
+        }
+    }
+
+    /// Damages the currently held shield (main hand or offhand) when blocking an attack.
+    pub async fn damage_held_shield(&self, blocked_damage: f32) {
+        if self.gamemode.load() == GameMode::Creative || blocked_damage < 3.0 {
+            return;
+        }
+        let points = 1 + blocked_damage.floor() as u32;
+        let shield_slot = {
+            let mut inv = self.inventory.lock().await;
+            let main = inv.get_selected_slot();
+            if inv
+                .get_slot(main)
+                .ok()
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.item.id == Item::SHIELD.id)
+            {
+                Some(main)
+            } else if inv
+                .get_slot(SLOT_OFFHAND)
+                .ok()
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| s.item.id == Item::SHIELD.id)
+            {
+                Some(SLOT_OFFHAND)
+            } else {
+                None
+            }
+        };
+        if let Some(slot) = shield_slot {
+            self.damage_item_slot(slot, points, false).await;
+        }
+    }
+
+    /// Wears the main-hand tool after breaking a block with `hardness > 0.0`.
+    pub async fn wear_held_mining_tool(&self, block_hardness: f32) {
+        if block_hardness <= 0.0 || self.gamemode.load() == GameMode::Creative {
+            return;
+        }
+        let wear_info = {
+            let inv = self.inventory.lock().await;
+            let slot = inv.get_selected_slot();
+            inv.held_item().map(|s| {
+                let k = s.item.registry_key;
+                let cost = if k.ends_with("_sword") || matches!(k, "mace" | "trident") {
+                    2
+                } else if k.ends_with("_pickaxe")
+                    || k.ends_with("_axe")
+                    || k.ends_with("_shovel")
+                    || k.ends_with("_hoe")
+                    || k == "shears"
+                {
+                    1
+                } else {
+                    0
+                };
+                (slot, cost)
+            })
+        };
+        if let Some((slot, cost)) = wear_info
+            && cost > 0
+        {
+            self.damage_item_slot(slot, cost, false).await;
+        }
+    }
+
+    /// Repairs one randomly chosen equipped Mending item (armor, main hand, or offhand) using XP.
+    /// Each 1 XP repairs 2 durability points. Returns remaining XP for the player's XP bar.
+    pub async fn apply_mending(&self, xp: i32) -> i32 {
+        if xp <= 0 {
+            return xp;
+        }
+        let sync = {
+            let mut inv = self.inventory.lock().await;
+            let main = inv.get_selected_slot();
+            let candidates_slots = [
+                pumpkin_inventory::player::SLOT_HELM,
+                pumpkin_inventory::player::SLOT_CHEST,
+                pumpkin_inventory::player::SLOT_LEG,
+                pumpkin_inventory::player::SLOT_BOOT,
+                main,
+                SLOT_OFFHAND,
+            ];
+            let mut eligible = Vec::new();
+            for slot in candidates_slots {
+                if let Ok(Some(stack)) = inv.get_slot(slot).map(|c| c.as_ref())
+                    && super::enchanting::level(stack, "mending") > 0
+                    && get_item_damage(stack) > 0
+                {
+                    eligible.push(slot);
+                }
+            }
+            if eligible.is_empty() {
+                return xp;
+            }
+            let chosen = eligible[usize::from(rand::random::<u8>()) % eligible.len()];
+            let Ok(cell) = inv.get_slot(chosen) else {
+                return xp;
+            };
+            let Some(stack) = cell.as_mut() else {
+                return xp;
+            };
+            let cur_dmg = get_item_damage(stack);
+            let max_repair = (xp as u32).saturating_mul(2);
+            let repair = cur_dmg.min(max_repair);
+            let new_dmg = cur_dmg - repair;
+            set_item_damage(stack, new_dmg);
+            let xp_used = repair.div_ceil(2) as i32;
+            let data = Slot::from(cell.as_ref());
+            inv.increment_state_id();
+            (chosen, inv.state_id as i32, data, (xp - xp_used).max(0))
+        };
+
+        self.client
+            .enqueue_packet(&CSetContainerSlot::new(0, sync.1, sync.0 as i16, &sync.2))
+            .await;
+        sync.3
+    }
+}
+
+pub fn get_item_damage(stack: &pumpkin_world::item::ItemStack) -> u32 {
+    stack.patch.added.iter().find(|v| v.0 == 3).map_or(0, |v| {
+        v.1.iter()
+            .take(5)
+            .enumerate()
+            .fold(0u32, |d, (i, b)| d | (u32::from(b & 127) << (i * 7)))
+    })
+}
+
+pub fn set_item_damage(stack: &mut pumpkin_world::item::ItemStack, mut value: u32) {
+    stack.patch.added.retain(|v| v.0 != 3);
+    if value == 0 {
+        return;
+    }
+    let mut buf = Vec::with_capacity(3);
+    while value >= 128 {
+        buf.push((value as u8) | 128);
+        value >>= 7;
+    }
+    buf.push(value as u8);
+    stack.patch.added.push((3, buf));
+}
+
+pub fn max_durability(key: &str) -> Option<u32> {
+    Some(match key {
+        "wooden_sword" | "wooden_pickaxe" | "wooden_axe" | "wooden_shovel" | "wooden_hoe" => 59,
+        "stone_sword" | "stone_pickaxe" | "stone_axe" | "stone_shovel" | "stone_hoe" => 131,
+        "iron_sword" | "iron_pickaxe" | "iron_axe" | "iron_shovel" | "iron_hoe" => 250,
+        "golden_sword" | "golden_pickaxe" | "golden_axe" | "golden_shovel" | "golden_hoe" => 32,
+        "diamond_sword" | "diamond_pickaxe" | "diamond_axe" | "diamond_shovel" | "diamond_hoe" => {
+            1561
+        }
+        "netherite_sword" | "netherite_pickaxe" | "netherite_axe" | "netherite_shovel"
+        | "netherite_hoe" => 2031,
+        "mace" => 500,
+        "trident" => 250,
+        "bow" => 384,
+        "crossbow" => 465,
+        "shield" => 336,
+        "elytra" => 432,
+        "flint_and_steel" | "fishing_rod" | "brush" => 64,
+        "shears" => 238,
+        "carrot_on_a_stick" => 25,
+        "warped_fungus_on_a_stick" => 100,
+        "leather_helmet" => 55,
+        "leather_chestplate" => 80,
+        "leather_leggings" => 75,
+        "leather_boots" => 65,
+        "golden_helmet" => 77,
+        "golden_chestplate" => 112,
+        "golden_leggings" => 105,
+        "golden_boots" => 91,
+        "chainmail_helmet" | "iron_helmet" => 165,
+        "chainmail_chestplate" | "iron_chestplate" => 240,
+        "chainmail_leggings" | "iron_leggings" => 225,
+        "chainmail_boots" | "iron_boots" => 195,
+        "turtle_helmet" => 275,
+        "diamond_helmet" => 363,
+        "diamond_chestplate" => 528,
+        "diamond_leggings" => 495,
+        "diamond_boots" => 429,
+        "netherite_helmet" => 407,
+        "netherite_chestplate" => 592,
+        "netherite_leggings" => 555,
+        "netherite_boots" => 481,
+        _ => return None,
+    })
 }

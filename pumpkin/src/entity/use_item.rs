@@ -159,10 +159,12 @@ impl Player {
 
     pub async fn tick_use(&self) {
         let entity = &self.living_entity.entity;
-        if entity.fall_flying.load(Relaxed)
-            && (entity.on_ground.load(Relaxed) || !self.can_glide().await)
-        {
-            entity.set_fall_flying(false).await;
+        if entity.fall_flying.load(Relaxed) {
+            if entity.on_ground.load(Relaxed) || !self.can_glide().await {
+                entity.set_fall_flying(false).await;
+            } else if self.tick_counter.load(Relaxed) % 20 == 0 {
+                self.damage_item_slot(SLOT_CHEST, 1, false).await;
+            }
         }
         let mut active = self.eating.lock().await;
         let Some(eat) = active.as_mut() else {
@@ -229,8 +231,10 @@ impl Player {
                 .await
                 .get_slot(SLOT_CHEST)
                 .is_ok_and(|slot| {
-                    slot.as_ref()
-                        .is_some_and(|stack| stack.item.id == Item::ELYTRA.id)
+                    slot.as_ref().is_some_and(|stack| {
+                        stack.item.id == Item::ELYTRA.id
+                            && super::survival::get_item_damage(stack) < 431
+                    })
                 })
     }
 

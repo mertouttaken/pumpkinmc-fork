@@ -461,6 +461,21 @@ impl Player {
         let mut add_damage = 0.0;
         let mut add_speed = 0.0;
 
+        let main_slot = inventory.get_selected_slot();
+        let weapon_wear: u32 = item_slot.map_or(0, |s| {
+            let k = s.item.registry_key;
+            if k.ends_with("_sword") || matches!(k, "mace" | "trident") {
+                1
+            } else if k.ends_with("_axe")
+                || k.ends_with("_pickaxe")
+                || k.ends_with("_shovel")
+                || k.ends_with("_hoe")
+            {
+                2
+            } else {
+                0
+            }
+        });
         let holding_axe = item_slot.is_some_and(|s| s.item.registry_key.ends_with("_axe"));
         let holding_mace =
             item_slot.is_some_and(|s| s.item.id == pumpkin_data::item::Item::MACE.id);
@@ -569,6 +584,9 @@ impl Player {
         }
 
         if victim.get_living_entity().is_some() {
+            if weapon_wear > 0 {
+                self.damage_item_slot(main_slot, weapon_wear, false).await;
+            }
             self.enter_combat().await;
             let mut knockback_strength = 1.0;
             player_attack_sound(&pos, &world, attack_type).await;

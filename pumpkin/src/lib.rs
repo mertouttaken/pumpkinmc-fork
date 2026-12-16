@@ -32,8 +32,6 @@ pub mod plugin;
 pub mod server;
 pub mod world;
 
-const GIT_VERSION: &str = env!("GIT_VERSION");
-
 pub static PLUGIN_MANAGER: LazyLock<Mutex<PluginManager>> =
     LazyLock::new(|| Mutex::new(PluginManager::new()));
 

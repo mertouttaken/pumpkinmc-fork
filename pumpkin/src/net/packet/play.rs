@@ -1176,10 +1176,12 @@ impl Player {
                                     BlockFlags::NOTIFY_NEIGHBORS,
                                 )
                                 .await;
+                            let hardness = state.hardness;
                             server
                                 .block_registry
                                 .broken(Arc::clone(world), &block, self, location, server, state)
                                 .await;
+                            self.wear_held_mining_tool(hardness).await;
                         } else {
                             self.mining
                                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1279,10 +1281,12 @@ impl Player {
                             },
                         )
                         .await;
+                    let hardness = state.hardness;
                     server
                         .block_registry
                         .broken(Arc::clone(world), &block, self, location, server, state)
                         .await;
+                    self.wear_held_mining_tool(hardness).await;
                     self.increment_stat(
                         crate::net::progression::STAT_MINED,
                         i32::from(block.id),
@@ -1583,6 +1587,31 @@ impl Player {
             );
             self.launch_firework(use_item_on.hand.0, Some(p)).await;
             return Ok(());
+        }
+        if stack.item.id == Item::FLINT_AND_STEEL.id
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            let target = location.offset(face.to_offset());
+            if (-64..320).contains(&target.0.y)
+                && world.worldborder.lock().await.contains_block(&target)
+                && world.get_block_state(&target).await.is_ok_and(|s| s.air)
+            {
+                world
+                    .set_block_state(
+                        &target,
+                        Block::FIRE.default_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await;
+                world
+                    .play_block_sound(Sound::ItemFlintandsteelUse, SoundCategory::Blocks, target)
+                    .await;
+                self.damage_item_slot(slot_id, 1, false).await;
+                return Ok(());
+            }
         }
         if matches!(
             stack.item.id,

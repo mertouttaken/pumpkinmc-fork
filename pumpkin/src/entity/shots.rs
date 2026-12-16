@@ -47,15 +47,27 @@ impl Player {
         {
             return;
         }
+        let mut broke = false;
         let mut inv = self.inventory.lock().await;
         if let Ok(s) = inv.get_slot(slot)
             && s.as_ref() == Some(stack)
             && damage_data(s.as_mut().unwrap(), max)
         {
             *s = None;
+            broke = true;
         }
         drop(inv);
         self.send_inventory().await;
+        if broke {
+            self.world()
+                .await
+                .play_sound(
+                    Sound::EntityItemBreak,
+                    pumpkin_data::sound::SoundCategory::Players,
+                    &self.position(),
+                )
+                .await;
+        }
     }
     async fn ammo(&self, consume: bool) -> bool {
         if self.gamemode.load() == GameMode::Creative {

@@ -138,11 +138,11 @@ impl EntityBase for ExperienceOrbEntity {
         if *delay == 0 {
             *delay = 2;
             player.living_entity.pickup(&self.entity, 1).await;
-            player
-                .add_experience_points(
-                    self.amount.swap(0, std::sync::atomic::Ordering::Relaxed) as i32
-                )
-                .await;
+            let raw_xp = self.amount.swap(0, std::sync::atomic::Ordering::Relaxed) as i32;
+            let remaining_xp = player.apply_mending(raw_xp).await;
+            if remaining_xp > 0 {
+                player.add_experience_points(remaining_xp).await;
+            }
             // TODO: pickingCount for merging
             self.entity.remove().await;
         }

@@ -21,8 +21,6 @@ mod help;
 mod kick;
 mod kill;
 mod list;
-mod me;
-mod msg;
 mod op;
 mod pardon;
 mod pardonip;
@@ -30,7 +28,6 @@ mod particle;
 mod playsound;
 mod plugin;
 mod plugins;
-mod pumpkin;
 mod say;
 mod scoreboard;
 mod seed;
@@ -44,25 +41,18 @@ mod teleport;
 mod time;
 mod title;
 mod tps;
-mod transfer;
 mod weather;
-mod worldborder;
 
 #[must_use]
 pub fn default_dispatcher() -> CommandDispatcher {
     let mut dispatcher = CommandDispatcher::default();
 
     // Zero
-    dispatcher.register(pumpkin::init_command_tree(), PermissionLvl::Zero);
     dispatcher.register(help::init_command_tree(), PermissionLvl::Zero);
     dispatcher.register(list::init_command_tree(), PermissionLvl::Zero);
     dispatcher.register(tps::init_command_tree(), PermissionLvl::Zero);
-    dispatcher.register(transfer::init_command_tree(), PermissionLvl::Zero);
-    dispatcher.register(me::init_command_tree(), PermissionLvl::Zero);
-    dispatcher.register(msg::init_command_tree(), PermissionLvl::Zero);
     // Two
     dispatcher.register(kill::init_command_tree(), PermissionLvl::Two);
-    dispatcher.register(worldborder::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(effect::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(teleport::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(time::init_command_tree(), PermissionLvl::Two);
@@ -89,16 +79,16 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(difficulty::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(gamerule::init_command_tree(), PermissionLvl::Two);
     // Three
-    dispatcher.register(op::init_command_tree(), PermissionLvl::Three);
-    dispatcher.register(deop::init_command_tree(), PermissionLvl::Three);
+    dispatcher.register_console_only(op::init_command_tree(), PermissionLvl::Three);
+    dispatcher.register_console_only(deop::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(kick::init_command_tree(), PermissionLvl::Three);
-    dispatcher.register(plugin::init_command_tree(), PermissionLvl::Three);
+    dispatcher.register_console_only(plugin::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(plugins::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(ban::init_command_tree(), PermissionLvl::Three);
-    dispatcher.register(banip::init_command_tree(), PermissionLvl::Three);
-    dispatcher.register(banlist::init_command_tree(), PermissionLvl::Three);
+    dispatcher.register_console_only(banip::init_command_tree(), PermissionLvl::Three);
+    dispatcher.register_console_only(banlist::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(pardon::init_command_tree(), PermissionLvl::Three);
-    dispatcher.register(pardonip::init_command_tree(), PermissionLvl::Three);
+    dispatcher.register_console_only(pardonip::init_command_tree(), PermissionLvl::Three);
     // Four
     dispatcher.register(stop::init_command_tree(), PermissionLvl::Four);
 

@@ -14,6 +14,9 @@ pub async fn send_c_commands_packet(player: &Arc<Player>, dispatcher: &CommandDi
     let mut first_level = Vec::new();
 
     for key in dispatcher.commands.keys() {
+        if dispatcher.console_only.contains(key) {
+            continue;
+        }
         let Ok(tree) = dispatcher.get_tree(key) else {
             continue;
         };

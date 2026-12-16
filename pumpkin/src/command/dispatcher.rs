@@ -60,6 +60,7 @@ impl CommandError {
 pub struct CommandDispatcher {
     pub(crate) commands: HashMap<String, Command>,
     pub(crate) permissions: HashMap<String, PermissionLvl>,
+    pub(crate) console_only: HashSet<String>,
 }
 
 /// Stores registered [`CommandTree`]s and dispatches commands to them.
@@ -104,6 +105,10 @@ impl CommandDispatcher {
             return Vec::new();
         };
         let mut raw_args: Vec<&str> = parts.rev().collect();
+
+        if self.console_only.contains(key) && !matches!(src, CommandSender::Console) {
+            return Vec::new();
+        }
 
         let Ok(tree) = self.get_tree(key) else {
             return Vec::new();
@@ -181,6 +186,10 @@ impl CommandDispatcher {
                 "Permission for Command not found".to_string(),
             ));
         };
+
+        if self.console_only.contains(key) && !matches!(src, CommandSender::Console) {
+            return Err(PermissionDenied);
+        }
 
         if !src.has_permission_lvl(*permission) {
             return Err(PermissionDenied);
@@ -332,6 +341,14 @@ impl CommandDispatcher {
             .insert(primary_name.to_string(), Command::Tree(tree));
     }
 
+    /// Register a command that can only be executed from the server console.
+    pub(crate) fn register_console_only(&mut self, tree: CommandTree, permission: PermissionLvl) {
+        for name in &tree.names {
+            self.console_only.insert(name.clone());
+        }
+        self.register(tree, permission);
+    }
+
     /// Remove a command from the dispatcher by its primary name.
     pub(crate) fn unregister(&mut self, name: &str) {
         let mut to_remove = Vec::new();
@@ -348,6 +365,7 @@ impl CommandDispatcher {
         for key in to_remove {
             self.commands.remove(&key);
             self.permissions.remove(&key);
+            self.console_only.remove(&key);
         }
     }
 }
