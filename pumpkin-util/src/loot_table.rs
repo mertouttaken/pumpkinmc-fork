@@ -1,5 +1,6 @@
 #[derive(Clone, Debug)]
 pub struct LootTable {
+    pub functions: &'static [LootFunction],
     pub r#type: LootTableType,
     pub random_sequence: Option<&'static str>,
     pub pools: Option<&'static [LootPool]>,
@@ -7,6 +8,8 @@ pub struct LootTable {
 
 #[derive(Clone, Debug)]
 pub struct LootPool {
+    pub functions: &'static [LootFunction],
+    pub conditions: &'static [LootCondition],
     pub entries: &'static [LootPoolEntry],
     pub rolls: f32,
     pub bonus_rolls: f32,
@@ -14,6 +17,7 @@ pub struct LootPool {
 
 #[derive(Clone, Debug)]
 pub struct ItemEntry {
+    pub functions: &'static [LootFunction],
     pub name: &'static str,
 }
 
@@ -35,11 +39,29 @@ pub enum LootPoolEntryTypes {
 }
 
 #[derive(Clone, Debug)]
+pub struct LootFunction {
+    pub conditions: &'static [LootCondition],
+    pub action: LootAction,
+}
+
+#[derive(Clone, Debug)]
+pub enum LootAction {
+    Add(i8),
+    SetRange(u8, u8),
+    SetBinomial(u8, f32),
+    Limit(u8, u8),
+    OreBonus,
+    UniformBonus(u8),
+    BinomialBonus(u8, f32),
+    ExplosionDecay,
+}
+
+#[derive(Clone, Debug)]
 pub enum LootCondition {
-    Inverted,
-    AnyOf,
-    AllOf,
-    RandomChance,
+    Inverted(&'static LootCondition),
+    AnyOf(&'static [LootCondition]),
+    AllOf(&'static [LootCondition]),
+    RandomChance(f32),
     RandomChanceWithEnchantedBonus,
     EntityProperties,
     KilledByPlayer,
@@ -47,8 +69,9 @@ pub enum LootCondition {
     BlockStateProperty {
         properties: &'static [(&'static str, &'static str)],
     },
-    MatchTool,
-    TableBonus,
+    Tool(&'static str),
+    SilkTouch,
+    TableBonus(&'static [f32]),
     SurvivesExplosion,
     DamageSourceProperties,
     LocationCheck,

@@ -1,3 +1,8 @@
+use crate::{net::recipes::cooking_recipe, world::BlockFlags};
+use pumpkin_data::tag::{RegistryKey, get_tag_values};
+use pumpkin_inventory::{Container, FurnaceState};
+use pumpkin_world::item::ItemStack;
+
 use std::sync::Arc;
 
 use crate::block::pumpkin_block::BlockMetadata;
@@ -85,5 +90,260 @@ impl FurnaceBlock {
             },
         )
         .await;
+    }
+}
+
+pub(crate) fn recipe_kind(block: &str) -> Option<&'static str> {
+    match block {
+        "furnace" => Some("smelting"),
+        "smoker" => Some("smoking"),
+        "blast_furnace" => Some("blasting"),
+        _ => None,
+    }
+}
+
+pub(crate) fn fuel_ticks(name: &str) -> u16 {
+    let tagged =
+        |tag| get_tag_values(RegistryKey::Item, tag).is_some_and(|keys| keys.contains(&name));
+    if tagged("minecraft:non_flammable_wood") {
+        return 0;
+    }
+    match name {
+        "lava_bucket" => 20000,
+        "coal_block" => 16000,
+        "blaze_rod" => 2400,
+        "coal" | "charcoal" => 1600,
+        "dried_kelp_block" => 4000,
+        "bamboo" | "scaffolding" => 50,
+        "stick" | "bowl" | "dead_bush" | "azalea" | "flowering_azalea" => 100,
+        "wooden_sword" | "wooden_pickaxe" | "wooden_hoe" | "wooden_shovel" | "wooden_axe" => 200,
+        "bow"
+        | "crossbow"
+        | "fishing_rod"
+        | "ladder"
+        | "chest"
+        | "trapped_chest"
+        | "barrel"
+        | "crafting_table"
+        | "bookshelf"
+        | "chiseled_bookshelf"
+        | "jukebox"
+        | "note_block"
+        | "cartography_table"
+        | "smithing_table"
+        | "fletching_table"
+        | "loom"
+        | "composter"
+        | "lectern"
+        | "daylight_detector"
+        | "bamboo_mosaic"
+        | "bamboo_mosaic_stairs"
+        | "beehive"
+        | "bee_nest"
+        | "mangrove_roots" => 300,
+        "bamboo_mosaic_slab" => 150,
+        _ if tagged("minecraft:boats") => 1200,
+        _ if tagged("minecraft:wooden_slabs") => 150,
+        _ if tagged("minecraft:wooden_buttons")
+            || tagged("minecraft:wool")
+            || tagged("minecraft:saplings") =>
+        {
+            100
+        }
+        _ if tagged("minecraft:wool_carpets") => 67,
+        _ if tagged("minecraft:wooden_doors") || tagged("minecraft:signs") => 200,
+        _ if tagged("minecraft:hanging_signs") => 800,
+        _ if [
+            "minecraft:logs_that_burn",
+            "minecraft:planks",
+            "minecraft:wooden_stairs",
+            "minecraft:wooden_fences",
+            "minecraft:fence_gates",
+            "minecraft:wooden_trapdoors",
+            "minecraft:wooden_pressure_plates",
+            "minecraft:banners",
+        ]
+        .into_iter()
+        .any(tagged) =>
+        {
+            300
+        }
+        _ => 0,
+    }
+}
+
+pub(crate) fn accepts_side(stack: &ItemStack, empty: bool) -> bool {
+    fuel_ticks(stack.item.registry_key) > 0 || (empty && stack.item.id == Item::BUCKET.id)
+}
+
+pub(crate) fn accepts_fuel(stack: &ItemStack) -> bool {
+    fuel_ticks(stack.item.registry_key) > 0
+        || (stack.item.id == Item::BUCKET.id && stack.item_count == 1)
+}
+
+pub(crate) fn earned_xp(kind: &str, state: &FurnaceState) -> u32 {
+    state.recipes.iter().fold(0u32, |xp, (&input, &count)| {
+        let Some(recipe) = cooking_recipe(kind, input) else {
+            return xp;
+        };
+        let value = recipe.experience * f64::from(count);
+        xp.saturating_add(value.floor() as u32)
+            .saturating_add(u32::from(rand::random::<f64>() < value.fract()))
+    })
+}
+
+fn consume(slot: &mut Option<ItemStack>) {
+    if let Some(stack) = slot {
+        stack.item_count = stack.item_count.saturating_sub(1);
+        if stack.item_count == 0 {
+            *slot = None;
+        }
+    }
+}
+
+// All three slots and timers are protected by the same container lock.
+fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bool {
+    let mut slots = menu.all_slots();
+    let [input, fuel, output] = &mut *slots else {
+        return false;
+    };
+    let mut changed = false;
+    state.burn = state.burn.saturating_sub(1);
+    let id = input.as_ref().map_or(0, |s| s.item.id);
+    if state.input != id {
+        state.progress = 0;
+        state.input = id;
+    }
+    let Some(recipe) = cooking_recipe(kind, id) else {
+        state.progress = 0;
+        state.total = 0;
+        return false;
+    };
+    state.total = recipe.ticks;
+    let result = ItemStack::new(1, recipe.output.clone());
+    if output
+        .as_ref()
+        .is_some_and(|s| s != &result || s.item_count >= s.item.components.max_stack_size)
+    {
+        state.progress = 0;
+        return false;
+    }
+    if state.burn == 0
+        && let Some(stack) = fuel.as_ref()
+    {
+        let name = stack.item.registry_key;
+        let ticks = fuel_ticks(name);
+        if ticks > 0 {
+            state.duration = if kind == "smelting" { ticks } else { ticks / 2 };
+            state.burn = state.duration;
+            consume(fuel);
+            if name == "lava_bucket" && fuel.is_none() {
+                **fuel = Some(ItemStack::new(1, Item::BUCKET));
+            }
+            changed = true;
+        }
+    }
+    if state.burn == 0 {
+        state.progress = state.progress.saturating_sub(2);
+        return changed;
+    }
+    state.progress = state.progress.saturating_add(1);
+    if state.progress < recipe.ticks {
+        return changed;
+    }
+    if id == Item::WET_SPONGE.id
+        && fuel
+            .as_ref()
+            .is_some_and(|s| s.item.id == Item::BUCKET.id && s.item_count == 1)
+    {
+        **fuel = Some(ItemStack::new(1, Item::WATER_BUCKET));
+    }
+    consume(input);
+    if let Some(out) = output.as_mut() {
+        out.item_count += 1
+    } else {
+        **output = Some(result)
+    }
+    state.progress = 0;
+    if recipe.experience > 0. {
+        let count = Arc::make_mut(&mut state.recipes)
+            .entry(recipe.counter_key)
+            .or_default();
+        *count = count.saturating_add(1);
+    }
+    true
+}
+
+impl World {
+    pub(crate) async fn tick_furnaces(self: &Arc<Self>) {
+        let furnaces: Vec<_> = self
+            .open_containers
+            .read()
+            .await
+            .iter()
+            .filter_map(|(&id, view)| {
+                let kind = recipe_kind(view.get_block()?.name)?;
+                let pos = view.get_location()?;
+                if !self
+                    .level
+                    .is_chunk_watched(&pos.chunk_and_chunk_relative_position().0)
+                {
+                    return None;
+                }
+                Some((id, pos, kind, view.contents()))
+            })
+            .collect();
+        for (id, pos, kind, storage) in furnaces {
+            let Ok((block, old)) = self.get_block_and_block_state(&pos).await else {
+                continue;
+            };
+            if recipe_kind(block.name) != Some(kind) {
+                continue;
+            }
+            let (previous, state, changed, viewers) = {
+                let views = self.open_containers.read().await;
+                let Some(view) = views.get(&id) else { continue };
+                if !Arc::ptr_eq(&storage, &view.contents()) {
+                    continue;
+                }
+                // A viewer may be waiting for a plugin or a world operation.
+                // Do not stall the world tick while holding the registry guard.
+                let Ok(mut menu) = storage.try_lock() else {
+                    continue;
+                };
+                let Some(mut state) = menu.furnace_state() else {
+                    continue;
+                };
+                let previous = state.properties();
+                let changed = advance(kind, &mut **menu, &mut state);
+                menu.set_furnace_state(state.clone());
+                (previous, state, changed, view.all_player_ids())
+            };
+            let lit = if state.burn > 0 { "true" } else { "false" };
+            let next = crate::block::fixtures::state(&block, old.id, &[("lit", lit)]);
+            if next != old.id {
+                self.replace_block_state(&pos, old.id, next, BlockFlags::NOTIFY_ALL)
+                    .await;
+            }
+            if changed {
+                self.update_comparators(&pos).await;
+            }
+            for viewer in viewers {
+                if let Some(player) = self.get_player_by_id(viewer).await
+                    && player.open_container.load() == Some(id)
+                {
+                    if changed {
+                        player
+                            .set_container_content(Some(&mut *storage.lock().await))
+                            .await;
+                    }
+                    for (key, value) in state.properties().into_iter().enumerate() {
+                        if previous[key] != value {
+                            player.property(key as i16, value as i16).await;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

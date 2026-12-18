@@ -275,14 +275,37 @@ impl Container for CraftingTable {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct FurnaceState {
+    pub burn: u16,
+    pub duration: u16,
+    pub progress: u16,
+    pub total: u16,
+    pub input: u16,
+    pub recipes: Arc<std::collections::BTreeMap<u16, u32>>,
+}
+
+impl FurnaceState {
+    pub fn properties(&self) -> [u16; 4] {
+        [self.burn, self.duration, self.progress, self.total]
+    }
+}
+
 #[derive(Default)]
 pub struct Furnace {
+    state: FurnaceState,
     cook: Option<ItemStack>,
     fuel: Option<ItemStack>,
     output: Option<ItemStack>,
 }
 
 impl Container for Furnace {
+    fn furnace_state(&self) -> Option<FurnaceState> {
+        Some(self.state.clone())
+    }
+    fn set_furnace_state(&mut self, state: FurnaceState) {
+        self.state = state;
+    }
     fn window_type(&self) -> &'static WindowType {
         &WindowType::Furnace
     }

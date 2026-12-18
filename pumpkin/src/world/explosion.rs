@@ -3,9 +3,18 @@ use std::sync::Arc;
 
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
-use crate::{block::drop_loot, server::Server};
+use crate::{
+    block::{DropContext, drop_with_context},
+    server::Server,
+};
 
 use super::{BlockFlags, World};
+use crate::entity::{
+    EntityBase,
+    ai::goal::target_goal::{scaled_damage, visible},
+};
+use pumpkin_data::{damage::DamageType, entity::EntityType};
+use pumpkin_util::GameMode;
 
 pub struct Explosion {
     power: f32,
@@ -16,6 +25,101 @@ impl Explosion {
     pub fn new(power: f32, pos: Vector3<f64>) -> Self {
         Self { power, pos }
     }
+    pub(super) async fn damage_entities(&self, world: &World, mob_source: bool) {
+        let radius = f64::from(self.power) * 2.0;
+        // Never retain world collection guards across damage callbacks.
+        let targets: Vec<_> = world
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|target| {
+                let entity = target.get_entity();
+                entity.entity_type != EntityType::PLAYER
+                    && target.get_living_entity().is_some()
+                    && entity.pos.load().squared_distance_to_vec(self.pos) <= radius * radius
+            })
+            .cloned()
+            .collect();
+        let players = world.get_nearby_players(self.pos, radius).await;
+        for player in players.into_values() {
+            if player.has_client_loaded()
+                && matches!(
+                    player.gamemode.load(),
+                    GameMode::Survival | GameMode::Adventure
+                )
+            {
+                self.hit(world, player.as_ref(), radius, mob_source).await;
+            }
+        }
+        for target in targets {
+            self.hit(world, target.as_ref(), radius, false).await;
+        }
+    }
+
+    async fn hit(&self, world: &World, target: &dyn EntityBase, radius: f64, scale: bool) {
+        let entity = target.get_entity();
+        if entity.is_invulnerable_to(&DamageType::EXPLOSION)
+            || target
+                .get_living_entity()
+                .is_none_or(|living| living.health.load() <= 0.)
+        {
+            return;
+        }
+        let distance = entity.pos.load().squared_distance_to_vec(self.pos).sqrt();
+        if distance > radius {
+            return;
+        }
+        let bounds = entity.bounding_box.load();
+        let size = bounds.max.sub(&bounds.min);
+        // Sample across the target volume so partial cover reduces the impact.
+        let mut rays = 0;
+        let mut clear = 0;
+        let steps = |length: f64| (length * 2.0 + 1.0).floor().clamp(1., 8.) as usize;
+        let (nx, ny, nz) = (steps(size.x), steps(size.y), steps(size.z));
+        for x in 0..=nx {
+            for y in 0..=ny {
+                for z in 0..=nz {
+                    let point = bounds.min.add_raw(
+                        size.x * x as f64 / nx as f64,
+                        size.y * y as f64 / ny as f64,
+                        size.z * z as f64 / nz as f64,
+                    );
+                    rays += 1;
+                    if visible(world, point, self.pos.add_raw(0., 0.0625, 0.)).await {
+                        clear += 1;
+                    }
+                }
+            }
+        }
+        let impact = (1.0 - distance / radius) * f64::from(clear) / f64::from(rays);
+        if impact <= 0.0 {
+            return;
+        }
+        let damage = ((impact * impact + impact) * 3.5 * radius + 1.).floor() as f32;
+        let amount = if scale {
+            scaled_damage(damage, &world.current_difficulty())
+        } else {
+            damage
+        };
+        if amount <= 0. {
+            return;
+        }
+        let delta = bounds
+            .min
+            .add_raw(size.x * 0.5, size.y * 0.85, size.z * 0.5)
+            .sub(&self.pos);
+        // Hurt cooldown can reject damage after a direct projectile hit.
+        // The blast still imparts its own impulse.
+        target.damage(amount, DamageType::EXPLOSION).await;
+        if delta.length_squared() > 1e-10 {
+            let impulse = delta.normalize().multiply(impact, impact, impact);
+            entity
+                .set_velocity(entity.velocity.load().add(&impulse))
+                .await;
+        }
+    }
+
     async fn get_blocks_to_destroy(&self, world: &World) -> Vec<BlockPos> {
         let mut set = HashSet::new();
         for x in 0..16 {
@@ -70,14 +174,20 @@ impl Explosion {
         set.into_iter().collect()
     }
 
-    pub async fn explode(&self, server: &Server, world: &Arc<World>) {
+    pub async fn explode(&self, server: &Server, world: &Arc<World>, mob_source: bool) {
         let blocks = self.get_blocks_to_destroy(world).await;
-        let drops = world
-            .gamerules
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .do_tile_drops;
-        // TODO: Entity damage, fire
+        let (drops, decay) = {
+            let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            (
+                rules.do_tile_drops,
+                if mob_source {
+                    rules.mob_explosion_drop_decay
+                } else {
+                    rules.tnt_explosion_drop_decay
+                },
+            )
+        };
+        // TODO: fire
         for pos in blocks {
             let Ok((block, block_state)) = world.get_block_and_block_state(&pos).await else {
                 continue;
@@ -97,7 +207,18 @@ impl Explosion {
             }
 
             if drops && pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
-                drop_loot(world, &block, &pos, false, block_state.id).await;
+                drop_with_context(
+                    world,
+                    &block,
+                    &pos,
+                    false,
+                    block_state.id,
+                    DropContext {
+                        explosion_radius: decay.then_some(self.power),
+                        ..Default::default()
+                    },
+                )
+                .await;
             }
             if let Some(pumpkin_block) = pumpkin_block {
                 pumpkin_block.explode(&block, world, pos).await;

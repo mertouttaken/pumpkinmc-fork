@@ -18,6 +18,10 @@ pub struct ContainerStruct<const SLOTS: usize>([Option<ItemStack>; SLOTS]);
 
 // `Container` needs to be `Sync + Send` to be able to be in the async server.
 pub trait Container: Sync + Send {
+    fn furnace_state(&self) -> Option<FurnaceState> {
+        None
+    }
+    fn set_furnace_state(&mut self, _state: FurnaceState) {}
     fn disabled_slots(&self) -> u16 {
         0
     }

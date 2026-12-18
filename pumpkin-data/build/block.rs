@@ -398,9 +398,72 @@ impl ToTokens for BlockStateRef {
     }
 }
 
+#[derive(Deserialize, Clone, Debug)]
+pub struct LootFunctionStruct {
+    #[serde(default)]
+    conditions: Vec<LootConditionStruct>,
+    #[serde(flatten)]
+    data: serde_json::Value,
+}
+
+impl ToTokens for LootFunctionStruct {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        let data = &self.data;
+        let number = |v: &serde_json::Value| v.as_f64().expect("numeric loot parameter");
+        let count = &data["count"];
+        let params = &data["parameters"];
+        let conditions = &self.conditions;
+        let action = match data["function"].as_str().unwrap() {
+            "minecraft:set_count" if data["add"] == true => {
+                let n = number(count) as i8;
+                quote! {LootAction::Add(#n)}
+            }
+            "minecraft:set_count" if count.is_number() => {
+                let n = number(count) as u8;
+                quote! {LootAction::SetRange(#n,#n)}
+            }
+            "minecraft:set_count" if count["type"] == "minecraft:binomial" => {
+                let n = number(&count["n"]) as u8;
+                let p = number(&count["p"]) as f32;
+                quote! {LootAction::SetBinomial(#n,#p)}
+            }
+            "minecraft:set_count" => {
+                let min = number(&count["min"]) as u8;
+                let max = number(&count["max"]) as u8;
+                quote! {LootAction::SetRange(#min,#max)}
+            }
+            "minecraft:limit_count" => {
+                let min = data["limit"]["min"].as_f64().unwrap_or(0.) as u8;
+                let max = data["limit"]["max"].as_f64().unwrap_or(255.) as u8;
+                quote! {LootAction::Limit(#min,#max)}
+            }
+            "minecraft:apply_bonus" => match data["formula"].as_str().unwrap() {
+                "minecraft:ore_drops" => quote! {LootAction::OreBonus},
+                "minecraft:uniform_bonus_count" => {
+                    let n = number(&params["bonusMultiplier"]) as u8;
+                    quote! {LootAction::UniformBonus(#n)}
+                }
+                "minecraft:binomial_with_bonus_count" => {
+                    let n = number(&params["extra"]) as u8;
+                    let p = number(&params["probability"]) as f32;
+                    quote! {LootAction::BinomialBonus(#n,#p)}
+                }
+                other => panic!("Unknown loot formula {other}"),
+            },
+            "minecraft:explosion_decay" => quote! {LootAction::ExplosionDecay},
+            // Block entity components and state are handled separately from stack counts.
+            "minecraft:copy_components" | "minecraft:copy_state" => return,
+            other => panic!("Unknown loot function {other}"),
+        };
+        tokens.extend(quote! {LootFunction{conditions:&[#(#conditions),*],action:#action}});
+    }
+}
+
 /// These are required to be defined twice because serde can't deseralize into static context for obvious reasons.
 #[derive(Deserialize, Clone, Debug)]
 pub struct LootTableStruct {
+    #[serde(default)]
+    functions: Vec<LootFunctionStruct>,
     r#type: LootTableTypeStruct,
     random_sequence: Option<String>,
     pools: Option<Vec<LootPoolStruct>>,
@@ -408,6 +471,11 @@ pub struct LootTableStruct {
 
 impl ToTokens for LootTableStruct {
     fn to_tokens(&self, tokens: &mut TokenStream) {
+        let functions = self
+            .functions
+            .iter()
+            .map(ToTokens::to_token_stream)
+            .filter(|t| !t.is_empty());
         let loot_table_type = self.r#type.to_token_stream();
         let random_sequence = match &self.random_sequence {
             Some(seq) => quote! { Some(#seq) },
@@ -423,6 +491,7 @@ impl ToTokens for LootTableStruct {
 
         tokens.extend(quote! {
             LootTable {
+                functions: &[#(#functions),*],
                 r#type: #loot_table_type,
                 random_sequence: #random_sequence,
                 pools: #pools,
@@ -433,6 +502,10 @@ impl ToTokens for LootTableStruct {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct LootPoolStruct {
+    #[serde(default)]
+    functions: Vec<LootFunctionStruct>,
+    #[serde(default)]
+    conditions: Vec<LootConditionStruct>,
     entries: Vec<LootPoolEntryStruct>,
     rolls: f32, // TODO
     bonus_rolls: f32,
@@ -440,6 +513,12 @@ pub struct LootPoolStruct {
 
 impl ToTokens for LootPoolStruct {
     fn to_tokens(&self, tokens: &mut TokenStream) {
+        let functions = self
+            .functions
+            .iter()
+            .map(ToTokens::to_token_stream)
+            .filter(|t| !t.is_empty());
+        let conditions = &self.conditions;
         let entries_tokens: Vec<_> = self
             .entries
             .iter()
@@ -450,6 +529,8 @@ impl ToTokens for LootPoolStruct {
 
         tokens.extend(quote! {
             LootPool {
+                functions: &[#(#functions),*],
+                conditions: &[#(#conditions),*],
                 entries: &[#(#entries_tokens),*],
                 rolls: #rolls,
                 bonus_rolls: #bonus_rolls,
@@ -460,15 +541,23 @@ impl ToTokens for LootPoolStruct {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct ItemEntryStruct {
+    #[serde(default)]
+    functions: Vec<LootFunctionStruct>,
     name: String,
 }
 
 impl ToTokens for ItemEntryStruct {
     fn to_tokens(&self, tokens: &mut TokenStream) {
+        let functions = self
+            .functions
+            .iter()
+            .map(ToTokens::to_token_stream)
+            .filter(|t| !t.is_empty());
         let name = LitStr::new(&self.name, Span::call_site());
 
         tokens.extend(quote! {
             ItemEntry {
+                functions: &[#(#functions),*],
                 name: #name,
             }
         });
@@ -548,13 +637,13 @@ impl ToTokens for LootPoolEntryTypesStruct {
 #[serde(tag = "condition")]
 pub enum LootConditionStruct {
     #[serde(rename = "minecraft:inverted")]
-    Inverted,
+    Inverted { term: Box<LootConditionStruct> },
     #[serde(rename = "minecraft:any_of")]
-    AnyOf,
+    AnyOf { terms: Vec<LootConditionStruct> },
     #[serde(rename = "minecraft:all_of")]
-    AllOf,
+    AllOf { terms: Vec<LootConditionStruct> },
     #[serde(rename = "minecraft:random_chance")]
-    RandomChance,
+    RandomChance { chance: f32 },
     #[serde(rename = "minecraft:random_chance_with_enchanted_bonus")]
     RandomChanceWithEnchantedBonus,
     #[serde(rename = "minecraft:entity_properties")]
@@ -566,9 +655,9 @@ pub enum LootConditionStruct {
     #[serde(rename = "minecraft:block_state_property")]
     BlockStateProperty { properties: HashMap<String, String> },
     #[serde(rename = "minecraft:match_tool")]
-    MatchTool,
+    MatchTool { predicate: serde_json::Value },
     #[serde(rename = "minecraft:table_bonus")]
-    TableBonus,
+    TableBonus { chances: Vec<f32> },
     #[serde(rename = "minecraft:survives_explosion")]
     SurvivesExplosion,
     #[serde(rename = "minecraft:damage_source_properties")]
@@ -590,10 +679,12 @@ pub enum LootConditionStruct {
 impl ToTokens for LootConditionStruct {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let name = match self {
-            LootConditionStruct::Inverted => quote! { LootCondition::Inverted },
-            LootConditionStruct::AnyOf => quote! { LootCondition::AnyOf },
-            LootConditionStruct::AllOf => quote! { LootCondition::AllOf },
-            LootConditionStruct::RandomChance => quote! { LootCondition::RandomChance },
+            LootConditionStruct::Inverted { term } => quote! { LootCondition::Inverted(&#term) },
+            LootConditionStruct::AnyOf { terms } => quote! { LootCondition::AnyOf(&[#(#terms),*]) },
+            LootConditionStruct::AllOf { terms } => quote! { LootCondition::AllOf(&[#(#terms),*]) },
+            LootConditionStruct::RandomChance { chance } => {
+                quote! { LootCondition::RandomChance(#chance) }
+            }
             LootConditionStruct::RandomChanceWithEnchantedBonus => {
                 quote! { LootCondition::RandomChanceWithEnchantedBonus }
             }
@@ -607,8 +698,20 @@ impl ToTokens for LootConditionStruct {
                     .collect();
                 quote! { LootCondition::BlockStateProperty { properties: &[#(#properties),*] } }
             }
-            LootConditionStruct::MatchTool => quote! { LootCondition::MatchTool },
-            LootConditionStruct::TableBonus => quote! { LootCondition::TableBonus },
+            LootConditionStruct::MatchTool { predicate } => {
+                if let Some(key) = predicate["items"].as_str() {
+                    quote! { LootCondition::Tool(#key) }
+                } else if predicate["predicates"]["minecraft:enchantments"][0]["enchantments"]
+                    == "minecraft:silk_touch"
+                {
+                    quote! { LootCondition::SilkTouch }
+                } else {
+                    panic!("Unsupported tool predicate: {predicate}")
+                }
+            }
+            LootConditionStruct::TableBonus { chances } => {
+                quote! { LootCondition::TableBonus(&[#(#chances),*]) }
+            }
             LootConditionStruct::SurvivesExplosion => quote! { LootCondition::SurvivesExplosion },
             LootConditionStruct::DamageSourceProperties => {
                 quote! { LootCondition::DamageSourceProperties }

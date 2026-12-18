@@ -17,6 +17,16 @@ struct SavedFurnace {
     disabled: u16,
     slots: Vec<Option<(String, u8)>>,
     #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cooking: Option<(
+        u16,
+        u16,
+        u16,
+        u16,
+        u16,
+        std::collections::BTreeMap<u16, u32>,
+    )>,
+    #[serde(default)]
     brew: (i16, i16, u16),
     #[serde(default)]
     patches: Vec<pumpkin_world::item::ComponentPatch>,
@@ -79,6 +89,16 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
                 }
             }
             drop(slots);
+            if let Some((burn, duration, progress, total, input, recipes)) = record.cooking {
+                storage.set_furnace_state(pumpkin_inventory::FurnaceState {
+                    burn,
+                    duration,
+                    progress,
+                    total,
+                    input,
+                    recipes: recipes.into(),
+                });
+            }
             if block.name == "crafter" {
                 *storage.all_slots()[9] = None;
                 storage.set_disabled_slots(record.disabled);
@@ -138,14 +158,39 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
         {
             continue;
         }
-        let mut items = container.snapshot_slots().await;
+        // Snapshot the stacks and their timers under a single lock.
+        let (mut items, disabled, cooking) = {
+            let contents = container.contents();
+            let menu = contents.lock().await;
+            (
+                menu.all_slots_ref()
+                    .iter()
+                    .map(|slot| slot.cloned())
+                    .collect::<Vec<_>>(),
+                menu.disabled_slots(),
+                menu.furnace_state().map(|s| {
+                    (
+                        s.burn,
+                        s.duration,
+                        s.progress,
+                        s.total,
+                        s.input,
+                        (*s.recipes).clone(),
+                    )
+                }),
+            )
+        };
         if block.name == "crafter" {
             items.resize(9, None);
             items.push(None);
         }
-        let disabled = container.contents().lock().await.disabled_slots();
         let state = *container.brew.lock().await;
         if disabled == 0
+            && cooking
+                .as_ref()
+                .is_none_or(|(burn, _, progress, _, _, recipes)| {
+                    *burn == 0 && *progress == 0 && recipes.is_empty()
+                })
             && state.fuel == 0
             && items.iter().all(Option::is_none)
             && !block.name.ends_with("shulker_box")
@@ -154,6 +199,7 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
             continue;
         }
         records.push(SavedFurnace {
+            cooking,
             disabled,
             second: container.second.map(|p| [p.0.x, p.0.y, p.0.z]),
             brew: (state.fuel, state.ticks, state.ingredient),

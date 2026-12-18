@@ -368,7 +368,7 @@ impl Player {
         self.set_container_content(Some(&mut menu)).await;
         Ok(())
     }
-    async fn property(&self, key: i16, value: i16) {
+    pub(crate) async fn property(&self, key: i16, value: i16) {
         self.client
             .enqueue_packet(&CSetContainerProperty::new(
                 self.window_id().await.into(),
@@ -562,6 +562,120 @@ impl Player {
             _ => {}
         }
     }
+    // Let the normal handler process unrestricted inventory and input clicks.
+    pub(super) async fn furnace_click(
+        &self,
+        menu: &mut Box<dyn Container>,
+        kind: &str,
+        click: &Click,
+    ) -> bool {
+        use crate::block::blocks::furnace::{accepts_fuel, fuel_ticks};
+        use pumpkin_inventory::container_click::{DropType, MouseClick};
+        let Target::Normal(index) = click.slot else {
+            return false;
+        };
+        let slots = menu.all_slots();
+        match &click.click_type {
+            ClickType::ShiftClick => {
+                let mut inv = self.inventory.lock().await;
+                let mut items = inv
+                    .item_slots()
+                    .iter()
+                    .map(|s| s.cloned())
+                    .collect::<Vec<_>>();
+                if index < 3 {
+                    if let Some(stack) = slots[index].as_mut() {
+                        super::recipes::move_into(&mut items, stack);
+                        if stack.item_count == 0 {
+                            *slots[index] = None;
+                        }
+                    }
+                } else {
+                    let src = index - 3;
+                    if let Some(mut stack) = items[src].take() {
+                        if super::recipes::cooking_recipe(kind, stack.item.id).is_some() {
+                            super::recipes::move_into(std::slice::from_mut(slots[0]), &mut stack);
+                        } else if fuel_ticks(stack.item.registry_key) > 0 {
+                            super::recipes::move_into(std::slice::from_mut(slots[1]), &mut stack);
+                        } else {
+                            let range = if src < 27 { 27..36 } else { 0..27 };
+                            super::recipes::move_into(&mut items[range], &mut stack);
+                        }
+                        items[src] = (stack.item_count > 0).then_some(stack);
+                    }
+                }
+                for (slot, item) in inv.iter_items_mut().zip(items) {
+                    *slot = item;
+                }
+                true
+            }
+            ClickType::MouseDrag { .. } if index == 1 || index == 2 => true,
+            ClickType::KeyClick(key) if index == 1 || index == 2 => {
+                let mut inv = self.inventory.lock().await;
+                let key = key_slot(key);
+                if let Ok(other) = inv.get_slot(key)
+                    && other.as_ref().is_none_or(|s| index == 1 && accepts_fuel(s))
+                {
+                    std::mem::swap(other, slots[index]);
+                    self.sync_inventory_slot(&mut inv, key).await;
+                }
+                true
+            }
+            ClickType::MouseClick(_) if index == 1 => {
+                self.carried_item.lock().await.as_ref().is_some_and(|s| {
+                    !accepts_fuel(s)
+                        || (s.item.id == Item::BUCKET.id
+                            && slots[1]
+                                .as_ref()
+                                .is_some_and(|fuel| fuel.item.id == Item::BUCKET.id))
+                })
+            }
+            ClickType::MouseClick(button) if index == 2 => {
+                let mut cursor = self.carried_item.lock().await;
+                if let Some(stack) = slots[2].as_mut() {
+                    let take = if *button == MouseClick::Right && cursor.is_none() {
+                        stack.item_count.div_ceil(2)
+                    } else {
+                        stack.item_count
+                    };
+                    let target = cursor.get_or_insert_with(|| ItemStack {
+                        item_count: 0,
+                        ..stack.clone()
+                    });
+                    if target == stack {
+                        let n = take.min(
+                            stack
+                                .item
+                                .components
+                                .max_stack_size
+                                .saturating_sub(target.item_count),
+                        );
+                        target.item_count += n;
+                        stack.item_count -= n;
+                        if stack.item_count == 0 {
+                            *slots[2] = None;
+                        }
+                    }
+                }
+                true
+            }
+            ClickType::DropType(mode) if index == 2 => {
+                if let Some(mut out) = slots[2].take() {
+                    if matches!(mode, DropType::SingleItem) && out.item_count > 1 {
+                        *slots[2] = Some(ItemStack {
+                            item_count: out.item_count - 1,
+                            ..out.clone()
+                        });
+                        out.item_count = 1;
+                    }
+                    self.drop_inventory_stack(out).await;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) async fn special_click(&self, menu: &mut Box<dyn Container>, click: &Click) -> bool {
         let kind = *menu.window_type();
         if !matches!(kind, W::Anvil | W::Merchant | W::Crafter3x3 | W::Beacon) {

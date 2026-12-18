@@ -86,6 +86,11 @@ impl Player {
             .await;
         drop(inventory);
         self.set_container_content(container.as_deref_mut()).await;
+        if let Some(state) = container.as_ref().and_then(|menu| menu.furnace_state()) {
+            for (key, value) in state.properties().into_iter().enumerate() {
+                self.property(key as i16, value as i16).await;
+            }
+        }
         drop(container);
         if window_type == WindowType::Beacon {
             self.show_beacon(server).await;
@@ -159,22 +164,41 @@ impl Player {
         server: &Arc<Server>,
         packet: SClickContainer,
     ) -> Result<(), InventoryError> {
-        let shulker = if let Some(id) = self.open_container.load() {
-            server
-                .open_containers
-                .read()
-                .await
-                .get(&id)
-                .and_then(|v| v.get_block())
-                .is_some_and(|b| b.name.ends_with("shulker_box"))
-        } else {
-            false
-        };
-        let opened_container = self.get_open_container(server).await;
-        let mut opened_container = match opened_container.as_ref() {
-            Some(container) => Some(container.lock().await),
-            None => None,
-        };
+        // A block can be removed while waiting for its menu. Revalidate the
+        // exact storage before changing slots. Never wait for a registry writer
+        // with the menu locked, since removal locks them in the other order.
+        let (block_name, position, mut opened_container) =
+            if let Some(id) = self.open_container.load() {
+                loop {
+                    let Some(storage) = server.try_get_container(self.entity_id(), id).await else {
+                        return Ok(());
+                    };
+                    let menu = storage.clone().lock_owned().await;
+                    let Ok(views) = server.open_containers.try_read() else {
+                        drop(menu);
+                        continue;
+                    };
+                    let Some(view) = views.get(&id) else {
+                        return Ok(());
+                    };
+                    if self.open_container.load() != Some(id)
+                        || !view
+                            .try_open(self.entity_id())
+                            .is_some_and(|active| Arc::ptr_eq(&storage, active))
+                    {
+                        return Ok(());
+                    }
+                    break (
+                        view.get_block().map(|b| b.name),
+                        view.get_location(),
+                        Some(menu),
+                    );
+                }
+            } else {
+                (None, None, None)
+            };
+        let furnace_kind = block_name.and_then(crate::block::blocks::furnace::recipe_kind);
+        let shulker = block_name.is_some_and(|name| name.ends_with("shulker_box"));
         let drag_handler = &server.drag_handler;
 
         let state_id = self.inventory().lock().await.state_id;
@@ -213,6 +237,41 @@ impl Player {
             return Ok(());
         }
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
+        if let Some(menu) = opened_container.as_deref_mut()
+            && let Some(mut state) = menu.furnace_state()
+        {
+            let Some(kind) = furnace_kind else {
+                return Ok(());
+            };
+            let before = menu.all_slots_ref()[2].map_or(0, |s| s.item_count);
+            if self.furnace_click(menu, kind, &click).await {
+                let after = menu.all_slots_ref()[2].map_or(0, |s| s.item_count);
+                let xp = if after < before {
+                    let xp = crate::block::blocks::furnace::earned_xp(kind, &state);
+                    state.recipes = Default::default();
+                    menu.set_furnace_state(state);
+                    xp
+                } else {
+                    0
+                };
+                self.set_container_content(Some(menu)).await;
+                self.sync_cursor().await;
+                drop(opened_container);
+                if xp > 0 {
+                    crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                        &self.world().await,
+                        self.living_entity.entity.pos.load(),
+                        xp,
+                    )
+                    .await;
+                }
+                self.send_whole_container_change(server).await?;
+                if let Some(pos) = position {
+                    self.world().await.update_comparators(&pos).await;
+                }
+                return Ok(());
+            }
+        }
         if let Some(menu) = opened_container.as_deref_mut()
             && self.special_click(menu, &click).await
         {
@@ -435,6 +494,12 @@ impl Player {
                         .await?;
                 }
             }
+        }
+        if let Some(pos) = position
+            && furnace_kind.is_some()
+            && !skip_sync
+        {
+            self.world().await.update_comparators(&pos).await;
         }
         Ok(())
     }
@@ -782,7 +847,7 @@ impl Player {
 
         // Iterate directly over container slots to modify them in place'
         let output = match container.window_type() {
-            WindowType::Merchant | WindowType::Anvil => Some(2),
+            WindowType::Merchant | WindowType::Anvil | WindowType::Furnace => Some(2),
             WindowType::Crafter3x3 => Some(9),
             _ => container.crafting_output_slot(),
         };

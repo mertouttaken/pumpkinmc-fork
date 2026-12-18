@@ -33,7 +33,7 @@ use pumpkin_data::block::{Block, BlockState};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_util::loot_table::{
-    AlternativeEntry, ItemEntry, LootCondition, LootPool, LootPoolEntryTypes, LootTable,
+    ItemEntry, LootAction, LootCondition, LootFunction, LootPoolEntry, LootPoolEntryTypes,
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -135,27 +135,96 @@ pub async fn drop_loot(
     experience: bool,
     state_id: u16,
 ) {
+    drop_with_context(
+        world,
+        block,
+        pos,
+        experience,
+        state_id,
+        DropContext::default(),
+    )
+    .await;
+}
+
+#[derive(Default)]
+pub(crate) struct DropContext {
+    pub tool: Option<ItemStack>,
+    pub player: bool,
+    pub explosion_radius: Option<f32>,
+}
+
+pub(crate) async fn drop_with_context(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    experience: bool,
+    state_id: u16,
+    context: DropContext,
+) {
     if block.name.ends_with("shulker_box") {
         return;
     }
     if let Some(table) = &block.loot_table {
         let props =
             Block::properties(block, state_id).map_or_else(Vec::new, |props| props.to_props());
-        let loot = table.get_loot(
-            &props
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
-                .collect::<Vec<_>>(),
-        );
-        for stack in loot {
-            drop_stack(world, pos, stack).await;
+        // The bundled location checks only require the matching half of a
+        // two-block plant. An orphaned half must not roll a second drop.
+        let matching_half = if matches!(block.name, "large_fern" | "tall_grass") {
+            let lower = fixtures::prop(block, state_id, "half") == "lower";
+            let other = pos.offset(Vector3::new(0, if lower { 1 } else { -1 }, 0));
+            world
+                .get_block_and_block_state(&other)
+                .await
+                .is_ok_and(|(b, s)| {
+                    b.id == block.id
+                        && fixtures::prop(&b, s.id, "half") == if lower { "upper" } else { "lower" }
+                })
+        } else {
+            false
+        };
+        let rules = LootRules {
+            matching_half,
+            props: &props,
+            context: &context,
+            fortune: context.enchantment("fortune"),
+        };
+        for pool in table.pools.unwrap_or_default() {
+            if !rules.matches(pool.conditions) {
+                continue;
+            }
+            // All bundled 1.21.4 block pools have a single root entry.
+            for _ in 0..pool.rolls.floor() as usize {
+                let Some(entry) = rules.select(pool.entries) else {
+                    continue;
+                };
+                let Some(item) =
+                    Item::from_registry_key(entry.name.trim_start_matches("minecraft:"))
+                else {
+                    continue;
+                };
+                let mut count = 1;
+                for function in entry
+                    .functions
+                    .iter()
+                    .chain(pool.functions)
+                    .chain(table.functions)
+                {
+                    if rules.matches(function.conditions) {
+                        count = rules.apply(count, function);
+                    }
+                }
+                while count > 0 {
+                    let amount = count.min(item.components.max_stack_size.max(1));
+                    drop_stack(world, pos, ItemStack::new(amount, item.clone())).await;
+                    count -= amount;
+                }
+            }
         }
     }
 
-    if experience {
+    if experience && context.enchantment("silk_touch") == 0 {
         if let Some(experience) = &block.experience {
             let amount = experience.experience.get();
-            // TODO: Silk touch gives no exp
             if amount > 0 {
                 ExperienceOrbEntity::spawn(world, pos.to_f64(), amount as u32).await;
             }
@@ -194,111 +263,99 @@ pub async fn calc_block_breaking(player: &Player, state: &BlockState, block_name
     player.get_mining_speed(block_name).await / hardness / i as f32
 }
 
-// These traits need to be implemented here so they have access to pumpkin_data
-
-trait LootTableExt {
-    fn get_loot(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack>;
-}
-
-impl LootTableExt for LootTable {
-    fn get_loot(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack> {
-        let mut items = vec![];
-        if let Some(pools) = &self.pools {
-            for i in 0..pools.len() {
-                let pool = &pools[i];
-                items.extend_from_slice(&pool.get_loot(block_props));
-            }
-        }
-        items
+impl DropContext {
+    fn enchantment(&self, name: &str) -> u8 {
+        self.tool
+            .as_ref()
+            .map_or(0, |s| crate::entity::enchanting::level(s, name))
     }
 }
 
-trait LootPoolExt {
-    fn get_loot(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack>;
+struct LootRules<'a> {
+    matching_half: bool,
+    props: &'a [(String, String)],
+    context: &'a DropContext,
+    fortune: u8,
 }
 
-impl LootPoolExt for LootPool {
-    fn get_loot(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack> {
-        let i = self.rolls.round() as i32 + self.bonus_rolls.floor() as i32; // TODO: mul by luck
-        let mut items = vec![];
-        for _ in 0..i {
-            for entry_idx in 0..self.entries.len() {
-                let entry = &self.entries[entry_idx];
-                if let Some(conditions) = &entry.conditions {
-                    if !conditions.iter().all(|c| c.test(block_props)) {
-                        continue;
+impl LootRules<'_> {
+    fn survives(&self) -> bool {
+        self.context
+            .explosion_radius
+            .is_none_or(|radius| rand::random::<f32>() < radius.max(1.).recip())
+    }
+
+    fn matches(&self, conditions: &[LootCondition]) -> bool {
+        conditions.iter().all(|c| self.test(c))
+    }
+
+    fn test(&self, c: &LootCondition) -> bool {
+        use LootCondition as C;
+        match c {
+            C::SurvivesExplosion => self.survives(),
+            C::BlockStateProperty { properties } => properties
+                .iter()
+                .all(|&(k, v)| self.props.iter().any(|(key, value)| key == k && value == v)),
+            C::Inverted(term) => !self.test(term),
+            C::AnyOf(terms) => terms.iter().any(|c| self.test(c)),
+            C::AllOf(terms) => self.matches(terms),
+            C::RandomChance(chance) => rand::random::<f32>() < *chance,
+            C::LocationCheck => self.matching_half,
+            C::EntityProperties => self.context.player,
+            C::SilkTouch => self.context.enchantment("silk_touch") > 0,
+            C::Tool(key) => self.context.tool.as_ref().is_some_and(|stack| {
+                let name = stack.item.registry_key;
+                if let Some(tag) = key.strip_prefix('#') {
+                    pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::Item, tag)
+                        .is_some_and(|items| items.contains(&name))
+                } else {
+                    name == key.trim_start_matches("minecraft:")
+                }
+            }),
+            C::TableBonus(chances) => chances
+                .get(usize::from(self.fortune))
+                .or_else(|| chances.last())
+                .is_some_and(|p| rand::random::<f32>() < *p),
+            _ => false,
+        }
+    }
+
+    fn select<'a>(&self, entries: &'a [LootPoolEntry]) -> Option<&'a ItemEntry> {
+        for entry in entries {
+            if !self.matches(entry.conditions.unwrap_or_default()) {
+                continue;
+            }
+            match &entry.content {
+                LootPoolEntryTypes::Item(item) => return Some(item),
+                LootPoolEntryTypes::Alternatives(alt) => {
+                    if let Some(item) = self.select(alt.children) {
+                        return Some(item);
                     }
                 }
-                items.extend_from_slice(&entry.content.get_items(block_props));
+                _ => return None,
             }
         }
-        items
+        None
     }
-}
 
-trait ItemEntryExt {
-    fn get_items(&self) -> Vec<ItemStack>;
-}
-
-impl ItemEntryExt for ItemEntry {
-    fn get_items(&self) -> Vec<ItemStack> {
-        let item = self.name.strip_prefix("minecraft:").unwrap_or(self.name);
-        Item::from_registry_key(item).map_or_else(Vec::new, |item| vec![ItemStack::new(1, item)])
-    }
-}
-
-trait AlternativeEntryExt {
-    fn get_items(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack>;
-}
-
-impl AlternativeEntryExt for AlternativeEntry {
-    fn get_items(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack> {
-        let mut items = vec![];
-        for i in 0..self.children.len() {
-            let child = &self.children[i];
-            if let Some(conditions) = &child.conditions {
-                if !conditions.iter().all(|c| c.test(block_props)) {
-                    continue;
-                }
+    fn apply(&self, count: u8, function: &LootFunction) -> u8 {
+        use LootAction as A;
+        let binomial =
+            |trials: u8, p: f32| (0..trials).filter(|_| rand::random::<f32>() < p).count() as u8;
+        let mut rng = rand::thread_rng();
+        match function.action {
+            A::Add(delta) => count.saturating_add_signed(delta),
+            A::SetRange(min, max) => rng.gen_range(min..=max),
+            A::SetBinomial(n, p) => binomial(n, p),
+            A::Limit(min, max) => count.clamp(min, max),
+            A::OreBonus => count.saturating_mul(rng.gen_range(0..=self.fortune + 1).max(1)),
+            A::UniformBonus(n) => {
+                count.saturating_add(rng.gen_range(0..=n.saturating_mul(self.fortune)))
             }
-            items.extend_from_slice(&child.content.get_items(block_props));
-        }
-        items
-    }
-}
-
-trait LootPoolEntryTypesExt {
-    fn get_items(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack>;
-}
-
-impl LootPoolEntryTypesExt for LootPoolEntryTypes {
-    fn get_items(&self, block_props: &[(&str, &str)]) -> Vec<ItemStack> {
-        match self {
-            Self::Item(item_entry) => item_entry.get_items(),
-            Self::Alternatives(alternative) => alternative.get_items(block_props),
-            Self::Empty
-            | Self::LootTable
-            | Self::Dynamic
-            | Self::Tag
-            | Self::Sequence
-            | Self::Group => Vec::new(),
-        }
-    }
-}
-
-trait LootConditionExt {
-    fn test(&self, block_props: &[(&str, &str)]) -> bool;
-}
-
-impl LootConditionExt for LootCondition {
-    // TODO: This is trash. Make this right
-    fn test(&self, block_props: &[(&str, &str)]) -> bool {
-        match self {
-            Self::SurvivesExplosion => true,
-            Self::BlockStateProperty { properties } => properties
-                .iter()
-                .all(|(key, value)| block_props.iter().any(|(k, v)| k == key && v == value)),
-            _ => false,
+            A::BinomialBonus(n, p) => {
+                count.saturating_add(binomial(n.saturating_add(self.fortune), p))
+            }
+            A::ExplosionDecay => (0..count).filter(|_| self.survives()).count() as u8,
         }
     }
 }

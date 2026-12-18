@@ -620,6 +620,7 @@ impl World {
             self.tick_hoppers(limit).await;
         }
 
+        self.tick_furnaces().await;
         self.tick_brewing(server).await;
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
@@ -1308,8 +1309,38 @@ impl World {
     }
 
     pub async fn explode(self: &Arc<Self>, server: &Server, position: Vector3<f64>, power: f32) {
+        self.apply_explosion(server, position, power, true, false)
+            .await;
+    }
+
+    pub(crate) async fn mob_explosion(
+        self: &Arc<Self>,
+        server: &Server,
+        position: Vector3<f64>,
+        power: f32,
+        grief: bool,
+    ) {
+        self.apply_explosion(server, position, power, grief, true)
+            .await;
+    }
+
+    async fn apply_explosion(
+        self: &Arc<Self>,
+        server: &Server,
+        position: Vector3<f64>,
+        power: f32,
+        break_blocks: bool,
+        mob_source: bool,
+    ) {
+        if !power.is_finite() || power <= 0.0 {
+            return;
+        }
         let explosion = Explosion::new(power, position);
-        explosion.explode(server, self).await;
+        // Cover must be sampled before the explosion removes any blocks.
+        explosion.damage_entities(self, mob_source).await;
+        if break_blocks {
+            explosion.explode(server, self, mob_source).await;
+        }
         let particle = if power < 2.0 {
             Particle::Explosion
         } else {
@@ -2105,6 +2136,12 @@ impl World {
         if state.air || expected.is_some_and(|id| id != state.id) {
             return false;
         }
+        let tool = match cause.as_ref() {
+            Some(player) if !flags.contains(BlockFlags::SKIP_DROPS) => {
+                player.inventory.lock().await.held_item().cloned()
+            }
+            _ => None,
+        };
         let event = BlockBreakEvent::new(cause.clone(), block.clone(), 0, false);
 
         let event = PLUGIN_MANAGER
@@ -2138,7 +2175,19 @@ impl World {
                 .unwrap_or_else(|e| e.into_inner())
                 .do_tile_drops;
             if !flags.contains(BlockFlags::SKIP_DROPS) && do_tile_drops {
-                block::drop_loot(self, &block, position, true, broken_block_state_id).await;
+                block::drop_with_context(
+                    self,
+                    &block,
+                    position,
+                    true,
+                    broken_block_state_id,
+                    block::DropContext {
+                        tool,
+                        player: cause.is_some(),
+                        explosion_radius: None,
+                    },
+                )
+                .await;
             }
 
             match cause {

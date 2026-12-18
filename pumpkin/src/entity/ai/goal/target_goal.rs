@@ -106,7 +106,7 @@ fn world_difficulty(world: &World) -> Difficulty {
     }
 }
 
-fn scaled_damage(base: f32, difficulty: &Difficulty) -> f32 {
+pub(crate) fn scaled_damage(base: f32, difficulty: &Difficulty) -> f32 {
     match difficulty {
         Difficulty::Peaceful => 0.0,
         Difficulty::Easy => (base * 0.5 + 1.).min(base),
@@ -151,7 +151,7 @@ fn intersects(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingBox) -> bool {
     true
 }
 
-async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bool {
+pub(crate) async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bool {
     // Traverse only voxels crossed by the sight line. Include fences below each voxel.
     let d = b.sub(&a);
     let mut cell = [a.x.floor() as i32, a.y.floor() as i32, a.z.floor() as i32];
@@ -881,44 +881,11 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
     let e = mob.get_entity();
     let world = e.world.read().await.clone();
     let pos = e.pos.load();
-    e.play_sound(Sound::EntityGenericExplode).await;
     e.remove().await;
-    for p in world.get_nearby_players(pos, 6.).await.into_values() {
-        if eligible(&p)
-            && visible(
-                &world,
-                pos.add_raw(0., 0.5, 0.),
-                p.position().add_raw(0., 1., 0.),
-            )
-            .await
-        {
-            let exposure = 1. - (pos.squared_distance_to_vec(p.position()).sqrt() / 6.) as f32;
-            let damage = (21. * (exposure * exposure + exposure) + 1.).floor();
-            p.damage(
-                scaled_damage(damage, &world.current_difficulty()),
-                DamageType::EXPLOSION,
-            )
-            .await;
-        }
-    }
-    if !world
+    let grief = world
         .gamerules
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .mob_griefing
-    {
-        return;
-    }
-    // The block explosion routine assumes all sampled heights are in bounds.
-    if world
-        .get_block_state(&e.block_pos.load().offset(Vector3::new(0, -7, 0)))
-        .await
-        .is_ok()
-        && world
-            .get_block_state(&e.block_pos.load().offset(Vector3::new(0, 7, 0)))
-            .await
-            .is_ok()
-    {
-        world.explode(server, pos, 3.).await;
-    }
+        .mob_griefing;
+    world.mob_explosion(server, pos, 3., grief).await;
 }

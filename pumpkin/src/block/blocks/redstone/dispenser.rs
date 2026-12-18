@@ -391,7 +391,24 @@ async fn insert_at(
     let limit = match *menu.window_type() {
         WindowType::Crafter3x3 => Some(9),
         WindowType::Furnace if dir == BlockDirection::Down => Some(1),
-        WindowType::Furnace => return stack.item_count,
+        WindowType::Furnace => {
+            let slots = menu.all_slots();
+            if dir == BlockDirection::Up
+                || !crate::block::blocks::furnace::accepts_side(stack, slots[1].is_none())
+            {
+                return stack.item_count;
+            }
+            if stack.item.id == Item::BUCKET.id && stack.item_count > 0 {
+                *slots[1] = Some(ItemStack {
+                    item_count: 1,
+                    ..stack.clone()
+                });
+                return stack.item_count - 1;
+            }
+            let mut remaining = stack.clone();
+            crate::net::recipes::move_into(std::slice::from_mut(slots[1]), &mut remaining);
+            return remaining.item_count;
+        }
         _ => None,
     };
     insert_into_container(&mut **menu, stack, limit)

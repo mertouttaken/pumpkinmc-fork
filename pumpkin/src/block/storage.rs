@@ -24,7 +24,19 @@ fn filled<C: Container + Default>(items: Vec<Option<ItemStack>>) -> C {
     }
     out
 }
-fn transfer(src: &mut dyn Container, dst: &mut dyn Container) -> bool {
+fn first_extractable(menu: &dyn Container) -> Option<&ItemStack> {
+    let slots = menu.all_slots_ref();
+    if menu.furnace_state().is_some() {
+        return slots[2].or_else(|| {
+            slots[1].filter(|s| matches!(s.item.registry_key, "bucket" | "water_bucket"))
+        });
+    }
+    slots.into_vec().into_iter().flatten().next()
+}
+
+fn transfer(src: &mut dyn Container, dst: &mut dyn Container, from_top: bool) -> bool {
+    let from_furnace = src.furnace_state().is_some();
+    let to_furnace = dst.furnace_state().is_some();
     let dst_limit = if *dst.window_type() == WindowType::Crafter3x3 {
         9
     } else {
@@ -37,14 +49,33 @@ fn transfer(src: &mut dyn Container, dst: &mut dyn Container) -> bool {
     };
     let disabled = dst.disabled_slots();
     let mut targets = dst.all_slots();
-    for s in src.all_slots().iter_mut().take(src_limit) {
+    let mut sources = src.all_slots();
+    if from_furnace {
+        // The bottom face exposes the output before any bucket remainder.
+        sources.swap(0, 2);
+    }
+    for (source_index, s) in sources.iter_mut().take(src_limit).enumerate() {
         let Some(item) = s.as_mut() else {
             continue;
         };
-        if item.item_count == 0 {
+        if item.item_count == 0
+            || (from_furnace
+                && (source_index == 2
+                    || (source_index == 1
+                        && !matches!(item.item.registry_key, "bucket" | "water_bucket"))))
+        {
             continue;
         }
         for (index, t) in targets.iter_mut().take(dst_limit).enumerate() {
+            if to_furnace {
+                if from_top {
+                    if index != 0 {
+                        continue;
+                    }
+                } else if index != 1 || !super::blocks::furnace::accepts_side(item, t.is_none()) {
+                    continue;
+                }
+            }
             if index < 9 && disabled & (1 << index) != 0 {
                 continue;
             }
@@ -240,7 +271,21 @@ impl World {
             return;
         };
         let view = all.remove(&id).unwrap();
-        let mut items = view.snapshot_slots().await;
+        let (mut items, cooking) = {
+            let storage = view.contents();
+            let mut menu = storage.lock().await;
+            let cooking = menu.furnace_state();
+            if cooking.is_some() {
+                menu.set_furnace_state(Default::default());
+            }
+            let items = menu
+                .all_slots()
+                .into_vec()
+                .into_iter()
+                .map(|s| s.take())
+                .collect::<Vec<_>>();
+            (items, cooking)
+        };
         if b.name == "crafter" {
             items.truncate(9); // The result is a preview, never inventory.
         }
@@ -286,6 +331,16 @@ impl World {
             }
             return;
         }
+        if let Some(state) = cooking
+            && let Some(kind) = super::blocks::furnace::recipe_kind(b.name)
+            && !flags.contains(BlockFlags::SKIP_DROPS)
+        {
+            let xp = super::blocks::furnace::earned_xp(kind, &state);
+            if xp > 0 {
+                crate::entity::experience_orb::ExperienceOrbEntity::spawn(self, pos.to_f64(), xp)
+                    .await;
+            }
+        }
         for item in items.into_iter().flatten() {
             super::drop_stack(self, &pos, item).await;
         }
@@ -319,6 +374,9 @@ impl World {
                             | "dispenser"
                             | "dropper"
                             | "crafter"
+                            | "furnace"
+                            | "smoker"
+                            | "blast_furnace"
                     )
                 {
                     self.ensure_storage(p, &target).await;
@@ -339,6 +397,9 @@ impl World {
                                         | "dispenser"
                                         | "dropper"
                                         | "crafter"
+                                        | "furnace"
+                                        | "smoker"
+                                        | "blast_furnace"
                                 )
                             })
                     })
@@ -359,7 +420,7 @@ impl World {
                     let first = left
                         .try_lock()
                         .ok()
-                        .and_then(|menu| menu.all_slots_ref().iter().find_map(|s| s.cloned()));
+                        .and_then(|menu| first_extractable(&**menu).cloned());
                     let Some(item) = first else {
                         continue;
                     };
@@ -380,7 +441,7 @@ impl World {
                     let Some(guard) = left.try_lock().ok() else {
                         continue;
                     };
-                    if guard.all_slots_ref().iter().find_map(|s| *s) != Some(&item) {
+                    if first_extractable(&**guard) != Some(&item) {
                         continue;
                     }
                 } else {
@@ -399,7 +460,7 @@ impl World {
                 };
                 let mut moved = false;
                 for _ in 0..count {
-                    if !transfer(&mut **source, &mut **destination) {
+                    if !transfer(&mut **source, &mut **destination, from == to.up()) {
                         break;
                     }
                     moved = true;

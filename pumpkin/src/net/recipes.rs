@@ -230,7 +230,7 @@ pub(super) fn insert(items: &mut [Option<ItemStack>], mut stack: ItemStack) -> b
     move_into(items, &mut stack);
     stack.item_count == 0
 }
-pub(super) fn move_into(items: &mut [Option<ItemStack>], stack: &mut ItemStack) {
+pub(crate) fn move_into(items: &mut [Option<ItemStack>], stack: &mut ItemStack) {
     for dest in items.iter_mut().flatten() {
         if dest != stack {
             continue;
@@ -303,7 +303,7 @@ impl Player {
             string(&mut sets, &format!("minecraft:{key}_input"));
             let inputs = &COOKING[kind];
             var(&mut sets, inputs.len());
-            for &id in inputs {
+            for &id in inputs.keys() {
                 var(&mut sets, id.into());
             }
         }
@@ -433,36 +433,66 @@ impl Player {
         }
     }
 }
-static COOKING: LazyLock<BTreeMap<&'static str, Vec<u16>>> = LazyLock::new(|| {
-    let mut result = BTreeMap::new();
-    let data = &*DATA;
-    for kind in ["smelting", "blasting", "smoking", "campfire_cooking"] {
-        let name = format!("minecraft:{kind}");
-        let mut ids = Vec::new();
-        for recipe in data.iter().filter(|v| v["type"] == name) {
-            let value = &recipe["ingredient"];
-            for key in value
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(std::slice::from_ref(value))
-                .iter()
-                .filter_map(|v| v.as_str())
-            {
-                if let Some(tag) = key.strip_prefix('#') {
-                    ids.extend(
-                        get_tag_values(RegistryKey::Item, tag)
-                            .unwrap_or_default()
-                            .iter()
-                            .filter_map(|s| item(s).map(|i| i.id)),
-                    );
-                } else if let Some(i) = item(key) {
-                    ids.push(i.id);
+pub(crate) struct CookingRecipe {
+    pub counter_key: u16,
+    pub output: Item,
+    pub ticks: u16,
+    pub experience: f64,
+}
+
+pub(crate) fn cooking_recipe(kind: &str, input: u16) -> Option<&'static CookingRecipe> {
+    COOKING.get(kind)?.get(&input)
+}
+
+static COOKING: LazyLock<BTreeMap<&'static str, BTreeMap<u16, CookingRecipe>>> =
+    LazyLock::new(|| {
+        let mut result = BTreeMap::new();
+        let data = &*DATA;
+        for kind in ["smelting", "blasting", "smoking", "campfire_cooking"] {
+            let name = format!("minecraft:{kind}");
+            let mut recipes = BTreeMap::new();
+            for recipe in data.iter().filter(|v| v["type"] == name) {
+                let Some(output) = recipe["result"]["id"].as_str().and_then(item) else {
+                    continue;
+                };
+                let mut ids = Vec::new();
+                let value = &recipe["ingredient"];
+                for key in value
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(std::slice::from_ref(value))
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                {
+                    if let Some(tag) = key.strip_prefix('#') {
+                        ids.extend(
+                            get_tag_values(RegistryKey::Item, tag)
+                                .unwrap_or_default()
+                                .iter()
+                                .filter_map(|s| item(s).map(|i| i.id)),
+                        );
+                    } else if let Some(i) = item(key) {
+                        ids.push(i.id);
+                    }
+                }
+                // A tag or ingredient list represents a single recipe. Use its
+                // lowest input ID as a stable key for the whole expansion.
+                let Some(&counter_key) = ids.iter().min() else {
+                    continue;
+                };
+                for id in ids {
+                    recipes.entry(id).or_insert_with(|| CookingRecipe {
+                        counter_key,
+                        output: output.clone(),
+                        ticks: recipe["cookingtime"]
+                            .as_u64()
+                            .unwrap_or(200)
+                            .clamp(1, 32767) as u16,
+                        experience: recipe["experience"].as_f64().unwrap_or_default(),
+                    });
                 }
             }
+            result.insert(kind, recipes);
         }
-        ids.sort_unstable();
-        ids.dedup();
-        result.insert(kind, ids);
-    }
-    result
-});
+        result
+    });
