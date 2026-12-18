@@ -213,7 +213,7 @@ impl PumpkinBlock for StorageBlock {
                 player.open_container.store(Some(id));
                 return player.open_container(server, kind).await;
             }
-            "anvil" | "chipped_anvil" | "damaged_anvil" | "crafter" => {
+            "anvil" | "chipped_anvil" | "damaged_anvil" | "grindstone" | "crafter" => {
                 let id = u64::from(server.new_container_id());
                 let (view, kind) = if self.0 == "crafter" {
                     (
@@ -223,6 +223,15 @@ impl PumpkinBlock for StorageBlock {
                             Some(block.clone()),
                         ),
                         WindowType::Crafter3x3,
+                    )
+                } else if self.0 == "grindstone" {
+                    (
+                        OpenContainer::new_empty_container::<pumpkin_inventory::Grindstone>(
+                            player.entity_id(),
+                            Some(pos),
+                            Some(block.clone()),
+                        ),
+                        WindowType::Grindstone,
                     )
                 } else {
                     (
@@ -319,6 +328,7 @@ impl PumpkinBlock for StorageBlock {
             "anvil"
                 | "chipped_anvil"
                 | "damaged_anvil"
+                | "grindstone"
                 | "beacon"
                 | "crafter"
                 | "smithing_table"

@@ -351,6 +351,7 @@ menu!(BrewingStand, BrewingStand, 5);
 menu!(Enchanting, Enchantment, 2);
 menu!(Beacon, Beacon, 1);
 menu!(Anvil, Anvil, 3);
+menu!(Grindstone, Grindstone, 3);
 menu!(Merchant, Merchant, 3);
 #[derive(Default)]
 pub struct Crafter {

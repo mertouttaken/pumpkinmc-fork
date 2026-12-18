@@ -89,10 +89,10 @@ impl Player {
                     }
                 }
                 let item = catch(level(rod, "luck_of_the_sea"), open);
-                self.return_stack(ItemStack::new(
+                self.return_stack(super::enchanting::fishing_loot(ItemStack::new(
                     if item.id == Item::INK_SAC.id { 10 } else { 1 },
                     item,
-                ))
+                )))
                 .await;
                 let amount = rand::thread_rng().gen_range(1..=6);
                 ExperienceOrbEntity::spawn(&world, self.position(), amount).await;

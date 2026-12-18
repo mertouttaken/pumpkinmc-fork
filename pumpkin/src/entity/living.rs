@@ -36,6 +36,9 @@ pub struct LivingEntity {
     /// The current health level of the entity.
     pub health: AtomicCell<f32>,
     pub death_time: AtomicU8,
+    pub(super) looting: AtomicU8,
+    pub(super) burning: std::sync::atomic::AtomicU16,
+    pub(super) bane_ticks: AtomicU8,
     pub(super) player_hit_ticks: AtomicU8,
     /// The distance the entity has been falling.
     pub fall_distance: AtomicCell<f32>,
@@ -52,6 +55,9 @@ impl LivingEntity {
             health: AtomicCell::new(health),
             fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
+            looting: AtomicU8::new(0),
+            burning: std::sync::atomic::AtomicU16::new(0),
+            bane_ticks: AtomicU8::new(0),
             player_hit_ticks: AtomicU8::new(0),
             active_effects: Mutex::new(HashMap::new()),
         }
@@ -199,6 +205,7 @@ impl LivingEntity {
                 .chain(cause)
                 .any(|e| e.entity_type == pumpkin_data::entity::EntityType::PLAYER)
         {
+            self.looting.store(0, std::sync::atomic::Ordering::Relaxed);
             self.player_hit_ticks
                 .store(100, std::sync::atomic::Ordering::Relaxed);
         }
@@ -213,6 +220,13 @@ impl LivingEntity {
         true
     }
 
+    pub(super) async fn ignite_mob(&self, ticks: u16) {
+        if !self.entity.entity_type.fire_immune && self.health.load() > 0. {
+            self.burning
+                .fetch_max(ticks, std::sync::atomic::Ordering::Relaxed);
+            self.entity.set_on_fire(true).await;
+        }
+    }
     pub async fn add_effect(&self, effect: Effect) {
         let mut effects = self.active_effects.lock().await;
         effects.insert(effect.r#type, effect);

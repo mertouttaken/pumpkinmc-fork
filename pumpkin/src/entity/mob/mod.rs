@@ -111,9 +111,35 @@ impl EntityBase for MobEntity {
             }
             return;
         }
+        let living = &self.living_entity;
+        if living.health.load() > 0.
+            && let Ok(left) = living.burning.try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |x| x.checked_sub(1),
+            )
+        {
+            let w = living.entity.world.read().await.clone();
+            if w.get_block(&living.entity.block_pos.load())
+                .await
+                .is_ok_and(|b| b.name == "water")
+            {
+                living
+                    .burning
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                living.entity.set_on_fire(false).await;
+            } else {
+                if left % 20 == 0 {
+                    self.damage(1., pumpkin_data::damage::DamageType::ON_FIRE)
+                        .await;
+                }
+                if left == 1 {
+                    living.entity.set_on_fire(false).await;
+                }
+            }
+        }
         self.living_entity.tick(server).await;
         use std::sync::atomic::Ordering::Relaxed;
-        let living = &self.living_entity;
         if living.health.load() <= 0.0 {
             // LivingEntity increments death_time once per tick until removal.
             if living.death_time.load(Relaxed) == 1 {
@@ -155,7 +181,12 @@ impl EntityBase for MobEntity {
                     .await;
                     return;
                 }
-                drops::spawn(&living.entity, living.player_hit_ticks.load(Relaxed) > 0).await;
+                drops::spawn(
+                    &living.entity,
+                    living.player_hit_ticks.load(Relaxed) > 0,
+                    living.looting.load(Relaxed),
+                )
+                .await;
             }
             return;
         }
@@ -189,8 +220,12 @@ impl EntityBase for MobEntity {
                     .await;
             }
         }
-        if living.player_hit_ticks.load(Relaxed) > 0 {
-            living.player_hit_ticks.fetch_sub(1, Relaxed);
+        if living
+            .player_hit_ticks
+            .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+            == Ok(1)
+        {
+            living.looting.store(0, Relaxed);
         }
         if living.entity.entity_type == EntityType::SHULKER {
             self.shulker_tick().await;
@@ -344,6 +379,13 @@ impl EntityBase for MobEntity {
             }
         }
         let mut navigator = self.navigator.lock().await;
+        if living
+            .bane_ticks
+            .try_update(Relaxed, Relaxed, |x| x.checked_sub(1))
+            .is_ok()
+        {
+            navigator.slow_step();
+        }
         navigator.tick(&self.living_entity).await;
     }
 

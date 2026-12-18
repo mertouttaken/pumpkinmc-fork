@@ -17,7 +17,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Furnace family, explosion damage and block loot | Implemented, gameplay verification pending |
-| 2 | Enchantment effects, anvil, grindstone and enchanted loot | Pending |
+| 2 | Enchantment effects, anvil, grindstone and enchanted loot | Initial implementation, gameplay verification pending |
 | 3 | Workstations and interactive blocks including lecterns and campfires | Pending |
 | 4 | Items, directional shields, dispenser projectiles and combat | Pending |
 | 5 | Mob behavior, weather, lightning and potion triggers | Pending |
@@ -28,7 +28,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 
 - **Furnace, smoker and blast furnace** — First implementation added in `pumpkin/src/block/blocks/furnace.rs`. The recipe index in `pumpkin/src/net/recipes.rs` uses the bundled smelting, smoking and blasting data. Processing covers fuel and bucket remainders, blocked outputs, input changes, lit state and progress. The inventory sidecar persists timers and production counts by recipe. Experience is rounded per recipe when the player collects output or the block breaks. Player extraction, hopper routing and dropper insertion have furnace-specific rules. Gameplay verification remains open, especially reloads, concurrent viewers, bucket handling, experience rounding and automation.
 - **Explosions** — TNT, creepers, large fireballs and wither skulls share entity damage and knockback in `pumpkin/src/world/explosion.rs`. The server samples cover before destroying blocks. Mob griefing controls block destruction separately. Check partial cover, difficulty scaling, projectile impacts, shields and knockback in game.
-- **Block loot** — The generator in `pumpkin-data/build/block.rs` now preserves quantity functions, tool predicates, pool conditions and probability data. `pumpkin/src/block/mod.rs` evaluates alternatives, state-dependent counts, shears, Silk Touch, Fortune and explosion decay. The `mobExplosionDropDecay` and `tntExplosionDropDecay` game rules default to true and false respectively. Phase 2 should verify enchantment interactions. Dynamic decorated pot contents and generic component/state copying remain outside this pass.
+- **Block loot** — The generator in `pumpkin-data/build/block.rs` now preserves quantity functions, tool predicates, pool conditions and probability data. `pumpkin/src/block/mod.rs` evaluates alternatives, state-dependent counts, shears, Silk Touch, Fortune and explosion decay. The `mobExplosionDropDecay` and `tntExplosionDropDecay` game rules default to true and false respectively. Phase 2 shares the component reader used by both enchantments. Verify the drops in game. Dynamic decorated pot contents and generic component/state copying remain outside this pass.
 
 ### Phase 1 review findings
 
@@ -50,11 +50,38 @@ The phase passed `cargo check --offline -p pumpkin -j 3`, Rust formatting and Gi
 3. Compare a TNT blast in the open and behind cover. Repeat with a creeper and mob griefing off. Check nearby mobs and the absence of duplicate player damage.
 4. Break single and double slabs, immature and mature wheat, gravel, copper ore and leaves with suitable tools. Compare ordinary drops with shears, Fortune and Silk Touch.
 
-## 1. Enchanting & Repair Systems (Summary)
-- **Anvil (`pumpkin/src/net/menus.rs`):** Enchanted book application, item + item combining, material durability repair, `exclusive_set` validation, vanilla XP cost / prior work penalty (`repair_cost`), and 12% anvil degradation.
-- **Grindstone (`pumpkin/src/block/blocks/chest.rs`, `pumpkin/src/net/menus.rs`):** Container UI, non-curse disenchanting with XP orb refund, and dual-item +5% durability repair.
-- **Enchantment Effects:** The baseline listed 22 missing effects and partial `frost_walker` support. Phase 1 added the block loot paths for `silk_touch` and `fortune`. Recheck the remaining 20 effects and ice formation in phase 2.
-- **Treasure Enchantment Loot:** Librarian enchanted book trades and Fishing enchanted treasure drops.
+## 1. Enchanting and repair systems
+
+### Phase 2 implementation
+
+The local Gemini report lists 22 missing effects and partial Frost Walker support at baseline. Phase 1 covered Silk Touch and Fortune for block drops. The following paths cover the remaining 20 effects and Frost Walker. Gameplay verification is still open.
+
+- **Anvil and grindstone** — `pumpkin/src/entity/enchanting/repair.rs` computes both the preview and the transaction. Anvils use repair materials, combining, book compatibility, prior work penalties, level costs and degradation. Grindstones remove non-curse enchantments, refund experience and combine matching items with a 5% durability bonus. Both menus reserve the output destination before taking inputs. Closing a temporary menu returns only the inputs.
+- **Treasure** — A librarian offers a book selected from the tradeable tag using its UUID. The trade consumes a book and emeralds. Fishing rolls level 30 enchantments from the random loot tag for books, bows and rods. This uses the existing simplified fishing and villager tables.
+- **Tools, armor and movement** — Aqua Affinity changes mining under water. Swift Sneak, Depth Strider and Soul Speed update movement attributes. Frost Walker freezes exposed water sources and schedules thawing. Binding Curse restricts armor removal and Vanishing Curse filters death drops when inventory is lost.
+- **Combat** — Smite, Bane of Arthropods and Impaling use entity tags. Knockback, Fire Aspect, Sweeping Edge, Looting and Thorns affect combat or rewards. The projectile path handles Punch, Flame, Multishot, Piercing, Riptide, Channeling and thrown Impaling.
+
+### Phase 2 independent review
+
+| Severity | Finding | Resolution |
+| --- | --- | --- |
+| High | No confirmed duplication or deadlock in the reviewed changes. | Runtime verification remains open. |
+| Medium | Walking mobs received the same impulse at both Knockback levels. Fire-immune mobs could burn. | Scale the second impulse by level and check the entity type before ignition. |
+| Medium | Thorns missed ranged attackers and reflected kills could lose player credit. Multishot charged one durability point. | Apply retaliation to the shooter, record successful reflected hits and roll wear for three arrows. |
+| Low | Anvil wear could leave stale menus after breakage. Fast movement allowed sweeping. | Match all three anvil states on close and check horizontal travel before a sweep. |
+
+The final source passed `cargo check --offline -p pumpkin -j 3`, Rust formatting and Git whitespace checks. The existing `tauri-winres` manifest warning remains. No tests or server sessions were run.
+
+### Remaining limits
+
+- Looting modifies the existing mob reward tables. Equipment drop tables and cooked meat conversion still need separate coverage. Bane slows navigation directly. Frosted ice uses a timed thaw without the light and neighbor aging model.
+- Riptide uses a timed collision check. Channeling covers exposed impacts and rods in thunderstorms. Full weather behavior, lightning transformations and rod power belong to phase 5. The `/enchant` command remains in phase 7.
+
+### Manual verification for the server owner
+
+1. Combine equal-level books, try incompatible pairs and repair a damaged tool with excess material. Compare the survival cost at 39 and 40 levels. Close each menu with a preview showing, then repeat with a full inventory.
+2. Grind a cursed item with another enchantment. Check the retained curse, XP and durability. Trade twice with the same librarian and compare the book, payment and uses after reopening.
+3. Compare Knockback I and II, arrows against shields, Multishot pickup, Thorns against a skeleton and trident impacts in water and storms. Check frost formation and thawing, underwater mining and both death inventory rules.
 
 ---
 

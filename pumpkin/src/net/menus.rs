@@ -152,12 +152,9 @@ impl Player {
         };
         if let (Some(pos), Some(block)) = (pos, block) {
             return self.can_interact_with_block_at(&pos, 1.)
-                && self
-                    .world()
-                    .await
-                    .get_block(&pos)
-                    .await
-                    .is_ok_and(|b| b.id == block.id);
+                && self.world().await.get_block(&pos).await.is_ok_and(|b| {
+                    b.id == block.id || (b.name.ends_with("anvil") && block.name.ends_with("anvil"))
+                });
         }
         let trader = self.menus.local.lock().await.trader;
         if let Some(id) = trader {
@@ -342,7 +339,7 @@ impl Player {
             (ids::PLAY_SELECT_TRADE, W::Merchant) => {
                 let index = input.get_var_int()?.0;
                 end(input)?;
-                if (0..2).contains(&index) {
+                if index >= 0 {
                     self.choose_trade(&mut **menu, index as usize).await;
                 }
             }
@@ -407,7 +404,7 @@ impl Player {
             let count = prof.trades(1).len();
             (prof, 1, 0, vec![0; count])
         };
-        let offers = profession.trades(level);
+        let offers = profession.offers(level, trader_uuid.unwrap_or_default());
         {
             let mut local = self.menus.local.lock().await;
             local.trader = Some(entity);
@@ -445,7 +442,11 @@ impl Player {
                     quantity: VarInt(cost.item_count.into()),
                     components: VarInt(0),
                     result: Slot::from(&result),
-                    second_payment: false,
+                    second_payment: (result.item.id == Item::ENCHANTED_BOOK.id).then_some((
+                        VarInt(Item::BOOK.id.into()),
+                        VarInt(1),
+                        VarInt(0),
+                    )),
                     disabled: used >= limit,
                     uses: used,
                     limit,
@@ -469,13 +470,13 @@ impl Player {
             .await;
     }
     async fn choose_trade(&self, menu: &mut dyn Container, index: usize) {
-        let cost = {
+        let (cost, book) = {
             let mut local = self.menus.local.lock().await;
-            let Some((cost, _)) = local.offers.get(index).cloned() else {
+            let Some((cost, result)) = local.offers.get(index).cloned() else {
                 return;
             };
             local.trade = index;
-            cost
+            (cost, result.item.id == Item::ENCHANTED_BOOK.id)
         };
         let slots = menu.all_slots();
         let mut inv = self.inventory.lock().await;
@@ -489,6 +490,7 @@ impl Player {
                 return;
             }
         }
+
         let mut moved = cost.clone();
         moved.item_count = 0;
         for slot in &mut items {
@@ -505,21 +507,38 @@ impl Player {
                 }
             }
         }
+        let mut payment = None;
+        if book
+            && let Some(slot) = items
+                .iter_mut()
+                .find(|s| s.as_ref().is_some_and(|s| s.item.id == Item::BOOK.id))
+        {
+            payment = slot.take();
+        }
         for (dest, src) in inv.iter_items_mut().zip(items) {
             *dest = src;
         }
         *slots[0] = (moved.item_count > 0).then_some(moved);
-        *slots[1] = None;
+        *slots[1] = payment;
     }
     pub(super) async fn refresh_special(&self, menu: &mut Box<dyn Container>) {
         match *menu.window_type() {
-            W::Anvil => {
+            W::Anvil | W::Grindstone => {
+                let grind = *menu.window_type() == W::Grindstone;
                 let name = self.menus.local.lock().await.name.clone();
                 let slots = menu.all_slots();
-                let output = renamed(&slots, name.as_deref());
-                let cost = i16::from(output.is_some());
-                *slots[2] = output;
-                self.property(0, cost).await;
+                let creative = self.gamemode.load() == GameMode::Creative;
+                let plan = crate::entity::enchanting::repair(
+                    &slots,
+                    grind,
+                    creative,
+                    rename(name.as_deref()),
+                );
+                let cost = plan.as_ref().map_or(0, |p| p.levels);
+                *slots[2] = plan.filter(|p| creative || p.levels < 40).map(|p| p.item);
+                if !grind {
+                    self.property(0, cost).await;
+                }
             }
             W::Merchant => {
                 let mut state = self.menus.local.lock().await;
@@ -538,7 +557,7 @@ impl Player {
                         state.xp = record.xp;
                         state.level =
                             crate::entity::mob::villager::RaidManager::level_for_xp(record.xp);
-                        state.offers = record.profession.trades(state.level);
+                        state.offers = record.profession.offers(state.level, uid);
                         changed = true;
                     }
                 }
@@ -676,13 +695,21 @@ impl Player {
         }
     }
 
-    pub(super) async fn special_click(&self, menu: &mut Box<dyn Container>, click: &Click) -> bool {
+    pub(super) async fn special_click(
+        &self,
+        menu: &mut Box<dyn Container>,
+        click: &Click,
+        used: &mut bool,
+    ) -> bool {
         let kind = *menu.window_type();
-        if !matches!(kind, W::Anvil | W::Merchant | W::Crafter3x3 | W::Beacon) {
+        if !matches!(
+            kind,
+            W::Grindstone | W::Anvil | W::Merchant | W::Crafter3x3 | W::Beacon
+        ) {
             return false;
         }
-        let output =
-            matches!(kind, W::Merchant | W::Anvil) && matches!(click.slot, Target::Normal(2));
+        let output = matches!(kind, W::Merchant | W::Grindstone | W::Anvil)
+            && matches!(click.slot, Target::Normal(2));
         if !matches!(click.click_type, ClickType::MouseClick(_)) && !output {
             let size = menu.all_slots_ref().len();
             // The lower 36 slots belong to the player. Never route quick moves
@@ -699,13 +726,26 @@ impl Player {
                         .collect::<Vec<_>>();
                     let src = index - size;
                     if let Some(mut stack) = items[src].take() {
-                        let range = if src < 27 { 27..36 } else { 0..27 };
-                        super::recipes::move_into(&mut items[range], &mut stack);
+                        let mut inserted = false;
+                        if matches!(kind, W::Anvil | W::Grindstone) {
+                            let slots = menu.all_slots();
+                            if let Some(target) = slots.iter().take(2).position(|s| s.is_none()) {
+                                *slots[target] = Some(stack.clone());
+                                stack.item_count = 0;
+                                inserted = true;
+                            }
+                        }
+                        if !inserted {
+                            let range = if src < 27 { 27..36 } else { 0..27 };
+                            super::recipes::move_into(&mut items[range], &mut stack);
+                        }
                         items[src] = (stack.item_count > 0).then_some(stack);
                         for (slot, item) in inv.iter_items_mut().zip(items) {
                             *slot = item;
                         }
                     }
+                    drop(inv);
+                    self.refresh_special(menu).await;
                     return true;
                 }
                 return false;
@@ -832,15 +872,35 @@ impl Player {
             ClickType::MouseClick(_) if cursor.is_none() => {}
             _ => return true,
         }
-        if kind == W::Anvil {
-            if self.gamemode.load() != GameMode::Creative {
-                if self.experience_level.load(Relaxed) < 1 {
+        let mut refund = 0;
+        if matches!(kind, W::Anvil | W::Grindstone) {
+            let creative = self.gamemode.load() == GameMode::Creative;
+            let mut local = self.menus.local.lock().await;
+            let Some(plan) = crate::entity::enchanting::repair(
+                &slots,
+                kind == W::Grindstone,
+                creative,
+                rename(local.name.as_deref()),
+            ) else {
+                return true;
+            };
+            if !creative && plan.levels > 0 {
+                if plan.levels >= 40 || self.experience_level.load(Relaxed) < i32::from(plan.levels)
+                {
                     return true;
                 }
-                self.add_experience_levels(-1).await;
+                self.add_experience_levels(-i32::from(plan.levels)).await;
+                *used = true;
             }
+            refund = plan.refund;
             *slots[0] = None;
-            self.menus.local.lock().await.name = None;
+            if let Some(s) = slots[1].as_mut() {
+                s.item_count -= plan.consume;
+                if s.item_count == 0 {
+                    *slots[1] = None;
+                }
+            }
+            local.name = None;
         } else {
             let mut state = self.menus.local.lock().await;
             let i = state.trade;
@@ -874,13 +934,21 @@ impl Player {
                 state.xp = xp;
                 state.uses = uses;
                 state.level = level;
-                state.offers = prof.trades(level);
+                state.offers = prof.offers(level, uid);
             } else if let Some(used) = state.uses.get_mut(i) {
                 *used = used.saturating_add(1);
             }
             input.item_count -= cost;
             if input.item_count == 0 {
                 *slots[0] = None;
+            }
+        }
+        if kind == W::Merchant
+            && let Some(s) = slots[1].as_mut()
+        {
+            s.item_count -= 1;
+            if s.item_count == 0 {
+                *slots[1] = None;
             }
         }
         if let Some(next) = items {
@@ -897,6 +965,17 @@ impl Player {
         drop(cursor);
         drop(inv);
         drop(slots);
+        if refund > 0 {
+            use rand::Rng;
+            let half = (refund as u32).div_ceil(2);
+            let amount = half + rand::thread_rng().gen_range(0..half);
+            crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                &self.world().await,
+                self.position(),
+                amount,
+            )
+            .await;
+        }
         if kind == W::Merchant {
             self.send_offers().await;
         }
@@ -986,15 +1065,14 @@ fn payment(s: &ItemStack) -> bool {
             "iron_ingot" | "gold_ingot" | "emerald" | "diamond" | "netherite_ingot"
         )
 }
-fn renamed(slots: &[&mut Option<ItemStack>], name: Option<&str>) -> Option<ItemStack> {
-    if slots[1].is_some() {
-        return None;
-    }
-    let original = slots[0].as_ref()?;
-    let mut output = original.clone();
-    let name = name?.trim();
-    patch(&mut output, 5, (!name.is_empty()).then(|| plain_text(name)));
-    (output != *original).then_some(output)
+fn rename(name: Option<&str>) -> Option<Vec<u8>> {
+    name.map(|s| {
+        if s.trim().is_empty() {
+            vec![]
+        } else {
+            plain_text(s)
+        }
+    })
 }
 fn trade_result(slots: &[&mut Option<ItemStack>], state: &Local) -> Option<ItemStack> {
     let limit = pumpkin_config::advanced_config()
@@ -1003,6 +1081,15 @@ fn trade_result(slots: &[&mut Option<ItemStack>], state: &Local) -> Option<ItemS
     let (cost, result) = state.offers.get(state.trade)?;
     let used = state.uses.get(state.trade).copied().unwrap_or(0);
     let input = slots[0].as_ref()?;
-    (used < limit && slots[1].is_none() && input == cost && input.item_count >= cost.item_count)
+    (used < limit
+        && (if result.item.id == Item::ENCHANTED_BOOK.id {
+            slots[1]
+                .as_ref()
+                .is_some_and(|s| s.item.id == Item::BOOK.id && s.item_count > 0)
+        } else {
+            slots[1].is_none()
+        })
+        && input == cost
+        && input.item_count >= cost.item_count)
         .then(|| result.clone())
 }

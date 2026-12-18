@@ -28,6 +28,9 @@ static ENCHANTABILITY: LazyLock<std::collections::HashMap<String, i32>> = LazyLo
         .collect()
 });
 
+mod repair;
+pub(crate) use repair::{fishing_loot, librarian_book, repair};
+
 pub fn level(stack: &ItemStack, name: &str) -> u8 {
     let Some(id) = pumpkin_registry::SYNCED_REGISTRIES
         .enchantment
@@ -35,15 +38,23 @@ pub fn level(stack: &ItemStack, name: &str) -> u8 {
     else {
         return 0;
     };
-    let Some((_, bytes)) = stack.patch.added.iter().find(|(kind, _)| *kind == 10) else {
-        return 0;
-    };
-    bytes
-        .get(1..)
-        .unwrap_or_default()
-        .chunks_exact(2)
-        .find(|pair| pair[0] as usize == id)
-        .map_or(0, |pair| pair[1].min(10))
+    repair::entries(stack, 10)
+        .find(|&(key, _)| key == id)
+        .map_or(0, |(_, lvl)| lvl.min(10))
+}
+
+pub fn sensitive(entity: &str, enchant: &str) -> bool {
+    tagged(
+        "entity_type",
+        &format!("#minecraft:sensitive_to_{enchant}"),
+        entity.trim_start_matches("minecraft:"),
+    )
+}
+
+fn conflict(a: &str, b: &str) -> bool {
+    RULES[a]["exclusive_set"]
+        .as_str()
+        .is_some_and(|tag| tagged("enchantment", tag, b))
 }
 
 fn tagged(reg: &str, tag: &str, key: &str) -> bool {
@@ -56,7 +67,7 @@ fn tagged(reg: &str, tag: &str, key: &str) -> bool {
     }
 }
 
-fn roll(name: &str, cost: i32, seed: u64) -> Vec<(u8, u8)> {
+fn roll(name: &str, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
     let mut rng = StdRng::seed_from_u64(seed);
     let book = name == "book";
     let value = ENCHANTABILITY.get(name).copied().unwrap_or(0);
@@ -74,7 +85,15 @@ fn roll(name: &str, cost: i32, seed: u64) -> Vec<(u8, u8)> {
         .enumerate()
     {
         let rule = &RULES[key];
-        if !tagged("enchantment", "#minecraft:in_enchanting_table", key) {
+        if !tagged(
+            "enchantment",
+            if treasure {
+                "#minecraft:on_random_loot"
+            } else {
+                "#minecraft:in_enchanting_table"
+            },
+            key,
+        ) {
             continue;
         }
         let target = rule["primary_items"]
@@ -118,15 +137,10 @@ fn roll(name: &str, cost: i32, seed: u64) -> Vec<(u8, u8)> {
         if rng.gen_range(0..50) > power {
             break;
         }
-        let conflict = |a: &str, b: &str| {
-            RULES[a]["exclusive_set"]
-                .as_str()
-                .is_some_and(|tag| tagged("enchantment", tag, b))
-        };
         choices.retain(|c| c.0 != id && !conflict(key, c.2) && !conflict(c.2, key));
         power /= 2;
     }
-    if book && selected.len() > 1 {
+    if book && !treasure && selected.len() > 1 {
         selected.remove(rng.gen_range(0..selected.len()));
     }
     selected
@@ -208,7 +222,7 @@ impl Player {
                 if cost <= i as i32 {
                     continue;
                 }
-                let result = roll(name, cost, seed.wrapping_add(i as i32) as u64);
+                let result = roll(name, cost, seed.wrapping_add(i as i32) as u64, false);
                 let Some(&(preview, lvl)) = result.first() else {
                     continue;
                 };

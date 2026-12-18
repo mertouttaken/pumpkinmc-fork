@@ -335,7 +335,10 @@ impl Server {
         for (id, container) in open_containers.iter() {
             if container.is_location(location) {
                 if let Some(container_block) = container.get_block() {
-                    if container_block.id == block.id {
+                    if container_block.id == block.id
+                        || (container_block.name.ends_with("anvil")
+                            && block.name.ends_with("anvil"))
+                    {
                         log::debug!("Found matching container id: {id}");
                         matching_container_ids.push(*id as u32);
                     }

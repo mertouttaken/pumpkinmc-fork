@@ -63,7 +63,9 @@ impl Player {
             self.update_single_slot(&mut inv, slot, stack.clone()).await;
             drop(inv);
             self.shoot(stack.clone(), 1.).await;
-            self.wear(slot, &stack).await;
+            let wear = if level(&stack, "multishot") > 0 { 3 } else { 1 };
+            self.damage_matching_slot(slot, wear, false, Some(&stack))
+                .await;
             return;
         }
         if name != "trident" && !self.ammo(false).await {
@@ -117,6 +119,33 @@ impl Player {
             "trident" => {
                 let damage = super::survival::get_item_damage(&stack);
                 let limit = super::survival::durability_limit(&stack);
+                let riptide = level(&stack, "riptide");
+                if riptide > 0 {
+                    if ticks < 10 || limit.is_some_and(|max| damage >= max - 1) {
+                        return;
+                    }
+                    let world = self.world().await;
+                    let e = &self.living_entity.entity;
+                    let pos = e.block_pos.load();
+                    let rain = world.weather.lock().await.raining;
+                    if !world.get_block(&pos).await.is_ok_and(|b| b.name == "water")
+                        && !(rain && exposed(&world, pos).await)
+                    {
+                        return;
+                    }
+                    let yaw = f64::from(e.yaw.load()).to_radians();
+                    let pitch = f64::from(e.pitch.load()).to_radians();
+                    let speed = 0.75 * (1. + f64::from(riptide));
+                    self.survival.spin.store(20, Relaxed);
+                    e.set_velocity(Vector3::new(
+                        -yaw.sin() * pitch.cos() * speed,
+                        -pitch.sin() * speed + if e.on_ground.load(Relaxed) { 0.6 } else { 0. },
+                        yaw.cos() * pitch.cos() * speed,
+                    ))
+                    .await;
+                    self.wear(slot, &stack).await;
+                    return;
+                }
                 if ticks < 10
                     || limit.is_some_and(|max| damage >= max - 1)
                     || !self.consume_one(slot, &stack, None).await
@@ -185,6 +214,7 @@ impl Player {
             owner: self.entity_id(),
             player_owned: true,
             pickup: None,
+            effects: Default::default(),
             damage: if fire {
                 5.
             } else if wind {
@@ -209,12 +239,21 @@ impl Player {
         .await;
     }
     async fn shoot(&self, stack: ItemStack, power: f64) {
+        let multi = stack.item.id == Item::CROSSBOW.id && level(&stack, "multishot") > 0;
+        if multi {
+            for angle in [-10., 10.] {
+                self.launch(stack.clone(), power, angle).await;
+            }
+        }
+        self.launch(stack, power, 0.).await;
+    }
+    async fn launch(&self, stack: ItemStack, power: f64, angle: f64) {
         let world = self.world().await;
         let e = &self.living_entity.entity;
         let trident = stack.item.id == Item::TRIDENT.id;
         let crossbow = stack.item.id == Item::CROSSBOW.id;
         let pitch = f64::from(e.pitch.load()).to_radians();
-        let yaw = f64::from(e.yaw.load()).to_radians();
+        let yaw = (f64::from(e.yaw.load()) + angle).to_radians();
         let speed = if trident {
             2.5
         } else if crossbow {
@@ -252,7 +291,20 @@ impl Player {
                     }))
             .ceil() as f32
         };
-        let pickup = if self.gamemode.load() == GameMode::Creative || level(&stack, "infinity") > 0
+        let effects = ProjectileEffects {
+            punch: level(&stack, "punch"),
+            flame: level(&stack, "flame") > 0,
+            piercing: level(&stack, "piercing"),
+            impaling: level(&stack, "impaling"),
+            channeling: level(&stack, "channeling") > 0,
+            ..Default::default()
+        };
+        if effects.flame {
+            entity.set_on_fire(true).await;
+        }
+        let pickup = if angle != 0.
+            || self.gamemode.load() == GameMode::Creative
+            || level(&stack, "infinity") > 0
         {
             None
         } else if trident {
@@ -266,6 +318,7 @@ impl Player {
                 owner: self.entity_id(),
                 player_owned: true,
                 pickup,
+                effects,
                 damage,
                 age: AtomicU32::new(0),
             }))
@@ -287,7 +340,96 @@ fn angles(v: Vector3<f64>) -> (f32, f32) {
         v.y.atan2(v.x.hypot(v.z)).to_degrees() as f32,
     )
 }
+async fn exposed(w: &crate::world::World, p: BlockPos) -> bool {
+    w.get_top_block(pumpkin_util::math::vector2::Vector2::new(p.0.x, p.0.z))
+        .await
+        <= p.0.y
+}
+#[derive(Default)]
+pub(super) struct ProjectileEffects {
+    punch: u8,
+    flame: bool,
+    piercing: u8,
+    impaling: u8,
+    channeling: bool,
+    hits: std::sync::Mutex<Vec<i32>>,
+}
+impl ProjectileEffects {
+    fn fresh(&self, id: i32) -> bool {
+        !self.hits.lock().unwrap().contains(&id)
+    }
+    fn stops(&self, id: i32) -> bool {
+        let mut hits = self.hits.lock().unwrap();
+        hits.push(id);
+        hits.len() > usize::from(self.piercing)
+    }
+    async fn punch(&self, e: &Entity, v: Vector3<f64>) {
+        if self.punch > 0 {
+            let factor = 0.6 * f64::from(self.punch) / v.x.hypot(v.z).max(0.001);
+            e.set_velocity(e.velocity.load().add_raw(v.x * factor, 0.1, v.z * factor))
+                .await;
+        }
+    }
+    async fn channel(&self, w: &Arc<crate::world::World>, pos: Vector3<f64>) {
+        if !self.channeling
+            || !w.weather.lock().await.thundering
+            || !exposed(w, BlockPos::floored(pos.x, pos.y, pos.z)).await
+        {
+            return;
+        }
+        let bolt = w.create_entity(pos, EntityType::LIGHTNING_BOLT);
+        w.broadcast_packet_all(&bolt.create_spawn_packet()).await;
+        w.play_sound(
+            Sound::EntityLightningBoltThunder,
+            pumpkin_data::sound::SoundCategory::Weather,
+            &pos,
+        )
+        .await;
+        let targets: Vec<_> = w
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|e| {
+                e.get_living_entity().is_some()
+                    && e.get_entity().pos.load().squared_distance_to_vec(pos) < 9.
+            })
+            .cloned()
+            .collect();
+        for target in targets {
+            target.damage(5., DamageType::LIGHTNING_BOLT).await;
+            if let Some(l) = target.get_living_entity() {
+                l.ignite_mob(160).await;
+            }
+        }
+        if pumpkin_config::advanced_config().pvp.enabled
+            && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp
+        {
+            for player in w.get_nearby_players(pos, 3.).await.into_values() {
+                if matches!(
+                    player.gamemode.load(),
+                    GameMode::Survival | GameMode::Adventure
+                ) {
+                    player.damage(5., DamageType::LIGHTNING_BOLT).await;
+                    player.survival.fire_ticks.fetch_max(160, Relaxed);
+                }
+            }
+        }
+        let world = Arc::downgrade(w);
+        let id = bolt.entity_id;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            if let Some(w) = world.upgrade() {
+                w.broadcast_packet_all(&pumpkin_protocol::client::play::CRemoveEntities::new(&[
+                    id.into(),
+                ]))
+                .await;
+            }
+        });
+    }
+}
 pub(super) struct Shot {
+    pub(super) effects: ProjectileEffects,
     pub(super) entity: Entity,
     pub(super) owner: i32,
     pub(super) player_owned: bool,
@@ -381,27 +523,78 @@ impl EntityBase for Shot {
                 break;
             };
             if !state.collision_shapes.is_empty() {
+                let at = BlockPos::floored(next.x, next.y, next.z);
+                if (self.effects.flame || self.effects.channeling)
+                    && let Ok(b) = w.get_block(&at).await
+                {
+                    match b.name {
+                        "lightning_rod" => self.effects.channel(&w, next.add_raw(0., 1., 0.)).await,
+                        "tnt" if self.effects.flame => {
+                            crate::block::blocks::tnt::TNTBlock::prime(&w, &at).await;
+                        }
+                        "campfire" | "soul_campfire"
+                            if self.effects.flame
+                                && crate::block::fixtures::prop(&b, state.id, "waterlogged")
+                                    != "true" =>
+                        {
+                            let id =
+                                crate::block::fixtures::state(&b, state.id, &[("lit", "true")]);
+                            w.replace_block_state(
+                                &at,
+                                state.id,
+                                id,
+                                crate::world::BlockFlags::NOTIFY_ALL,
+                            )
+                            .await;
+                        }
+                        _ => {}
+                    }
+                }
+
                 stop = true;
                 break;
             }
             pos = next;
-            if let Some(target) = mobs
-                .iter()
-                .find(|e| e.get_entity().bounding_box.load().squared_magnitude(pos) < 0.04)
-            {
-                if player_owned
-                    && self.damage > 0.0
-                    && let Some(l) = target.get_living_entity()
+            if let Some(target) = mobs.iter().find(|e| {
+                self.effects.fresh(e.get_entity().entity_id)
+                    && e.get_entity().bounding_box.load().squared_magnitude(pos) < 0.04
+            }) {
+                let e = target.get_entity();
+                let bonus = if super::enchanting::sensitive(e.entity_type.resource_name, "impaling")
                 {
-                    l.player_hit_ticks.store(100, Relaxed);
+                    2.5 * f32::from(self.effects.impaling)
+                } else {
+                    0.
+                };
+                if target.damage(self.damage + bonus, kind).await {
+                    if let Some(l) = target.get_living_entity() {
+                        if player_owned {
+                            l.player_hit_ticks.store(100, Relaxed);
+                            let looting = if let Some(owner) = w.get_player_by_id(self.owner).await
+                            {
+                                owner.held_looting().await
+                            } else {
+                                0
+                            };
+                            l.looting.store(looting, Relaxed);
+                        }
+                        if self.effects.flame {
+                            l.ignite_mob(100).await;
+                        }
+                    }
+                    self.effects.punch(e, v).await;
                 }
-                target.damage(self.damage, kind).await;
+                self.effects.channel(&w, pos).await;
+                if !self.effects.stops(e.entity_id) {
+                    continue;
+                }
                 hit = true;
                 break;
             }
             if can_hit_players
                 && let Some(target) = players.values().find(|p| {
                     p.entity_id() != self.owner
+                        && self.effects.fresh(p.entity_id())
                         && matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
                         && p.living_entity
                             .entity
@@ -411,7 +604,26 @@ impl EntityBase for Shot {
                             < 0.04
                 })
             {
-                target.damage(self.damage, kind).await;
+                if target
+                    .take_hit(self.damage, kind, self.effects.piercing > 0)
+                    .await
+                {
+                    if self.effects.flame {
+                        target.survival.fire_ticks.fetch_max(100, Relaxed);
+                    }
+                    self.effects.punch(&target.living_entity.entity, v).await;
+                    if player_owned {
+                        if let Some(owner) = w.get_player_by_id(self.owner).await {
+                            target.thorns(owner.as_ref()).await;
+                        }
+                    } else if let Some(owner) = w.get_entity_by_id(self.owner).await {
+                        target.thorns(owner.as_ref()).await;
+                    }
+                }
+                self.effects.channel(&w, pos).await;
+                if !self.effects.stops(target.entity_id()) {
+                    continue;
+                }
                 hit = true;
                 break;
             }
@@ -550,7 +762,7 @@ impl EntityBase for Shot {
             }
             self.entity.remove().await;
             if let Some(stack) = self.pickup.clone()
-                && (!hit || stack.item.id == Item::TRIDENT.id)
+                && (!hit || self.effects.piercing > 0 || stack.item.id == Item::TRIDENT.id)
             {
                 if level(&stack, "loyalty") > 0
                     && let Some(owner) = w.get_player_by_id(self.owner).await

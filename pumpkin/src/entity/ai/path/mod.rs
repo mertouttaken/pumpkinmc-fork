@@ -48,6 +48,11 @@ impl Navigator {
         self.current_goal = Some(goal);
     }
 
+    pub(crate) fn slow_step(&mut self) {
+        if let Some(goal) = self.current_goal.as_mut() {
+            goal.speed *= 0.4;
+        }
+    }
     pub fn cancel(&mut self) {
         self.current_goal = None;
         self.waypoints.clear();

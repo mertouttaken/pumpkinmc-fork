@@ -237,6 +237,16 @@ impl Player {
             return Ok(());
         }
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
+        if opened_container.is_none()
+            && self.gamemode.load() != pumpkin_util::GameMode::Creative
+            && (SLOT_HELM..=SLOT_BOOT).contains(&(packet.slot as usize))
+            && self.inventory.lock().await.armor_slots()[packet.slot as usize - SLOT_HELM]
+                .is_some_and(|s| crate::entity::enchanting::level(s, "binding_curse") > 0)
+        {
+            self.set_container_content(None).await;
+            self.sync_cursor().await;
+            return Ok(());
+        }
         if let Some(menu) = opened_container.as_deref_mut()
             && let Some(mut state) = menu.furnace_state()
         {
@@ -272,10 +282,45 @@ impl Player {
                 return Ok(());
             }
         }
+        let mut used = false;
         if let Some(menu) = opened_container.as_deref_mut()
-            && self.special_click(menu, &click).await
+            && self.special_click(menu, &click, &mut used).await
         {
             self.set_container_content(Some(menu)).await;
+            self.sync_cursor().await;
+            drop(opened_container);
+            if used
+                && let Some(pos) = position
+                && rand::random::<f32>() < 0.12
+            {
+                use crate::block::fixtures::{prop, state};
+                use pumpkin_data::block::Block;
+                let world = self.world().await;
+                if let Ok((b, old)) = world.get_block_and_block_state(&pos).await {
+                    let next = match b.name {
+                        "anvil" => Block::CHIPPED_ANVIL,
+                        "chipped_anvil" => Block::DAMAGED_ANVIL,
+                        "damaged_anvil" => Block::AIR,
+                        _ => return Ok(()),
+                    };
+                    let id = if next.id == Block::AIR.id {
+                        next.default_state_id
+                    } else {
+                        state(
+                            &next,
+                            next.default_state_id,
+                            &[("facing", &prop(&b, old.id, "facing"))],
+                        )
+                    };
+                    if world
+                        .replace_block_state(&pos, old.id, id, crate::world::BlockFlags::NOTIFY_ALL)
+                        .await
+                        && next.id == Block::AIR.id
+                    {
+                        crate::block::blocks::close_workstations(&b, self, pos, server).await;
+                    }
+                }
+            }
             return Ok(());
         }
         if let Some(menu) = opened_container.as_deref_mut() {
@@ -838,6 +883,8 @@ impl Player {
         opened_container: Option<&mut Box<dyn Container>>,
         _slot: usize,
     ) -> Result<(), InventoryError> {
+        let container_is_player =
+            opened_container.is_none() && self.gamemode.load() != pumpkin_util::GameMode::Creative;
         let mut inventory = self.inventory().lock().await;
         let mut container = OptionallyCombinedContainer::new(&mut inventory, opened_container);
         let mut carried_item = self.carried_item.lock().await;
@@ -846,13 +893,23 @@ impl Player {
         };
 
         // Iterate directly over container slots to modify them in place'
+
         let output = match container.window_type() {
-            WindowType::Merchant | WindowType::Anvil | WindowType::Furnace => Some(2),
+            WindowType::Merchant
+            | WindowType::Grindstone
+            | WindowType::Anvil
+            | WindowType::Furnace => Some(2),
             WindowType::Crafter3x3 => Some(9),
             _ => container.crafting_output_slot(),
         };
         for (index, slot) in container.all_slots().into_vec().into_iter().enumerate() {
-            if Some(index) == output {
+            if Some(index) == output
+                || (container_is_player
+                    && (SLOT_HELM..=SLOT_BOOT).contains(&index)
+                    && slot
+                        .as_ref()
+                        .is_some_and(|s| crate::entity::enchanting::level(s, "binding_curse") > 0))
+            {
                 continue;
             }
             if let Some(itemstack) = slot {

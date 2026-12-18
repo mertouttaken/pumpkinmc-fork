@@ -20,6 +20,10 @@ use crate::{
 };
 
 pub struct SurvivalState {
+    pub spin: AtomicU8,
+    movement: AtomicU16,
+    last_step: std::sync::Mutex<Option<(BlockPos, f64, f64)>>,
+    pub(super) fast_moving: AtomicBool,
     pub air_supply: AtomicI16,
     pub drown_ticks: AtomicU8,
     pub fire_ticks: AtomicI16,
@@ -34,6 +38,10 @@ pub struct SurvivalState {
 impl Default for SurvivalState {
     fn default() -> Self {
         Self {
+            spin: AtomicU8::new(0),
+            movement: AtomicU16::new(u16::MAX),
+            last_step: Default::default(),
+            fast_moving: AtomicBool::new(false),
             air_supply: AtomicI16::new(300),
             drown_ticks: AtomicU8::new(0),
             fire_ticks: AtomicI16::new(0),
@@ -49,6 +57,8 @@ impl Default for SurvivalState {
 
 impl SurvivalState {
     pub fn reset(&self) {
+        self.spin.store(0, Relaxed);
+        self.movement.store(u16::MAX, Relaxed);
         self.air_supply.store(300, Relaxed);
         self.drown_ticks.store(0, Relaxed);
         self.fire_ticks.store(0, Relaxed);
@@ -308,10 +318,10 @@ impl Player {
             return;
         }
 
+        self.enchanted_movement().await;
         if gm == GameMode::Creative {
             return;
         }
-
         let world = self.world().await;
         let entity = &self.living_entity.entity;
         let sneaking = entity.sneaking.load(Relaxed);
@@ -511,10 +521,50 @@ impl Player {
         }
     }
 
+    pub(super) async fn held_looting(&self) -> u8 {
+        self.inventory
+            .lock()
+            .await
+            .held_item()
+            .map_or(0, |s| super::enchanting::level(s, "looting"))
+    }
+    pub(crate) async fn thorns(&self, attacker: &dyn EntityBase) {
+        let pieces: Vec<_> = self
+            .inventory
+            .lock()
+            .await
+            .armor_slots()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let stack = (*s)?;
+                let level = super::enchanting::level(stack, "thorns");
+                (level > 0 && rand::random::<f32>() < 0.15 * f32::from(level))
+                    .then(|| (i, stack.clone()))
+            })
+            .collect();
+        for (i, s) in pieces {
+            self.damage_matching_slot(pumpkin_inventory::player::SLOT_HELM + i, 2, true, Some(&s))
+                .await;
+            if attacker
+                .damage(f32::from(1 + rand::random::<u8>() % 4), DamageType::THORNS)
+                .await
+                && let Some(living) = attacker.get_living_entity()
+            {
+                living.player_hit_ticks.store(100, Relaxed);
+                living.looting.store(self.held_looting().await, Relaxed);
+            }
+        }
+    }
     /// Applies Fire Resistance immunity, Shield blocking, vanilla Armor + Toughness,
     /// Enchantment Protection Factor (EPF), and Resistance potion mitigation.
     /// Returns `None` if the damage was completely negated (blocked or immune).
-    pub async fn mitigate_damage(&self, mut amount: f32, damage_type: DamageType) -> Option<f32> {
+    pub async fn mitigate_damage(
+        &self,
+        mut amount: f32,
+        damage_type: DamageType,
+        piercing: bool,
+    ) -> Option<f32> {
         let cfg = &pumpkin_config::advanced_config().survival;
 
         // Fire Resistance immunity
@@ -529,7 +579,8 @@ impl Player {
         }
 
         // Shield blocking
-        if cfg.shield_blocking_enabled
+        if !piercing
+            && cfg.shield_blocking_enabled
             && self.survival.blocking.load(Relaxed)
             && self.survival.shield_cooldown_ticks.load(Relaxed) == 0
             && is_shield_blockable(damage_type)
@@ -941,4 +992,166 @@ pub(crate) fn durability_limit(stack: &pumpkin_world::item::ItemStack) -> Option
         .max_damage
         .filter(|d| *d > 0)
         .map(u32::from)
+}
+
+impl Player {
+    async fn enchanted_movement(&self) {
+        use super::enchanting::level;
+        use pumpkin_protocol::client::play::tracking::CAttributes;
+        let entity = &self.living_entity.entity;
+        let pos = self.position();
+        let at = BlockPos::floored(pos.x, pos.y - 0.1, pos.z);
+        let previous = self
+            .survival
+            .last_step
+            .lock()
+            .unwrap()
+            .replace((at, pos.x, pos.z));
+        let moved = previous.is_none_or(|(block, _, _)| block != at);
+        // Compare horizontal travel over a tick with ordinary walking speed.
+        self.survival.fast_moving.store(
+            previous.is_some_and(|(_, x, z)| (x - pos.x).hypot(z - pos.z) > 0.22),
+            Relaxed,
+        );
+        let (swift, depth, soul, frost, aqua) = {
+            let inv = self.inventory.lock().await;
+            let armor = inv.armor_slots();
+            let lvl = |i: usize, k| armor[i].map_or(0, |s| level(s, k));
+            (
+                lvl(2, "swift_sneak").min(3),
+                lvl(3, "depth_strider").min(3),
+                lvl(3, "soul_speed").min(3),
+                lvl(3, "frost_walker").min(2),
+                lvl(0, "aqua_affinity") > 0,
+            )
+        };
+        let world = self.world().await;
+        let soul = if soul > 0
+            && world
+                .get_block(&at)
+                .await
+                .is_ok_and(|b| matches!(b.name, "soul_sand" | "soul_soil"))
+        {
+            soul
+        } else {
+            0
+        };
+        let key = u16::from(swift)
+            | (u16::from(depth) << 2)
+            | (u16::from(soul) << 4)
+            | (u16::from(aqua) << 6);
+        if self.survival.movement.swap(key, Relaxed) != key {
+            let speed = if soul == 0 {
+                0.1
+            } else {
+                0.1 + 0.03 * (1. + 0.35 * f64::from(soul))
+            };
+            let props = [
+                (VarInt(21), speed, VarInt(0)),
+                (VarInt(20), if soul > 0 { 1. } else { 0. }, VarInt(0)),
+                (VarInt(25), 0.3 + 0.15 * f64::from(swift), VarInt(0)),
+                (VarInt(31), f64::from(depth) / 3., VarInt(0)),
+                (VarInt(28), if aqua { 1. } else { 0.2 }, VarInt(0)),
+            ];
+            self.client
+                .enqueue_packet(&CAttributes {
+                    id: self.entity_id().into(),
+                    count: props.len().into(),
+                    properties: &props,
+                })
+                .await;
+        }
+        if self
+            .survival
+            .spin
+            .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            let mut target = world
+                .entities
+                .read()
+                .await
+                .values()
+                .find(|t| {
+                    t.get_living_entity().is_some()
+                        && t.get_entity().bounding_box.load().squared_magnitude(pos) < 1.5
+                })
+                .cloned();
+            if target.is_none()
+                && world
+                    .gamerules
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pvp
+                && pumpkin_config::advanced_config().pvp.enabled
+            {
+                if let Some(other) =
+                    world
+                        .get_nearby_players(pos, 1.5)
+                        .await
+                        .into_values()
+                        .find(|p| {
+                            p.entity_id() != self.entity_id()
+                                && matches!(
+                                    p.gamemode.load(),
+                                    GameMode::Adventure | GameMode::Survival
+                                )
+                        })
+                {
+                    target = Some(other);
+                }
+            }
+            if let Some(target) = target {
+                self.survival.spin.store(0, Relaxed);
+                if target.damage(8., DamageType::PLAYER_ATTACK).await
+                    && let Some(player) =
+                        world.get_player_by_id(target.get_entity().entity_id).await
+                {
+                    player.thorns(self).await;
+                }
+            }
+        }
+        if !moved || !entity.on_ground.load(Relaxed) {
+            return;
+        }
+        if soul > 0 && rand::random::<f32>() < 0.04 {
+            self.damage_item_slot(pumpkin_inventory::player::SLOT_BOOT, 1, true)
+                .await;
+        }
+        if frost == 0 {
+            return;
+        }
+        let r = 2 + i32::from(frost);
+        for x in -r..=r {
+            for z in -r..=r {
+                if x * x + z * z > r * r {
+                    continue;
+                }
+                let p = BlockPos::new(at.0.x + x, at.0.y, at.0.z + z);
+                if world
+                    .get_block_state(&p)
+                    .await
+                    .is_ok_and(|s| s.id == Block::WATER.default_state_id)
+                    && world.get_block_state(&p.up()).await.is_ok_and(|s| s.air)
+                    && world
+                        .replace_block_state(
+                            &p,
+                            Block::WATER.default_state_id,
+                            Block::FROSTED_ICE.default_state_id,
+                            crate::world::BlockFlags::NOTIFY_ALL,
+                        )
+                        .await
+                {
+                    world
+                        .schedule_block_tick(
+                            &Block::FROSTED_ICE,
+                            p,
+                            60 + rand::random::<u16>() % 61,
+                            pumpkin_world::chunk::TickPriority::Normal,
+                        )
+                        .await;
+                }
+            }
+        }
+    }
 }

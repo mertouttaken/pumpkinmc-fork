@@ -44,9 +44,13 @@ impl AttackType {
             return Self::Critical;
         }
 
-        // TODO: movement speed check
-        if sword && is_strong {
-            // !is_crit, !is_knockback_hit, on_ground omitted
+        if sword
+            && is_strong
+            && !player
+                .survival
+                .fast_moving
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Self::Sweeping;
         }
 
@@ -59,8 +63,12 @@ pub async fn handle_knockback(attacker: &Entity, world: &World, victim: &Entity,
     if super::mob::walks(victim.entity_type) {
         let from = attacker.pos.load();
         let to = victim.pos.load();
-        // Sprint adds a second impulse after the base horizontal velocity is halved.
-        let push = if strength > 1.0 { 0.7 } else { 0.4 };
+        // Sprint and Knockback add a second impulse after halving the initial push.
+        let push = if strength > 1.0 {
+            0.2 + 0.5 * (strength - 1.0)
+        } else {
+            0.4
+        };
         victim.knockback(push, from.x - to.x, from.z - to.z);
     } else {
         let yaw = attacker.yaw.load().to_radians();
@@ -71,8 +79,11 @@ pub async fn handle_knockback(attacker: &Entity, world: &World, victim: &Entity,
     let victim_velocity = victim.velocity.load();
 
     let packet = CEntityVelocity::new(entity_id, victim_velocity);
-    let velocity = attacker.velocity.load();
-    attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
+    // Slow the attacker once for the primary hit, regardless of sweep target count.
+    if strength >= 1. {
+        let velocity = attacker.velocity.load();
+        attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
+    }
 
     // Server-simulated mobs must consume the impulse on their next tick.
     if !super::mob::walks(victim.entity_type) {

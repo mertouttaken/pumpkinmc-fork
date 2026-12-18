@@ -712,6 +712,7 @@ impl Goal for TargetGoal {
             .await
             && target.living_entity.health.load() > 0.0
         {
+            target.thorns(mob).await;
             match name {
                 "cave_spider" => {
                     target.receive_effect(EffectType::Poison, 140, 0, 1.0).await;
@@ -870,6 +871,7 @@ async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>, diff: &
             entity,
             owner: e.entity_id,
             pickup: None,
+            effects: Default::default(),
             damage,
             age: Default::default(),
         }))

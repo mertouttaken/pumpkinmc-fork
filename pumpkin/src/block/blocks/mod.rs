@@ -16,6 +16,7 @@ pub(crate) mod fence_gates;
 pub(crate) mod fences;
 pub(crate) mod fire;
 pub(crate) mod fluids;
+pub(crate) mod frosted_ice;
 pub(crate) mod furnace;
 pub(crate) mod jukebox;
 pub(crate) mod logs;

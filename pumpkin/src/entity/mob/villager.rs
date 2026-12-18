@@ -84,6 +84,9 @@ impl Profession {
 
     /// Returns dynamic profession trades unlocked up to `level` (1..=5).
     pub fn trades(self, level: u8) -> Vec<(ItemStack, ItemStack)> {
+        self.offers(level, Uuid::nil())
+    }
+    pub fn offers(self, level: u8, uuid: Uuid) -> Vec<(ItemStack, ItemStack)> {
         let mut out = Vec::with_capacity(8);
         match self {
             Self::Farmer => {
@@ -136,6 +139,9 @@ impl Profession {
                 out.push((
                     ItemStack::new(9, Item::EMERALD),
                     ItemStack::new(1, Item::BOOKSHELF),
+                ));
+                out.push(crate::entity::enchanting::librarian_book(
+                    uuid.as_u128() as u64
                 ));
                 if level >= 2 {
                     out.push((
@@ -621,7 +627,7 @@ impl RaidManager {
         let rec = self.villagers.get_mut(&uuid)?;
         if let Some((index, cost, result)) = trade {
             // Open menus are snapshots. Revalidate the shared offer before taking payment.
-            let offers = rec.profession.trades(Self::level_for_xp(rec.xp));
+            let offers = rec.profession.offers(Self::level_for_xp(rec.xp), uuid);
             let (price, reward) = offers.get(index)?;
             let used = rec.uses.get_mut(index)?;
             if *used

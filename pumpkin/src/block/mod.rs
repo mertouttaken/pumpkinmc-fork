@@ -72,6 +72,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
         "beacon",
         "anvil",
         "chipped_anvil",
+        "grindstone",
         "damaged_anvil",
     ] {
         manager.register(blocks::chest::StorageBlock(name));
@@ -93,6 +94,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(FireBlock);
     manager.register(LeverBlock);
     manager.register(DirtPathBlock);
+    manager.register(blocks::frosted_ice::FrostedIce);
     manager.register(FarmLandBlock);
     manager.register(RedstoneWireBlock);
     manager.register(RedstoneBlock);

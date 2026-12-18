@@ -58,7 +58,7 @@ pub struct Offer {
     pub quantity: VarInt,
     pub components: VarInt,
     pub result: Slot,
-    pub second_payment: bool,
+    pub second_payment: Option<(VarInt, VarInt, VarInt)>,
     pub disabled: bool,
     pub uses: i32,
     pub limit: i32,

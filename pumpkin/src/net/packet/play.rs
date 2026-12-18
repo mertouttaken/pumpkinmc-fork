@@ -2125,6 +2125,7 @@ impl Player {
                             | "anvil"
                             | "chipped_anvil"
                             | "damaged_anvil"
+                            | "grindstone"
                             | "beacon"
                             | "smithing_table"
                             | "cartography_table"
@@ -2165,6 +2166,7 @@ impl Player {
                             | "anvil"
                             | "chipped_anvil"
                             | "damaged_anvil"
+                            | "grindstone"
                     )
                 }) || view.get_block().is_none()
                 {

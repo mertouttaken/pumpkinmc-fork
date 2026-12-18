@@ -483,11 +483,28 @@ impl Player {
         let mace_density = item_slot.map_or(0, |s| super::enchanting::level(s, "density"));
         let mace_breach = item_slot.map_or(0, |s| super::enchanting::level(s, "breach"));
         let mace_wind_burst = item_slot.map_or(0, |s| super::enchanting::level(s, "wind_burst"));
+        let enchant = |name| {
+            weapon
+                .as_ref()
+                .map_or(0, |s| super::enchanting::level(s, name))
+        };
+        let target = victim_entity.entity_type.resource_name;
+        let bane = if super::enchanting::sensitive(target, "bane_of_arthropods") {
+            enchant("bane_of_arthropods")
+        } else {
+            0
+        };
+        let mut extra = 2.5 * f64::from(bane);
+        for name in ["impaling", "smite"] {
+            if super::enchanting::sensitive(target, name) {
+                extra += 2.5 * f64::from(enchant(name));
+            }
+        }
         // Get the attack damage
         if let Some(item_stack) = item_slot {
             let sharp = super::enchanting::level(item_stack, "sharpness");
             if sharp > 0 {
-                add_damage += 0.5 + 0.5 * f64::from(sharp);
+                extra += 0.5 + 0.5 * f64::from(sharp);
             }
             // TODO: this should be cached in memory
             if let Some(modifiers) = &item_stack.item.components.attribute_modifiers {
@@ -518,12 +535,12 @@ impl Player {
             .store(0, std::sync::atomic::Ordering::Relaxed);
 
         // Only reduce attack damage if in cooldown
-        // TODO: Enchantments are reduced in the same way, just without the square.
+        // Enchantment damage scales linearly with charge.
         if attack_cooldown_progress < 1.0 {
             damage_multiplier = 0.2 + attack_cooldown_progress.powi(2) * 0.8;
         }
         // Modify the added damage based on the multiplier.
-        let mut damage = base_damage + add_damage * damage_multiplier;
+        let mut damage = (base_damage + add_damage) * damage_multiplier;
 
         let pos = victim_entity.pos.load();
 
@@ -533,6 +550,7 @@ impl Player {
             damage *= 1.5;
         }
 
+        damage += extra * attack_cooldown_progress;
         // Vanilla 1.21.4 Mace smash attack when falling > 1.5 blocks.
         let mut mace_smash = false;
         let mut mace_fall = 0.0f32;
@@ -590,18 +608,79 @@ impl Player {
             return;
         }
 
-        if victim.get_living_entity().is_some() {
+        if let Some(living) = victim.get_living_entity() {
+            living.looting.store(enchant("looting"), Ordering::Relaxed);
+            if bane > 0 {
+                let duration = 20 + rand::random::<u8>() % (10 * bane + 1);
+                living.bane_ticks.fetch_max(duration, Ordering::Relaxed);
+            }
+            let ticks = u16::from(enchant("fire_aspect")) * 80;
+            if let Some(player) = world.get_player_by_id(victim_entity.entity_id).await {
+                player
+                    .survival
+                    .fire_ticks
+                    .fetch_max(ticks as i16, Ordering::Relaxed);
+                player.thorns(self).await;
+            } else if ticks > 0 {
+                living.ignite_mob(ticks).await;
+            }
+
             if weapon_wear > 0 {
                 self.damage_matching_slot(main_slot, weapon_wear, false, weapon.as_ref())
                     .await;
             }
             self.enter_combat().await;
-            let mut knockback_strength = 1.0;
+            let mut knockback_strength = 1.0 + f64::from(enchant("knockback"));
             player_attack_sound(&pos, &world, attack_type).await;
             match attack_type {
                 AttackType::Knockback => knockback_strength += 1.0,
                 AttackType::Sweeping => {
                     combat::spawn_sweep_particle(attacker_entity, &world, &pos).await;
+                    let level = f64::from(enchant("sweeping_edge"));
+                    let aoe =
+                        (1. + (base_damage + add_damage).max(0.) * level / (level + 1.)) as f32;
+                    let mut nearby: Vec<Arc<dyn EntityBase>> = world
+                        .entities
+                        .read()
+                        .await
+                        .values()
+                        .filter(|t| {
+                            t.get_living_entity().is_some()
+                                && t.get_entity().pos.load().squared_distance_to_vec(pos) < 4.
+                        })
+                        .cloned()
+                        .collect();
+                    if pvp_enabled && config.enabled {
+                        for player in world.get_nearby_players(pos, 2.).await.into_values() {
+                            if matches!(
+                                player.gamemode.load(),
+                                GameMode::Survival | GameMode::Adventure
+                            ) {
+                                nearby.push(player);
+                            }
+                        }
+                    }
+                    for other in nearby {
+                        let ent = other.get_entity();
+                        if ent.entity_id == attacker_entity.entity_id
+                            || ent.entity_id == victim_entity.entity_id
+                            || ent.pos.load().squared_distance_to_vec(self.position()) >= 9.
+                            || (ent.pos.load().y - pos.y).abs() > 1.0
+                        {
+                            continue;
+                        }
+                        if other.damage(aoe, DamageType::PLAYER_ATTACK).await {
+                            if let Some(l) = other.get_living_entity() {
+                                l.looting.store(enchant("looting"), Ordering::Relaxed);
+                            }
+                            if let Some(player) = world.get_player_by_id(ent.entity_id).await {
+                                player.thorns(self).await;
+                            }
+                            if config.knockback {
+                                combat::handle_knockback(attacker_entity, &world, ent, 0.8).await;
+                            }
+                        }
+                    }
                 }
                 _ => {}
             };
@@ -1343,6 +1422,9 @@ impl Player {
             let origin = self.living_entity.entity.pos.load();
             let drop_pos = Vector3::new(origin.x, origin.y + 0.5, origin.z);
             for stack in dropped_stacks {
+                if super::enchanting::level(&stack, "vanishing_curse") > 0 {
+                    continue;
+                }
                 let entity = world.create_entity(drop_pos, EntityType::ITEM);
                 let item = Arc::new(ItemEntity::from_stack(entity, stack).await);
                 item.get_entity()
@@ -1509,7 +1591,23 @@ impl Player {
             };
             speed *= fatigue_speed;
         }
-        // TODO: Handle when in water
+        let pos = self.position();
+        let height = if self.living_entity.entity.sneaking.load(Ordering::Relaxed) {
+            1.27
+        } else {
+            1.62
+        };
+        if self
+            .world()
+            .await
+            .get_block(&BlockPos::floored(pos.x, pos.y + height, pos.z))
+            .await
+            .is_ok_and(|b| b.name == "water")
+            && !self.inventory.lock().await.armor_slots()[0]
+                .is_some_and(|s| super::enchanting::level(s, "aqua_affinity") > 0)
+        {
+            speed /= 5.;
+        }
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
             speed /= 5.0;
         }
@@ -2000,9 +2098,13 @@ impl NBTStorage for PlayerInventory {
     }
 }
 
-#[async_trait]
-impl EntityBase for Player {
-    async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
+impl Player {
+    pub(super) async fn take_hit(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        piercing: bool,
+    ) -> bool {
         let world = self.world().await;
         {
             let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
@@ -2030,7 +2132,7 @@ impl EntityBase for Player {
         {
             return false;
         }
-        let Some(mitigated) = self.mitigate_damage(amount, damage_type).await else {
+        let Some(mitigated) = self.mitigate_damage(amount, damage_type, piercing).await else {
             return false;
         };
         if mitigated <= 0.0 {
@@ -2076,7 +2178,12 @@ impl EntityBase for Player {
         }
         result
     }
-
+}
+#[async_trait]
+impl EntityBase for Player {
+    async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
+        self.take_hit(amount, damage_type, false).await
+    }
     fn get_entity(&self) -> &Entity {
         &self.living_entity.entity
     }
