@@ -83,9 +83,17 @@ pub async fn try_fall(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     {
         return;
     }
-    world
-        .set_block_state(pos, Block::AIR.default_state_id, BlockFlags::NOTIFY_ALL)
-        .await;
+    if !world
+        .replace_block_state(
+            pos,
+            current_state.id,
+            Block::AIR.default_state_id,
+            BlockFlags::NOTIFY_ALL,
+        )
+        .await
+    {
+        return;
+    }
     let spawn_pos = pumpkin_util::math::vector3::Vector3::new(
         f64::from(pos.0.x) + 0.5,
         f64::from(pos.0.y),

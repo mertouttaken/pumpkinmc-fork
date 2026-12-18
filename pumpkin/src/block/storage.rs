@@ -35,12 +35,19 @@ fn transfer(src: &mut dyn Container, dst: &mut dyn Container) -> bool {
     } else {
         usize::MAX
     };
+    let disabled = dst.disabled_slots();
     let mut targets = dst.all_slots();
     for s in src.all_slots().iter_mut().take(src_limit) {
         let Some(item) = s.as_mut() else {
             continue;
         };
-        for t in targets.iter_mut().take(dst_limit) {
+        if item.item_count == 0 {
+            continue;
+        }
+        for (index, t) in targets.iter_mut().take(dst_limit).enumerate() {
+            if index < 9 && disabled & (1 << index) != 0 {
+                continue;
+            }
             if let Some(d) = t.as_mut() {
                 if d != item || d.item_count >= d.item.components.max_stack_size {
                     continue;
@@ -61,47 +68,55 @@ fn transfer(src: &mut dyn Container, dst: &mut dyn Container) -> bool {
     false
 }
 impl World {
-    pub async fn ensure_storage(
-        self: &Arc<Self>,
-        server: &Server,
-        pos: BlockPos,
-        b: &Block,
-    ) -> u64 {
+    pub async fn ensure_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) -> Option<u64> {
         let mut all = self.open_containers.write().await;
+        if self.get_block(&pos).await.ok()?.id != b.id {
+            return None;
+        }
         if let Some((&id, _)) = all
             .iter()
             .find(|(_, c)| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))
         {
-            return id;
+            return Some(id);
         }
-        let id = u64::from(server.new_container_id());
-        if b.name.ends_with("shulker_box") {
+        let id = u64::from(
+            self.container_id
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        );
+        if b.name.ends_with("shulker_box") || b.name == "barrel" {
             all.insert(
                 id,
                 OpenContainer::restored(Chest::default(), pos, b.clone()),
             );
-            return id;
+            return Some(id);
+        }
+        if matches!(b.name, "furnace" | "smoker" | "blast_furnace") {
+            all.insert(
+                id,
+                OpenContainer::restored(pumpkin_inventory::Furnace::default(), pos, b.clone()),
+            );
+            return Some(id);
         }
         if b.name == "hopper" {
             all.insert(
                 id,
                 OpenContainer::restored(Hopper::default(), pos, b.clone()),
             );
-            return id;
+            return Some(id);
         }
         if matches!(b.name, "dispenser" | "dropper") {
             all.insert(
                 id,
                 OpenContainer::restored(Dispenser::default(), pos, b.clone()),
             );
-            return id;
+            return Some(id);
         }
         if b.name == "crafter" {
             all.insert(
                 id,
                 OpenContainer::restored(Crafter::default(), pos, b.clone()),
             );
-            return id;
+            return Some(id);
         }
         let facing = prop(
             b,
@@ -165,7 +180,7 @@ impl World {
                 OpenContainer::restored(Chest::default(), pos, b.clone()),
             );
         }
-        id
+        Some(id)
     }
     pub async fn open_storage(
         self: &Arc<Self>,
@@ -174,7 +189,9 @@ impl World {
         b: &Block,
         pos: BlockPos,
     ) {
-        let id = self.ensure_storage(server, pos, b).await;
+        let Some(id) = self.ensure_storage(pos, b).await else {
+            return;
+        };
         let mut views = self.open_containers.write().await;
         let Some(view) = views.get_mut(&id) else {
             return;
@@ -224,9 +241,12 @@ impl World {
         };
         let view = all.remove(&id).unwrap();
         let mut items = view.snapshot_slots().await;
+        if b.name == "crafter" {
+            items.truncate(9); // The result is a preview, never inventory.
+        }
         let mut reset = None;
         if let (Some(first), Some(last)) = (view.get_location(), view.second) {
-            let mut other = items.split_off(27);
+            let mut other = items.split_off(27.min(items.len()));
             if pos == last {
                 std::mem::swap(&mut items, &mut other);
             }
@@ -270,7 +290,7 @@ impl World {
             super::drop_stack(self, &pos, item).await;
         }
     }
-    pub async fn tick_hoppers(self: &Arc<Self>, server: &Server, limit: usize) {
+    pub async fn tick_hoppers(self: &Arc<Self>, limit: usize) {
         let mut edges = std::collections::HashSet::new();
         let positions: Vec<_> = self
             .open_containers
@@ -292,10 +312,16 @@ impl World {
                 if let Ok(target) = self.get_block(&p).await
                     && matches!(
                         target.name,
-                        "chest" | "trapped_chest" | "hopper" | "dispenser" | "dropper" | "crafter"
+                        "chest"
+                            | "trapped_chest"
+                            | "hopper"
+                            | "barrel"
+                            | "dispenser"
+                            | "dropper"
+                            | "crafter"
                     )
                 {
-                    self.ensure_storage(server, p, &target).await;
+                    self.ensure_storage(p, &target).await;
                 }
             }
             for (from, to) in [(pos, output), (pos.up(), pos)] {

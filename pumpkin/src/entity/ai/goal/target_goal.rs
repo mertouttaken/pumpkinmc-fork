@@ -4,7 +4,6 @@ use crate::{
     world::World,
 };
 use async_trait::async_trait;
-use pumpkin_config::BASIC_CONFIG;
 use pumpkin_data::damage::DamageType;
 use pumpkin_protocol::client::play::{Animation, CEntityAnimation, CEntityVelocity};
 use pumpkin_util::{
@@ -867,6 +866,7 @@ async fn shoot(mob: &MobEntity, eye: Vector3<f64>, target: Vector3<f64>, diff: &
     );
     world
         .spawn_entity(Arc::new(crate::entity::shots::Shot {
+            player_owned: false,
             entity,
             owner: e.entity_id,
             pickup: None,
@@ -895,11 +895,19 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
             let exposure = 1. - (pos.squared_distance_to_vec(p.position()).sqrt() / 6.) as f32;
             let damage = (21. * (exposure * exposure + exposure) + 1.).floor();
             p.damage(
-                scaled_damage(damage, &BASIC_CONFIG.default_difficulty),
+                scaled_damage(damage, &world.current_difficulty()),
                 DamageType::EXPLOSION,
             )
             .await;
         }
+    }
+    if !world
+        .gamerules
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .mob_griefing
+    {
+        return;
     }
     // The block explosion routine assumes all sampled heights are in bounds.
     if world

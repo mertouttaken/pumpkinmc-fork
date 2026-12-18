@@ -5,8 +5,8 @@ use crate::server::Server;
 use async_trait::async_trait;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_config::advanced_config;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EffectType, EntityStatus};
-use pumpkin_data::{damage::DamageType, sound::Sound};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::client::play::{CHurtAnimation, CTakeItemEntity};
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -137,9 +137,16 @@ impl LivingEntity {
         source: Option<&Entity>,
         cause: Option<&Entity>,
     ) -> bool {
+        let Some(amount) = self.adjust_damage(amount, damage_type).await else {
+            return false;
+        };
+        self.apply_damage(amount, damage_type, position, source, cause)
+            .await
+    }
+    async fn adjust_damage(&self, amount: f32, damage_type: DamageType) -> Option<f32> {
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type) {
-            return false;
+            return None;
         }
 
         let effects = self.active_effects.lock().await;
@@ -152,14 +159,27 @@ impl LivingEntity {
             ]
             .contains(&damage_type)
         {
-            return false;
+            return None;
         }
         let amount = if let Some(res) = effects.get(&EffectType::Resistance) {
             amount * (1.0 - 0.2 * (1.0 + f32::from(res.amplifier))).max(0.)
         } else {
             amount
         };
-        drop(effects);
+        Some(amount)
+    }
+
+    async fn apply_damage(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&Entity>,
+        cause: Option<&Entity>,
+    ) -> bool {
+        if !amount.is_finite() || amount <= 0.0 || self.health.load() <= 0.0 {
+            return false;
+        }
         self.entity
             .world
             .read()
@@ -209,64 +229,51 @@ impl LivingEntity {
         effects.get(&effect).cloned()
     }
 
-    /// Returns if the entity was damaged or not
-    pub fn check_damage(&self, amount: f32) -> bool {
-        let regen = self
+    /// A stronger hit during hurt immunity only deals the excess damage.
+    pub(super) fn damage_after_cooldown(&self, amount: f32) -> Option<f32> {
+        if !amount.is_finite() || amount <= 0.0 || self.health.load() <= 0.0 {
+            return None;
+        }
+        let recent = self
             .time_until_regen
-            .load(std::sync::atomic::Ordering::Relaxed);
-
-        let last_damage = self.last_damage_taken.load();
-        // TODO: check if bypasses iframe
-        if regen > 10 {
-            if amount <= last_damage {
-                return false;
-            }
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 10;
+        let previous = if recent {
+            self.last_damage_taken.load()
         } else {
+            0.0
+        };
+        if amount <= previous {
+            return None;
+        }
+        if !recent {
             self.time_until_regen
                 .store(20, std::sync::atomic::Ordering::Relaxed);
         }
-
         self.last_damage_taken.store(amount);
-        amount > 0.0
+        Some(amount - previous)
     }
 
-    pub async fn update_fall_distance(
-        &self,
-        height_difference: f64,
-        ground: bool,
-        dont_damage: bool,
-    ) {
-        if ground {
-            let fall_distance = self.fall_distance.swap(0.0);
-            if fall_distance <= 0.0 || dont_damage {
-                return;
-            }
-
-            let safe_fall_distance = 3.0;
-            let mut damage = fall_distance - safe_fall_distance;
-            damage = (damage).round();
-            if !self.check_damage(damage) {
-                return;
-            }
-
+    // Player mitigation, absorption and hurt cooldown have already been applied.
+    pub(super) async fn apply_player_damage(&self, amount: f32, damage_type: DamageType) -> bool {
+        if !self
+            .apply_damage(amount, damage_type, None, None, None)
+            .await
+        {
+            return false;
+        }
+        if advanced_config().pvp.hurt_animation {
             self.entity
-                .play_sound(Self::get_fall_sound(fall_distance as i32))
+                .world
+                .read()
+                .await
+                .broadcast_packet_all(&CHurtAnimation::new(
+                    VarInt(self.entity.entity_id),
+                    self.entity.yaw.load(),
+                ))
                 .await;
-            // TODO: Play block fall sound
-            self.damage(damage, DamageType::FALL).await; // Fall
-        } else if height_difference < 0.0 {
-            let distance = self.fall_distance.load();
-            self.fall_distance
-                .store(distance - (height_difference as f32));
         }
-    }
-
-    fn get_fall_sound(distance: i32) -> Sound {
-        if distance > 4 {
-            Sound::EntityGenericBigFall
-        } else {
-            Sound::EntityGenericSmallFall
-        }
+        true
     }
 
     /// Kills the Entity
@@ -301,7 +308,9 @@ impl EntityBase for LivingEntity {
             self.time_until_regen
                 .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         }
-        if self.health.load() <= 0.0 {
+        if self.health.load() <= 0.0
+            && self.entity.entity_type != pumpkin_data::entity::EntityType::PLAYER
+        {
             let time = self
                 .death_time
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -318,14 +327,18 @@ impl EntityBase for LivingEntity {
         }
     }
     async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
-        let world = self.entity.world.read().await;
-        if !self.check_damage(amount) {
+        let world = self.entity.world.read().await.clone();
+        let Some(amount) = self
+            .adjust_damage(amount, damage_type)
+            .await
+            .and_then(|a| self.damage_after_cooldown(a))
+        else {
             return false;
-        }
+        };
         let config = &advanced_config().pvp;
 
         if !self
-            .damage_with_context(amount, damage_type, None, None, None)
+            .apply_damage(amount, damage_type, None, None, None)
             .await
         {
             return false;

@@ -134,11 +134,20 @@ impl EntityBase for ExperienceOrbEntity {
     }
 
     async fn on_player_collision(&self, player: Arc<Player>) {
+        if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+            || player.living_entity.health.load() <= 0.0
+        {
+            return;
+        }
         let mut delay = player.experience_pick_up_delay.lock().await;
         if *delay == 0 {
-            *delay = 2;
-            player.living_entity.pickup(&self.entity, 1).await;
             let raw_xp = self.amount.swap(0, std::sync::atomic::Ordering::Relaxed) as i32;
+            if raw_xp <= 0 {
+                return;
+            }
+            *delay = 2;
+            drop(delay);
+            player.living_entity.pickup(&self.entity, 1).await;
             let remaining_xp = player.apply_mending(raw_xp).await;
             if remaining_xp > 0 {
                 player.add_experience_points(remaining_xp).await;

@@ -72,6 +72,11 @@ impl Explosion {
 
     pub async fn explode(&self, server: &Server, world: &Arc<World>) {
         let blocks = self.get_blocks_to_destroy(world).await;
+        let drops = world
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_tile_drops;
         // TODO: Entity damage, fire
         for pos in blocks {
             let Ok((block, block_state)) = world.get_block_and_block_state(&pos).await else {
@@ -84,9 +89,14 @@ impl Explosion {
 
             let pumpkin_block = server.block_registry.get_pumpkin_block(&block);
 
-            world.set_block_state(&pos, 0, BlockFlags::NOTIFY_ALL).await;
+            if !world
+                .replace_block_state(&pos, block_state.id, 0, BlockFlags::NOTIFY_ALL)
+                .await
+            {
+                continue;
+            }
 
-            if pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
+            if drops && pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
                 drop_loot(world, &block, &pos, false, block_state.id).await;
             }
             if let Some(pumpkin_block) = pumpkin_block {

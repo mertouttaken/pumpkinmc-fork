@@ -13,6 +13,8 @@ struct SavedFurnace {
     #[serde(default)]
     second: Option<[i32; 3]>,
     block: String,
+    #[serde(default)]
+    disabled: u16,
     slots: Vec<Option<(String, u8)>>,
     #[serde(default)]
     brew: (i16, i16, u16),
@@ -30,6 +32,11 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
     let mut seen = std::collections::HashSet::new();
     for record in records {
         let [x, y, z] = record.pos;
+        if let Some(second) = record.second
+            && (!matches!(record.block.as_str(), "chest" | "trapped_chest") || !seen.insert(second))
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if (!record.block.ends_with("shulker_box")
             && !matches!(
                 record.block.as_str(),
@@ -43,6 +50,7 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
                     | "brewing_stand"
                     | "dropper"
                     | "dispenser"
+                    | "crafter"
             ))
             || !seen.insert(record.pos)
         {
@@ -71,6 +79,10 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
                 }
             }
             drop(slots);
+            if block.name == "crafter" {
+                *storage.all_slots()[9] = None;
+                storage.set_disabled_slots(record.disabled);
+            }
             let mut view = OpenContainer::restored(storage, pos, block);
             let (fuel, ticks, ingredient) = record.brew;
             view.brew =
@@ -93,6 +105,7 @@ pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
             "barrel" => restore::<Chest>(record, pos, block)?,
             "brewing_stand" => restore::<BrewingStand>(record, pos, block)?,
             "dropper" | "dispenser" => restore::<Dispenser>(record, pos, block)?,
+            "crafter" => restore::<pumpkin_inventory::Crafter>(record, pos, block)?,
             _ => restore::<Furnace>(record, pos, block)?,
         };
         view.second = second;
@@ -120,13 +133,20 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
                     | "brewing_stand"
                     | "dropper"
                     | "dispenser"
+                    | "crafter"
             )
         {
             continue;
         }
-        let items = container.snapshot_slots().await;
+        let mut items = container.snapshot_slots().await;
+        if block.name == "crafter" {
+            items.resize(9, None);
+            items.push(None);
+        }
+        let disabled = container.contents().lock().await.disabled_slots();
         let state = *container.brew.lock().await;
-        if state.fuel == 0
+        if disabled == 0
+            && state.fuel == 0
             && items.iter().all(Option::is_none)
             && !block.name.ends_with("shulker_box")
             && !matches!(block.name, "chest" | "trapped_chest" | "hopper")
@@ -134,6 +154,7 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
             continue;
         }
         records.push(SavedFurnace {
+            disabled,
             second: container.second.map(|p| [p.0.x, p.0.y, p.0.z]),
             brew: (state.fuel, state.ticks, state.ingredient),
             pos: [pos.0.x, pos.0.y, pos.0.z],

@@ -19,55 +19,9 @@ pub struct Draw {
     stack: ItemStack,
     started: i32,
 }
-fn damage_data(stack: &mut ItemStack, max: u32) -> bool {
-    let old = stack.patch.added.iter().find(|v| v.0 == 3).map_or(0, |v| {
-        v.1.iter()
-            .take(5)
-            .enumerate()
-            .fold(0u32, |d, (i, b)| d | (u32::from(b & 127) << (i * 7)))
-    });
-    let mut n = old.saturating_add(1);
-    if n >= max {
-        return true;
-    }
-    let mut buf = vec![];
-    while n >= 128 {
-        buf.push((n as u8) | 128);
-        n >>= 7;
-    }
-    buf.push(n as u8);
-    stack.patch.added.retain(|v| v.0 != 3);
-    stack.patch.added.push((3, buf));
-    false
-}
 impl Player {
-    pub async fn wear(&self, slot: usize, stack: &ItemStack, max: u32) {
-        if self.gamemode.load() == GameMode::Creative
-            || rand::random::<u8>() % (1 + level(stack, "unbreaking")) != 0
-        {
-            return;
-        }
-        let mut broke = false;
-        let mut inv = self.inventory.lock().await;
-        if let Ok(s) = inv.get_slot(slot)
-            && s.as_ref() == Some(stack)
-            && damage_data(s.as_mut().unwrap(), max)
-        {
-            *s = None;
-            broke = true;
-        }
-        drop(inv);
-        self.send_inventory().await;
-        if broke {
-            self.world()
-                .await
-                .play_sound(
-                    Sound::EntityItemBreak,
-                    pumpkin_data::sound::SoundCategory::Players,
-                    &self.position(),
-                )
-                .await;
-        }
+    pub async fn wear(&self, slot: usize, stack: &ItemStack) {
+        self.damage_matching_slot(slot, 1, false, Some(stack)).await;
     }
     async fn ammo(&self, consume: bool) -> bool {
         if self.gamemode.load() == GameMode::Creative {
@@ -109,7 +63,7 @@ impl Player {
             self.update_single_slot(&mut inv, slot, stack.clone()).await;
             drop(inv);
             self.shoot(stack.clone(), 1.).await;
-            self.wear(slot, &stack, 465).await;
+            self.wear(slot, &stack).await;
             return;
         }
         if name != "trident" && !self.ammo(false).await {
@@ -161,11 +115,19 @@ impl Player {
                 self.update_single_slot(&mut inv, slot, stack).await;
             }
             "trident" => {
-                if ticks < 10 || !self.consume_one(slot, &stack, None).await {
+                let damage = super::survival::get_item_damage(&stack);
+                let limit = super::survival::durability_limit(&stack);
+                if ticks < 10
+                    || limit.is_some_and(|max| damage >= max - 1)
+                    || !self.consume_one(slot, &stack, None).await
+                {
                     return;
                 }
-                if self.gamemode.load() != GameMode::Creative && damage_data(&mut stack, 250) {
-                    return;
+                if self.gamemode.load() != GameMode::Creative
+                    && limit.is_some()
+                    && rand::random::<u16>() % (u16::from(level(&stack, "unbreaking")) + 1) == 0
+                {
+                    super::survival::set_item_damage(&mut stack, damage + 1);
                 }
                 self.shoot(stack, 1.).await;
             }
@@ -176,7 +138,7 @@ impl Player {
                     return;
                 }
                 self.shoot(stack.clone(), power).await;
-                self.wear(slot, &stack, 384).await;
+                self.wear(slot, &stack).await;
             }
         }
     }
@@ -221,6 +183,7 @@ impl Player {
         w.spawn_entity(Arc::new(Shot {
             entity,
             owner: self.entity_id(),
+            player_owned: true,
             pickup: None,
             damage: if fire {
                 5.
@@ -301,6 +264,7 @@ impl Player {
             .spawn_entity(Arc::new(Shot {
                 entity,
                 owner: self.entity_id(),
+                player_owned: true,
                 pickup,
                 damage,
                 age: AtomicU32::new(0),
@@ -326,6 +290,7 @@ fn angles(v: Vector3<f64>) -> (f32, f32) {
 pub(super) struct Shot {
     pub(super) entity: Entity,
     pub(super) owner: i32,
+    pub(super) player_owned: bool,
     pub(super) pickup: Option<ItemStack>,
     pub(super) damage: f32,
     pub(super) age: AtomicU32,
@@ -371,7 +336,9 @@ impl EntityBase for Shot {
             self.entity.entity_type,
             EntityType::EGG | EntityType::SNOWBALL | EntityType::ENDER_PEARL
         );
-        let kind = if fire {
+        let kind = if self.entity.entity_type == EntityType::WIND_CHARGE {
+            DamageType::THROWN
+        } else if fire {
             DamageType::FIREBALL
         } else if egg {
             DamageType::THROWN
@@ -383,6 +350,7 @@ impl EntityBase for Shot {
         let steps = (v.length() * 5.).ceil().max(1.) as usize;
         let d = 1. / steps as f64;
         let mut hit = false;
+        let mut outside = false;
         let mut stop = if self.entity.entity_type == EntityType::ARROW {
             age >= pumpkin_config::advanced_config()
                 .performance
@@ -394,12 +362,25 @@ impl EntityBase for Shot {
         } else {
             age > 160
         };
+        let player_owned = self.player_owned;
+        let can_hit_players = if player_owned {
+            pumpkin_config::advanced_config().pvp.enabled
+                && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp
+        } else {
+            true
+        };
         for _ in 0..steps {
             let next = pos.add(&v.multiply(d, d, d));
-            if w.get_block_state(&BlockPos::floored(next.x, next.y, next.z))
+            let Ok(state) = w
+                .get_block_state(&BlockPos::floored(next.x, next.y, next.z))
                 .await
-                .map_or(true, |s| !s.collision_shapes.is_empty())
-            {
+            else {
+                outside = true;
+                // Leaving the world is not an impact (in particular, never teleport a pearl owner).
+                stop = true;
+                break;
+            };
+            if !state.collision_shapes.is_empty() {
                 stop = true;
                 break;
             }
@@ -408,7 +389,8 @@ impl EntityBase for Shot {
                 .iter()
                 .find(|e| e.get_entity().bounding_box.load().squared_magnitude(pos) < 0.04)
             {
-                if w.get_player_by_id(self.owner).await.is_some()
+                if player_owned
+                    && self.damage > 0.0
                     && let Some(l) = target.get_living_entity()
                 {
                     l.player_hit_ticks.store(100, Relaxed);
@@ -417,8 +399,7 @@ impl EntityBase for Shot {
                 hit = true;
                 break;
             }
-            if (pumpkin_config::advanced_config().pvp.enabled
-                || w.get_entity_by_id(self.owner).await.is_some())
+            if can_hit_players
                 && let Some(target) = players.values().find(|p| {
                     p.entity_id() != self.owner
                         && matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
@@ -435,6 +416,10 @@ impl EntityBase for Shot {
                 break;
             }
         }
+        if outside && self.pickup.is_none() {
+            self.entity.remove().await;
+            return;
+        }
         if hit || stop {
             if self.entity.entity_type == EntityType::WIND_CHARGE && age <= 160 {
                 w.play_sound(
@@ -444,6 +429,11 @@ impl EntityBase for Shot {
                 )
                 .await;
                 for p in w.get_nearby_players(pos, 3.5).await.into_values() {
+                    if p.gamemode.load() == GameMode::Spectator
+                        || (!can_hit_players && p.entity_id() != self.owner)
+                    {
+                        continue;
+                    }
                     let pe = &p.living_entity.entity;
                     let delta = p.position().add_raw(0.0, 0.5, 0.0).sub(&pos);
                     let dist = delta.length().max(0.2);
@@ -519,7 +509,11 @@ impl EntityBase for Shot {
             }
             let grief = pumpkin_config::advanced_config()
                 .mob_ai
-                .boss_and_ghast_griefing;
+                .boss_and_ghast_griefing
+                && w.gamerules
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mob_griefing;
             if self.entity.entity_type == EntityType::FIREBALL && age <= 160 {
                 if grief {
                     w.explode(server, pos, 1.0).await;

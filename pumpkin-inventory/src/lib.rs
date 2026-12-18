@@ -18,6 +18,10 @@ pub struct ContainerStruct<const SLOTS: usize>([Option<ItemStack>; SLOTS]);
 
 // `Container` needs to be `Sync + Send` to be able to be in the async server.
 pub trait Container: Sync + Send {
+    fn disabled_slots(&self) -> u16 {
+        0
+    }
+    fn set_disabled_slots(&mut self, _mask: u16) {}
     fn horse_armor(&self) -> Option<bool> {
         None
     }
@@ -238,6 +242,9 @@ impl<'a, 'b> OptionallyCombinedContainer<'a, 'b> {
 }
 
 impl<'a> Container for OptionallyCombinedContainer<'a, 'a> {
+    fn disabled_slots(&self) -> u16 {
+        self.container.as_ref().map_or(0, |m| m.disabled_slots())
+    }
     fn window_type(&self) -> &'static WindowType {
         if let Some(container) = &self.container {
             container.window_type()

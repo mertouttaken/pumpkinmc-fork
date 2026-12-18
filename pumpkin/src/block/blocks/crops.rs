@@ -21,6 +21,8 @@ const FARMLAND_CROPS: &[&str] = &[
     "beetroots",
     "melon_stem",
     "pumpkin_stem",
+    "attached_pumpkin_stem",
+    "attached_melon_stem",
 ];
 
 const SAPLINGS: &[&str] = &[
@@ -98,6 +100,10 @@ async fn can_crop_survive(world: &World, name: &str, pos: &BlockPos) -> bool {
                     .get_block_and_block_state(&pos.offset(dir.to_offset()))
                     .await
                     && (ns.is_solid || nb.name == "lava")
+                    && !(pumpkin_config::advanced_config()
+                        .auto_piston
+                        .matches_crop("cactus")
+                        && super::redstone::piston::auto_faces(world, &nb, ns.id, dir.opposite()))
                 {
                     return false;
                 }
@@ -194,14 +200,33 @@ impl PumpkinBlock for CropBlock {
         block: &Block,
         state_id: u16,
         pos: &BlockPos,
-        _direction: &BlockDirection,
+        direction: &BlockDirection,
         _neighbor_pos: &BlockPos,
-        _neighbor_state: u16,
+        neighbor_state: u16,
     ) -> u16 {
         if !can_crop_survive(world, self.0, pos).await {
             world
                 .schedule_block_tick(block, *pos, 1, TickPriority::Normal)
                 .await;
+        }
+        let neighbor = Block::from_state_id(neighbor_state);
+        if self.0 == "kelp_plant"
+            && *direction == BlockDirection::Up
+            && neighbor
+                .as_ref()
+                .is_some_and(|b| !matches!(b.name, "kelp" | "kelp_plant"))
+        {
+            return state(&Block::KELP, Block::KELP.default_state_id, &[("age", "0")]);
+        }
+        let (fruit, stem) = match self.0 {
+            "attached_melon_stem" => (Block::MELON, Block::MELON_STEM),
+            "attached_pumpkin_stem" => (Block::PUMPKIN, Block::PUMPKIN_STEM),
+            _ => return state_id,
+        };
+        if crate::block::fixtures::dir(&prop(block, state_id, "facing")) == *direction
+            && neighbor.is_some_and(|b| b.id != fruit.id)
+        {
+            return state(&stem, stem.default_state_id, &[("age", "7")]);
         }
         state_id
     }
@@ -275,18 +300,36 @@ impl PumpkinBlock for CropBlock {
                 } else {
                     (Block::PUMPKIN, Block::ATTACHED_PUMPKIN_STEM)
                 };
-                world
-                    .set_block_state(&target, fruit.default_state_id, BlockFlags::NOTIFY_ALL)
-                    .await;
+                let Ok(target_state) = world.get_block_state(&target).await else {
+                    return;
+                };
+                if !target_state.air
+                    || !world
+                        .replace_block_state(
+                            &target,
+                            target_state.id,
+                            fruit.default_state_id,
+                            BlockFlags::NOTIFY_ALL,
+                        )
+                        .await
+                {
+                    return;
+                }
                 let facing_str = format!("{dir:?}").to_lowercase();
                 let attached_state = state(
                     &attached,
                     attached.default_state_id,
                     &[("facing", &facing_str)],
                 );
-                world
-                    .set_block_state(pos, attached_state, BlockFlags::NOTIFY_ALL)
-                    .await;
+                if world
+                    .get_block(&target)
+                    .await
+                    .is_ok_and(|b| b.id == fruit.id)
+                {
+                    world
+                        .replace_block_state(pos, state_id, attached_state, BlockFlags::NOTIFY_ALL)
+                        .await;
+                }
             }
             "cactus" => {
                 if !world.get_block_state(&pos.up()).await.is_ok_and(|s| s.air) {

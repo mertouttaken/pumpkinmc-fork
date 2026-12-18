@@ -575,6 +575,36 @@ impl Level {
             .any(|tick| tick.block_pos == *block_pos && tick.target_block_id == block_id)
     }
 
+    /// Keep the first due time across repeated neighbor updates. Passing None cancels it.
+    pub async fn set_unique_block_tick(
+        &self,
+        block_id: u16,
+        block_pos: BlockPos,
+        delay: Option<u16>,
+        priority: TickPriority,
+    ) {
+        let mut ticks = self.block_ticks.lock().await;
+        let mut kept = false;
+        ticks.retain(|tick| {
+            if tick.block_pos != block_pos || tick.target_block_id != block_id {
+                return true;
+            }
+            if delay.is_none() || kept {
+                return false;
+            }
+            kept = true;
+            true
+        });
+        if !kept && let Some(delay) = delay {
+            ticks.push(ScheduledTick {
+                block_pos,
+                delay,
+                priority,
+                target_block_id: block_id,
+            });
+        }
+    }
+
     pub async fn schedule_block_tick(
         &self,
         block_id: u16,

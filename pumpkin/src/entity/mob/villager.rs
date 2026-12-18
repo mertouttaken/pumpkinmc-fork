@@ -615,14 +615,29 @@ impl RaidManager {
     pub fn record_trade(
         &mut self,
         uuid: Uuid,
-        trade_idx: usize,
+        trade: Option<(usize, &ItemStack, &ItemStack)>,
         xp_gain: u32,
     ) -> Option<(Profession, u8, u32, Vec<i32>)> {
         let rec = self.villagers.get_mut(&uuid)?;
-        if let Some(u) = rec.uses.get_mut(trade_idx) {
-            *u += 1;
+        if let Some((index, cost, result)) = trade {
+            // Open menus are snapshots. Revalidate the shared offer before taking payment.
+            let offers = rec.profession.trades(Self::level_for_xp(rec.xp));
+            let (price, reward) = offers.get(index)?;
+            let used = rec.uses.get_mut(index)?;
+            if *used
+                >= pumpkin_config::advanced_config()
+                    .mob_ai
+                    .villager_trade_limit
+                || cost != price
+                || cost.item_count != price.item_count
+                || result != reward
+                || result.item_count != reward.item_count
+            {
+                return None;
+            }
+            *used = used.saturating_add(1);
         }
-        rec.xp += xp_gain;
+        rec.xp = rec.xp.saturating_add(xp_gain);
         let level = Self::level_for_xp(rec.xp);
         let needed = rec.profession.trades(level).len();
         if rec.uses.len() < needed {
@@ -638,7 +653,7 @@ impl RaidManager {
 
     /// Vanilla twice-daily restock cycle (morning ~2000 ticks and afternoon ~9000 ticks).
     pub fn maybe_restock(&mut self, day_time: i64) {
-        let day = day_time / 24_000;
+        let day = day_time.div_euclid(24_000);
         let time_of_day = day_time.rem_euclid(24_000);
         let slot = if time_of_day >= 9_000 {
             day * 2 + 1
@@ -717,13 +732,24 @@ impl World {
         let day_time = self.level_time.lock().await.time_of_day;
         self.raids.lock().await.maybe_restock(day_time);
         // Natural Iron Golem spawning when 3+ villagers cluster without a nearby golem.
-        if !players.is_empty() && rand::random::<u8>() % 15 == 0 {
+        let spawn_enabled = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_mob_spawning;
+        if spawn_enabled && !players.is_empty() && rand::random::<u8>() % 15 == 0 {
             let (villager_positions, golem_positions): (Vec<Vector3<f64>>, Vec<Vector3<f64>>) = {
                 let entities = self.entities.read().await;
                 let mut v = Vec::new();
                 let mut g = Vec::new();
                 for ent in entities.values() {
                     let e = ent.get_entity();
+                    if !ent
+                        .get_living_entity()
+                        .is_some_and(|l| l.health.load() > 0.0)
+                    {
+                        continue;
+                    }
                     if e.entity_type == EntityType::VILLAGER {
                         v.push(e.pos.load());
                     } else if e.entity_type == EntityType::IRON_GOLEM {
@@ -759,6 +785,17 @@ impl World {
                 }
             }
         }
+        if self.current_difficulty() == pumpkin_util::Difficulty::Peaceful {
+            let raid = self.raids.lock().await.active.take();
+            if let Some(raid) = raid {
+                for p in players {
+                    if raid.shown_to.contains(&p.gameprofile.id) {
+                        p.remove_bossbar(raid.bossbar_id).await;
+                    }
+                }
+            }
+            return;
+        }
         if !pumpkin_config::advanced_config().mob_ai.raids_enabled || players.is_empty() {
             return;
         }
@@ -766,6 +803,11 @@ impl World {
         if !has_active {
             // Check if any player with Bad Omen / Raid Omen is near a villager.
             for player in players {
+                if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+                    || player.living_entity.health.load() <= 0.0
+                {
+                    continue;
+                }
                 let has_omen = player
                     .living_entity
                     .get_effect(EffectType::BadOmen)
@@ -784,6 +826,7 @@ impl World {
                     let entities = self.entities.read().await;
                     entities.values().any(|e| {
                         e.get_entity().entity_type == EntityType::VILLAGER
+                            && e.get_living_entity().is_some_and(|l| l.health.load() > 0.0)
                             && e.get_entity().pos.load().squared_distance_to_vec(p_pos) < 576.0
                     })
                 };

@@ -144,46 +144,7 @@ impl Player {
                 world
                     .send_entity_status(e, EntityStatus::AddVillagerHeartParticles)
                     .await;
-                // Check for a willing partner villager within 6 blocks to breed a baby villager.
-                let my_pos = e.pos.load();
-                let partner = {
-                    let entities = world.entities.read().await;
-                    entities
-                        .values()
-                        .find(|other| {
-                            let oe = other.get_entity();
-                            oe.entity_id != e.entity_id
-                                && oe.entity_type == EntityType::VILLAGER
-                                && oe.pos.load().squared_distance_to_vec(my_pos) <= 36.0
-                        })
-                        .cloned()
-                };
-                if let Some(partner) = partner
-                    && let Some(pm) = partner.mob()
-                {
-                    let mut pa = pm.animal.lock().await;
-                    if pa.age == 0 && pa.love > 0 {
-                        let cooldown = pumpkin_config::advanced_config()
-                            .performance
-                            .breeding_delay_ticks;
-                        pa.love = 0;
-                        pa.age = cooldown;
-                        drop(pa);
-                        let mut ma = m.animal.lock().await;
-                        ma.love = 0;
-                        ma.age = cooldown;
-                        drop(ma);
-                        let baby =
-                            super::mob::from_type(EntityType::VILLAGER, my_pos, &world).await;
-                        if let Some(bm) = baby.mob() {
-                            bm.animal.lock().await.age = -24000;
-                        }
-                        world.spawn_entity(baby.clone()).await;
-                        baby.get_entity()
-                            .send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, true)])
-                            .await;
-                    }
-                }
+                // animal_tick pairs willing adults while holding both parents' locks.
                 return;
             }
             drop(animal);
@@ -196,10 +157,17 @@ impl Player {
                 .get_effect(pumpkin_data::entity::EffectType::Weakness)
                 .await
                 .is_some()
-            && self.consume_one(slot, stack, None).await
         {
+            let conversion = m.animal.lock().await;
+            if m.living_entity.health.load() <= 0.0
+                || world.get_entity_by_id(id).await.is_none()
+                || !self.consume_one(slot, stack, None).await
+            {
+                return;
+            }
             let pos = e.pos.load();
             e.remove().await;
+            drop(conversion);
             let cured = super::mob::from_type(EntityType::VILLAGER, pos, &world).await;
             let cured_uuid = cured.get_entity().entity_uuid;
             world.spawn_entity(cured).await;
@@ -213,14 +181,19 @@ impl Player {
             // Grant initial cured villager bonus XP so it starts at Apprentice tier.
             let mut raids = world.raids.lock().await;
             raids.get_or_init_villager(cured_uuid, super::mob::villager::Profession::Farmer);
-            raids.record_trade(cured_uuid, 0, 15);
+            raids.record_trade(cured_uuid, None, 15);
             return;
         }
         if matches!(e.entity_type.resource_name, "villager" | "wandering_trader")
             && hand == 0
             && self.open_container.load().is_none()
         {
-            self.open_trader(server, id).await;
+            if let Some(mob) = target.mob()
+                && mob.living_entity.health.load() > 0.0
+                && mob.animal.lock().await.age >= 0
+            {
+                self.open_trader(server, id).await;
+            }
             return;
         }
         let Some(m) = target.mob() else {
@@ -329,7 +302,7 @@ impl Player {
                 e.play_sound(Sound::EntitySheepShear).await;
                 let count = u32::from(rand::random::<u8>() % 3) + 1;
                 self.drop_item(Item::WHITE_WOOL.id, count).await;
-                self.wear(*slot, stack, 238).await;
+                self.wear(*slot, stack).await;
                 return;
             }
             let taming = match name {

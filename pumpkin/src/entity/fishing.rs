@@ -96,7 +96,7 @@ impl Player {
                 .await;
                 let amount = rand::thread_rng().gen_range(1..=6);
                 ExperienceOrbEntity::spawn(&world, self.position(), amount).await;
-                self.wear(slot, rod, 64).await;
+                self.wear(slot, rod).await;
             }
             return;
         }

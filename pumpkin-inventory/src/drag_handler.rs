@@ -74,6 +74,7 @@ impl DragHandler {
         if player != drag.player {
             Err(InventoryError::MultiplePlayersDragging)?
         }
+        let disabled = container.disabled_slots();
         let slots = container.all_slots();
         let Some(carried_item) = maybe_carried_item else {
             return Ok(());
@@ -84,10 +85,11 @@ impl DragHandler {
             .iter()
             .copied()
             .filter(|&i| {
-                slots.get(i).is_some_and(|s| {
-                    s.as_ref()
-                        .is_none_or(|v| v == carried_item && v.item_count < max)
-                })
+                (i >= 9 || disabled & (1 << i) == 0)
+                    && slots.get(i).is_some_and(|s| {
+                        s.as_ref()
+                            .is_none_or(|v| v == carried_item && v.item_count < max)
+                    })
             })
             .collect();
         if valid.is_empty() {

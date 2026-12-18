@@ -162,30 +162,35 @@ impl EntityBase for FallingBlockEntity {
         let next_y = pos.y + vel.y;
         let bx = pos.x.floor() as i32;
         let bz = pos.z.floor() as i32;
-        let check_y = next_y.floor() as i32;
-        let check_pos = BlockPos::new(bx, check_y, bz);
-
-        let blocked = if check_y < -64 {
-            true
-        } else {
-            match world.get_block_and_block_state(&check_pos).await {
-                Ok((block, state)) => !can_fall_through(&block, &state),
-                Err(_) => true,
+        // Inspect the swept column: terminal velocity can cross two blocks per tick.
+        let mut landing = None;
+        for y in ((next_y.floor() as i32).max(-64)..=pos.y.floor() as i32).rev() {
+            let at = BlockPos::new(bx, y, bz);
+            let Ok((block, state)) = world.get_block_and_block_state(&at).await else {
+                return;
+            };
+            if self.block_name.ends_with("_concrete_powder") && block.id == Block::WATER.id {
+                landing = Some(at);
+                break;
             }
-        };
-
-        if blocked {
+            if !can_fall_through(&block, &state) {
+                landing = Some(at.up());
+                break;
+            }
+        }
+        if let Some(land_pos) = landing {
             self.done.store(true, Relaxed);
-            let land_pos = BlockPos::new(bx, check_y + 1, bz);
-            let can_place = world
-                .get_block_and_block_state(&land_pos)
-                .await
-                .is_ok_and(|(b, s)| can_fall_through(&b, &s));
-            if can_place {
-                let final_state = self.resolve_concrete_state(&world, land_pos).await;
-                world
-                    .set_block_state(&land_pos, final_state, BlockFlags::NOTIFY_ALL)
-                    .await;
+            if let Ok((block, state)) = world.get_block_and_block_state(&land_pos).await
+                && can_fall_through(&block, &state)
+                && world
+                    .replace_block_state(
+                        &land_pos,
+                        state.id,
+                        self.resolve_concrete_state(&world, land_pos).await,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
+            {
                 self.apply_anvil_landing(&world, land_pos).await;
             } else {
                 self.drop_as_item(&world, land_pos).await;

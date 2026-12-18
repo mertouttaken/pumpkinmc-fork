@@ -450,8 +450,14 @@ async fn container_signal(world: &World, pos: &BlockPos, is_crafter: bool) -> u8
         return 0;
     }
     if is_crafter {
-        // Crafter outputs 1 signal per occupied input slot (0..=9).
-        let occupied = slots.iter().take(9).filter(|s| s.is_some()).count();
+        // Disabled and occupied inputs both contribute to comparator output.
+        let mask = locked.disabled_slots();
+        let occupied = slots
+            .iter()
+            .take(9)
+            .enumerate()
+            .filter(|(i, s)| s.is_some() || mask & (1 << i) != 0)
+            .count();
         return (occupied as u8).min(9);
     }
     let mut non_empty = 0usize;

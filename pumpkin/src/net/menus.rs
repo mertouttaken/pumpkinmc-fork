@@ -31,7 +31,6 @@ pub struct MenuState {
 #[derive(Default)]
 struct Local {
     name: Option<String>,
-    disabled: u16,
     trader: Option<i32>,
     trader_uuid: Option<uuid::Uuid>,
     trade: usize,
@@ -320,14 +319,19 @@ impl Player {
                     && (0..9).contains(&slot)
                     && menu.all_slots_ref()[slot as usize].is_none()
                 {
-                    let mut local = self.menus.local.lock().await;
-                    if enabled {
-                        local.disabled &= !(1 << slot);
+                    let mask = menu.disabled_slots();
+                    menu.set_disabled_slots(if enabled {
+                        mask & !(1 << slot)
                     } else {
-                        local.disabled |= 1 << slot;
+                        mask | (1 << slot)
+                    });
+                    self.set_container_content(Some(&mut menu)).await;
+                    drop(menu);
+                    let _ = self.send_whole_container_change(server).await;
+                    if let Some(pos) = pos {
+                        self.world().await.update_comparators(&pos).await;
                     }
-                    drop(local);
-                    self.property(slot as i16, (!enabled) as i16).await;
+                    return Ok(());
                 }
             }
             (ids::PLAY_RENAME_ITEM, W::Anvil) => {
@@ -518,11 +522,38 @@ impl Player {
                 self.property(0, cost).await;
             }
             W::Merchant => {
-                let state = self.menus.local.lock().await;
+                let mut state = self.menus.local.lock().await;
+                let mut changed = false;
+                if pumpkin_config::advanced_config()
+                    .mob_ai
+                    .villager_professions_and_leveling
+                    && let Some(uid) = state.trader_uuid
+                {
+                    let world = self.world().await;
+                    let raids = world.raids.lock().await;
+                    if let Some(record) = raids.villagers.get(&uid)
+                        && (record.uses != state.uses || state.xp != record.xp)
+                    {
+                        state.uses.clone_from(&record.uses);
+                        state.xp = record.xp;
+                        state.level =
+                            crate::entity::mob::villager::RaidManager::level_for_xp(record.xp);
+                        state.offers = record.profession.trades(state.level);
+                        changed = true;
+                    }
+                }
                 let slots = menu.all_slots();
                 *slots[2] = trade_result(&slots, &state);
+                drop(state);
+                if changed {
+                    self.send_offers().await;
+                }
             }
             W::Crafter3x3 => {
+                for i in 0..9 {
+                    self.property(i, ((menu.disabled_slots() >> i) & 1) as i16)
+                        .await;
+                }
                 let slots = menu.all_slots();
                 let grid =
                     std::array::from_fn(|r| std::array::from_fn(|c| slots[r * 3 + c].as_ref()));
@@ -567,7 +598,7 @@ impl Player {
             }
             if let Target::Normal(index) = click.slot {
                 if kind == W::Crafter3x3
-                    && (index == 9 || self.menus.local.lock().await.disabled & (1 << index) != 0)
+                    && (index == 9 || menu.disabled_slots() & (1 << index) != 0)
                 {
                     return true;
                 }
@@ -601,8 +632,7 @@ impl Player {
             return false;
         };
         if kind == W::Crafter3x3 {
-            return slot == 9
-                || (slot < 9 && self.menus.local.lock().await.disabled & (1 << slot) != 0);
+            return slot == 9 || (slot < 9 && menu.disabled_slots() & (1 << slot) != 0);
         }
         if kind == W::Beacon {
             if slot != 0 {
@@ -648,12 +678,15 @@ impl Player {
             let Some(target) = self.world().await.get_entity_by_id(id).await else {
                 return true;
             };
-            if target
-                .get_entity()
-                .bounding_box
-                .load()
-                .squared_magnitude(self.living_entity.entity.pos.load())
-                > 25.
+            if !target
+                .get_living_entity()
+                .is_some_and(|l| l.health.load() > 0.0)
+                || target
+                    .get_entity()
+                    .bounding_box
+                    .load()
+                    .squared_magnitude(self.living_entity.entity.pos.load())
+                    > 25.
             {
                 return true;
             }
@@ -704,32 +737,36 @@ impl Player {
             let Some(input) = slots[0].as_mut() else {
                 return true;
             };
-            input.item_count -= cost;
-            if input.item_count == 0 {
-                *slots[0] = None;
+            if input.item_count < cost || input != cost_item {
+                return true;
             }
-            if let Some(used) = state.uses.get_mut(i) {
-                *used += 1;
-            }
-            let trader_uuid = state.trader_uuid;
-            drop(state);
             if pumpkin_config::advanced_config()
                 .mob_ai
                 .villager_professions_and_leveling
-                && let Some(uid) = trader_uuid
             {
+                let Some(uid) = state.trader_uuid else {
+                    return true;
+                };
                 let world = self.world().await;
-                if let Some((prof, new_level, new_xp, new_uses)) =
-                    world.raids.lock().await.record_trade(uid, i, 5)
-                {
-                    let mut state = self.menus.local.lock().await;
-                    state.xp = new_xp;
-                    state.uses = new_uses;
-                    if new_level > state.level {
-                        state.level = new_level;
-                        state.offers = prof.trades(new_level);
+                let mut raids = world.raids.lock().await;
+                let Some((prof, level, xp, uses)) =
+                    raids.record_trade(uid, Some((i, cost_item, &result)), 5)
+                else {
+                    if let Some(record) = raids.villagers.get(&uid) {
+                        state.uses = record.uses.clone();
                     }
-                }
+                    return true;
+                };
+                state.xp = xp;
+                state.uses = uses;
+                state.level = level;
+                state.offers = prof.trades(level);
+            } else if let Some(used) = state.uses.get_mut(i) {
+                *used = used.saturating_add(1);
+            }
+            input.item_count -= cost;
+            if input.item_count == 0 {
+                *slots[0] = None;
             }
         }
         if let Some(next) = items {

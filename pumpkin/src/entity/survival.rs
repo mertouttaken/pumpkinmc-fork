@@ -26,6 +26,7 @@ pub struct SurvivalState {
     pub freeze_ticks: AtomicU16,
     pub env_damage_ticks: AtomicU8,
     pub blocking: AtomicBool,
+    pub blocking_offhand: AtomicBool,
     pub shield_cooldown_ticks: AtomicU16,
     pub on_fire_synced: AtomicBool,
 }
@@ -39,6 +40,7 @@ impl Default for SurvivalState {
             freeze_ticks: AtomicU16::new(0),
             env_damage_ticks: AtomicU8::new(0),
             blocking: AtomicBool::new(false),
+            blocking_offhand: AtomicBool::new(false),
             shield_cooldown_ticks: AtomicU16::new(0),
             on_fire_synced: AtomicBool::new(false),
         }
@@ -85,6 +87,7 @@ fn bypasses_armor(dt: DamageType) -> bool {
     matches!(
         dt,
         DamageType::FALL
+            | DamageType::ENDER_PEARL
             | DamageType::DROWN
             | DamageType::STARVE
             | DamageType::IN_WALL
@@ -181,6 +184,9 @@ impl Player {
         if self.survival.shield_cooldown_ticks.load(Relaxed) > 0 {
             return;
         }
+        self.survival
+            .blocking_offhand
+            .store(slot == SLOT_OFFHAND, Relaxed);
         self.survival.blocking.store(true, Relaxed);
         self.hand_animation(if slot == SLOT_OFFHAND { 3 } else { 1 })
             .await;
@@ -212,6 +218,8 @@ impl Player {
 
     pub async fn reset_survival_state(&self) {
         self.survival.reset();
+        self.living_entity.fall_distance.store(0.0);
+        self.living_entity.time_until_regen.store(0, Relaxed);
         let entity = &self.living_entity.entity;
         entity
             .send_meta_data(&[
@@ -220,6 +228,63 @@ impl Player {
             ])
             .await;
         entity.set_on_fire(false).await;
+    }
+
+    pub async fn update_fall_distance(&self, delta: f64, grounded: bool) {
+        let distance = &self.living_entity.fall_distance;
+        if matches!(
+            self.gamemode.load(),
+            GameMode::Creative | GameMode::Spectator
+        ) || self.abilities.lock().await.flying
+        {
+            distance.store(0.0);
+            return;
+        }
+        if delta < 0.0 {
+            distance.store(distance.load() - delta as f32);
+        }
+        if !grounded {
+            return;
+        }
+        let fall = distance.swap(0.0);
+        if fall <= 3.0 {
+            return;
+        }
+        let pos = self.position();
+        let feet = BlockPos::floored(pos.x, pos.y, pos.z);
+        if self.world().await.get_block(&feet).await.is_ok_and(|b| {
+            matches!(
+                b.name,
+                "water" | "bubble_column" | "powder_snow" | "ladder" | "vine" | "cobweb"
+            )
+        }) {
+            return;
+        }
+        let support = BlockPos::floored(pos.x, pos.y - 0.01, pos.z);
+        let multiplier = match self.world().await.get_block(&support).await.map(|b| b.name) {
+            Ok("slime_block") if !self.living_entity.entity.sneaking.load(Relaxed) => return,
+            Ok("hay_block" | "honey_block") => 0.2,
+            Ok(name) if name.ends_with("_bed") => 0.5,
+            _ => 1.0,
+        };
+        let jump = self
+            .living_entity
+            .get_effect(EffectType::JumpBoost)
+            .await
+            .map_or(0.0, |e| f32::from(e.amplifier) + 1.0);
+        if self
+            .damage(((fall - 3.0 - jump) * multiplier).ceil(), DamageType::FALL)
+            .await
+        {
+            self.living_entity
+                .entity
+                .play_sound(if fall > 4.0 {
+                    Sound::EntityGenericBigFall
+                } else {
+                    Sound::EntityGenericSmallFall
+                })
+                .await;
+        }
     }
 
     pub async fn tick_survival(&self) {
@@ -281,7 +346,7 @@ impl Player {
                         .as_ref()
                         .map_or(0, |s| super::enchanting::level(s, "respiration"))
                 };
-                if respiration == 0 || (rand::random::<u8>() % (respiration + 1)) == 0 {
+                if respiration == 0 || (rand::random::<u16>() % (u16::from(respiration) + 1)) == 0 {
                     new_air = (old_air - 1).max(-20);
                 }
                 if new_air <= -20 {
@@ -317,6 +382,9 @@ impl Player {
                 .as_ref()
                 .is_some_and(|(b, _)| b.name == "powder_snow");
 
+        if in_water_feet || in_water_head || in_powder_snow {
+            self.living_entity.fall_distance.store(0.0);
+        }
         // Powder snow freezing
         let old_freeze = self.survival.freeze_ticks.load(Relaxed);
         let new_freeze = if cfg.powder_snow_freezing && in_powder_snow {
@@ -465,6 +533,7 @@ impl Player {
             && self.survival.blocking.load(Relaxed)
             && self.survival.shield_cooldown_ticks.load(Relaxed) == 0
             && is_shield_blockable(damage_type)
+            && self.has_active_shield().await
         {
             self.damage_held_shield(amount).await;
             let world = self.world().await;
@@ -481,6 +550,12 @@ impl Player {
             return None;
         }
 
+        if !matches!(
+            damage_type,
+            DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL
+        ) {
+            amount = self.living_entity.damage_after_cooldown(amount)?;
+        }
         // Armor defense + toughness + specialized enchantments
         let (defense, toughness, epf) = {
             let inv = self.inventory.lock().await;
@@ -496,7 +571,7 @@ impl Player {
                     DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL | DamageType::STARVE
                 ) {
                     epf += u32::from(super::enchanting::level(stack, "protection"));
-                    if damage_type == DamageType::FALL {
+                    if matches!(damage_type, DamageType::FALL | DamageType::ENDER_PEARL) {
                         epf += u32::from(super::enchanting::level(stack, "feather_falling")) * 3;
                     } else if is_fire_damage(damage_type) {
                         epf += u32::from(super::enchanting::level(stack, "fire_protection")) * 2;
@@ -536,7 +611,7 @@ impl Player {
             DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL | DamageType::STARVE
         ) && let Some(res) = self.living_entity.get_effect(EffectType::Resistance).await
         {
-            let reduction = (f32::from(res.amplifier + 1) * 0.2).min(0.8);
+            let reduction = ((f32::from(res.amplifier) + 1.0) * 0.2).min(1.0);
             amount *= 1.0 - reduction;
         }
 
@@ -605,6 +680,16 @@ impl Player {
     /// Applies durability loss to a single inventory slot (honoring Unbreaking and Creative).
     /// Elytra caps at `max - 1` (431) without deleting itself; all other items break with sound.
     pub async fn damage_item_slot(&self, slot: usize, amount: u32, is_armor: bool) {
+        self.damage_matching_slot(slot, amount, is_armor, None)
+            .await;
+    }
+    pub(super) async fn damage_matching_slot(
+        &self,
+        slot: usize,
+        amount: u32,
+        is_armor: bool,
+        expected: Option<&pumpkin_world::item::ItemStack>,
+    ) {
         if amount == 0 || self.gamemode.load() == GameMode::Creative {
             return;
         }
@@ -617,29 +702,37 @@ impl Player {
             let Some(stack) = cell.as_mut() else {
                 return;
             };
-            let Some(max) = max_durability(stack.item.registry_key) else {
+            if expected.is_some_and(|s| s != stack) {
+                return;
+            }
+            if is_armor && armor_stats(stack.item.registry_key).0 == 0.0 {
+                return;
+            }
+            let Some(max) = durability_limit(stack) else {
                 return;
             };
+            let cur = get_item_damage(stack);
             let unbreaking = super::enchanting::level(stack, "unbreaking");
-            let mut actual = 0u32;
-            for _ in 0..amount {
-                let apply = if unbreaking == 0 {
-                    true
-                } else if is_armor {
-                    // Vanilla armor Unbreaking: 60% + 40% / (level + 1)
-                    (rand::random::<u16>() % 100) < (60 + 40 / (u16::from(unbreaking) + 1))
-                } else {
-                    // Vanilla tool/weapon Unbreaking: 1 / (level + 1)
-                    (rand::random::<u8>() % (unbreaking + 1)) == 0
-                };
-                if apply {
-                    actual += 1;
+            let mut actual = amount;
+            if unbreaking > 0 {
+                use rand::Rng;
+                let mut rng = rand::thread_rng();
+                actual = 0;
+                // Stop rolling once the item would break, even for extreme damage.
+                for _ in 0..amount {
+                    if (is_armor && rng.gen_ratio(3, 5))
+                        || rng.gen_ratio(1, u32::from(unbreaking) + 1)
+                    {
+                        actual += 1;
+                        if actual >= max.saturating_sub(cur) {
+                            break;
+                        }
+                    }
                 }
             }
             if actual == 0 {
                 return;
             }
-            let cur = get_item_damage(stack);
             let next = cur.saturating_add(actual);
             if stack.item.id == Item::ELYTRA.id {
                 let clamped = next.min(max - 1);
@@ -691,35 +784,34 @@ impl Player {
         }
     }
 
-    /// Damages the currently held shield (main hand or offhand) when blocking an attack.
-    pub async fn damage_held_shield(&self, blocked_damage: f32) {
-        if self.gamemode.load() == GameMode::Creative || blocked_damage < 3.0 {
+    pub(super) async fn has_active_shield(&self) -> bool {
+        if !self.survival.blocking.load(Relaxed) {
+            return false;
+        }
+        if self
+            .hand_stack(i32::from(self.survival.blocking_offhand.load(Relaxed)))
+            .await
+            .is_some_and(|(_, s)| s.item.id == Item::SHIELD.id)
+        {
+            return true;
+        }
+        self.stop_blocking().await;
+        false
+    }
+
+    async fn damage_held_shield(&self, blocked_damage: f32) {
+        if blocked_damage < 3.0 {
             return;
         }
-        let points = 1 + blocked_damage.floor() as u32;
-        let shield_slot = {
-            let mut inv = self.inventory.lock().await;
-            let main = inv.get_selected_slot();
-            if inv
-                .get_slot(main)
-                .ok()
-                .and_then(|s| s.as_ref())
-                .is_some_and(|s| s.item.id == Item::SHIELD.id)
-            {
-                Some(main)
-            } else if inv
-                .get_slot(SLOT_OFFHAND)
-                .ok()
-                .and_then(|s| s.as_ref())
-                .is_some_and(|s| s.item.id == Item::SHIELD.id)
-            {
-                Some(SLOT_OFFHAND)
-            } else {
-                None
-            }
-        };
-        if let Some(slot) = shield_slot {
-            self.damage_item_slot(slot, points, false).await;
+        let points = (blocked_damage.floor() as u32).saturating_add(1);
+        if let Some((slot, stack)) = self
+            .hand_stack(i32::from(self.survival.blocking_offhand.load(Relaxed)))
+            .await
+            && stack.item.id == Item::SHIELD.id
+        {
+            self.damage_matching_slot(slot, points, false, Some(&stack))
+                .await;
+            self.has_active_shield().await;
         }
     }
 
@@ -745,19 +837,20 @@ impl Player {
                 } else {
                     0
                 };
-                (slot, cost)
+                (slot, cost, s.clone())
             })
         };
-        if let Some((slot, cost)) = wear_info
+        if let Some((slot, cost, expected)) = wear_info
             && cost > 0
         {
-            self.damage_item_slot(slot, cost, false).await;
+            self.damage_matching_slot(slot, cost, false, Some(&expected))
+                .await;
         }
     }
 
-    /// Repairs one randomly chosen equipped Mending item (armor, main hand, or offhand) using XP.
+    /// Repairs equipped Mending items in random order (armor, main hand, or offhand) using XP.
     /// Each 1 XP repairs 2 durability points. Returns remaining XP for the player's XP bar.
-    pub async fn apply_mending(&self, xp: i32) -> i32 {
+    pub async fn apply_mending(&self, mut xp: i32) -> i32 {
         if xp <= 0 {
             return xp;
         }
@@ -775,37 +868,42 @@ impl Player {
             let mut eligible = Vec::new();
             for slot in candidates_slots {
                 if let Ok(Some(stack)) = inv.get_slot(slot).map(|c| c.as_ref())
+                    && durability_limit(stack).is_some()
                     && super::enchanting::level(stack, "mending") > 0
                     && get_item_damage(stack) > 0
                 {
                     eligible.push(slot);
                 }
             }
-            if eligible.is_empty() {
-                return xp;
+            use rand::seq::SliceRandom;
+            eligible.shuffle(&mut rand::thread_rng());
+            let mut updates = Vec::new();
+            for slot in eligible {
+                if xp == 0 {
+                    break;
+                }
+                let Ok(cell) = inv.get_slot(slot) else {
+                    continue;
+                };
+                let Some(stack) = cell.as_mut() else {
+                    continue;
+                };
+                let damage = get_item_damage(stack);
+                let repair = damage.min((xp as u32).saturating_mul(2));
+                set_item_damage(stack, damage - repair);
+                xp -= (repair / 2) as i32;
+                let data = Slot::from(cell.as_ref());
+                inv.increment_state_id();
+                updates.push((slot, inv.state_id as i32, data));
             }
-            let chosen = eligible[usize::from(rand::random::<u8>()) % eligible.len()];
-            let Ok(cell) = inv.get_slot(chosen) else {
-                return xp;
-            };
-            let Some(stack) = cell.as_mut() else {
-                return xp;
-            };
-            let cur_dmg = get_item_damage(stack);
-            let max_repair = (xp as u32).saturating_mul(2);
-            let repair = cur_dmg.min(max_repair);
-            let new_dmg = cur_dmg - repair;
-            set_item_damage(stack, new_dmg);
-            let xp_used = repair.div_ceil(2) as i32;
-            let data = Slot::from(cell.as_ref());
-            inv.increment_state_id();
-            (chosen, inv.state_id as i32, data, (xp - xp_used).max(0))
+            updates
         };
-
-        self.client
-            .enqueue_packet(&CSetContainerSlot::new(0, sync.1, sync.0 as i16, &sync.2))
-            .await;
-        sync.3
+        for (slot, state, data) in sync {
+            self.client
+                .enqueue_packet(&CSetContainerSlot::new(0, state, slot as i16, &data))
+                .await;
+        }
+        xp
     }
 }
 
@@ -819,6 +917,7 @@ pub fn get_item_damage(stack: &pumpkin_world::item::ItemStack) -> u32 {
 }
 
 pub fn set_item_damage(stack: &mut pumpkin_world::item::ItemStack, mut value: u32) {
+    stack.patch.removed.retain(|id| *id != 3);
     stack.patch.added.retain(|v| v.0 != 3);
     if value == 0 {
         return;
@@ -832,48 +931,14 @@ pub fn set_item_damage(stack: &mut pumpkin_world::item::ItemStack, mut value: u3
     stack.patch.added.push((3, buf));
 }
 
-pub fn max_durability(key: &str) -> Option<u32> {
-    Some(match key {
-        "wooden_sword" | "wooden_pickaxe" | "wooden_axe" | "wooden_shovel" | "wooden_hoe" => 59,
-        "stone_sword" | "stone_pickaxe" | "stone_axe" | "stone_shovel" | "stone_hoe" => 131,
-        "iron_sword" | "iron_pickaxe" | "iron_axe" | "iron_shovel" | "iron_hoe" => 250,
-        "golden_sword" | "golden_pickaxe" | "golden_axe" | "golden_shovel" | "golden_hoe" => 32,
-        "diamond_sword" | "diamond_pickaxe" | "diamond_axe" | "diamond_shovel" | "diamond_hoe" => {
-            1561
-        }
-        "netherite_sword" | "netherite_pickaxe" | "netherite_axe" | "netherite_shovel"
-        | "netherite_hoe" => 2031,
-        "mace" => 500,
-        "trident" => 250,
-        "bow" => 384,
-        "crossbow" => 465,
-        "shield" => 336,
-        "elytra" => 432,
-        "flint_and_steel" | "fishing_rod" | "brush" => 64,
-        "shears" => 238,
-        "carrot_on_a_stick" => 25,
-        "warped_fungus_on_a_stick" => 100,
-        "leather_helmet" => 55,
-        "leather_chestplate" => 80,
-        "leather_leggings" => 75,
-        "leather_boots" => 65,
-        "golden_helmet" => 77,
-        "golden_chestplate" => 112,
-        "golden_leggings" => 105,
-        "golden_boots" => 91,
-        "chainmail_helmet" | "iron_helmet" => 165,
-        "chainmail_chestplate" | "iron_chestplate" => 240,
-        "chainmail_leggings" | "iron_leggings" => 225,
-        "chainmail_boots" | "iron_boots" => 195,
-        "turtle_helmet" => 275,
-        "diamond_helmet" => 363,
-        "diamond_chestplate" => 528,
-        "diamond_leggings" => 495,
-        "diamond_boots" => 429,
-        "netherite_helmet" => 407,
-        "netherite_chestplate" => 592,
-        "netherite_leggings" => 555,
-        "netherite_boots" => 481,
-        _ => return None,
-    })
+pub(crate) fn durability_limit(stack: &pumpkin_world::item::ItemStack) -> Option<u32> {
+    if stack.patch.added.iter().any(|v| v.0 == 4) || stack.patch.removed.contains(&2) {
+        return None;
+    }
+    stack
+        .item
+        .components
+        .max_damage
+        .filter(|d| *d > 0)
+        .map(u32::from)
 }

@@ -228,7 +228,9 @@ impl PlayerInventory {
 
         self.get_slot_filtered(&|item_stack| {
             item_stack.is_some_and(|item_stack| {
-                item_stack.item.id == item_id && item_stack.item_count < max_stack
+                item_stack.item.id == item_id
+                    && item_stack.patch == Default::default()
+                    && item_stack.item_count < max_stack
             })
         })
     }

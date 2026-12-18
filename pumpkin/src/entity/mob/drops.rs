@@ -208,6 +208,14 @@ pub(super) async fn spawn(entity: &Entity, player: bool) {
         &mut rand::thread_rng(),
     );
     let world = entity.world.read().await.clone();
+    if !world
+        .gamerules
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .do_mob_loot
+    {
+        return;
+    }
     let pos = entity.pos.load();
     for (id, count) in items {
         let item =

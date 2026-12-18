@@ -235,7 +235,14 @@ impl World {
             return;
         }
         let night = (12542..=23459).contains(&self.level_time.lock().await.query_daytime());
-        let mut all = true;
+        let percent = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .players_sleeping_percentage
+            .clamp(0, 1000) as usize;
+        let required = (players.len() * percent).div_ceil(100).max(1);
+        let mut ready = 0;
         for p in &players {
             if let Some(pos) = p.sleeping.load() {
                 if !night
@@ -246,15 +253,12 @@ impl World {
                         .is_ok_and(|b| b.name.ends_with("_bed"))
                 {
                     p.wake().await;
-                    all = false;
-                } else if p.sleep_time.fetch_add(1, Relaxed) < 99 {
-                    all = false;
+                } else if p.sleep_time.fetch_add(1, Relaxed) >= 99 {
+                    ready += 1;
                 }
-            } else {
-                all = false;
             }
         }
-        if all {
+        if ready >= required {
             let mut clock = self.level_time.lock().await;
             let morning = (clock.query_day() + 1) * 24000;
             clock.set_time(morning);

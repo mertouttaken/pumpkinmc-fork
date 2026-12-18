@@ -70,7 +70,7 @@ pub struct Server {
     pub open_containers: Arc<RwLock<HashMap<u64, OpenContainer>>>,
     pub drag_handler: DragHandler,
     /// Assigns unique IDs to containers.
-    container_id: AtomicU32,
+    container_id: Arc<AtomicU32>,
     /// Manages authentication with an authentication server, if enabled.
     pub auth_client: Option<reqwest::Client>,
     /// Cached Mojang public keys used to verify player chat certificates.
@@ -121,12 +121,13 @@ impl Server {
         let restored = furnaces::load(&world_path).expect("Cannot load furnace inventories safely");
         let container_count = restored.len() as u32;
         world.open_containers = Arc::new(RwLock::new(restored));
+        world.container_id = Arc::new(AtomicU32::new(container_count));
 
         Self {
             cached_registry: Registry::get_synced(),
             open_containers: world.open_containers.clone(),
             drag_handler: DragHandler::new(),
-            container_id: container_count.into(),
+            container_id: world.container_id.clone(),
             worlds: RwLock::new(vec![Arc::new(world)]),
             dimensions: vec![
                 DimensionType::Overworld,

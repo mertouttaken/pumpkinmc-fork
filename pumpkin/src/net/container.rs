@@ -95,7 +95,12 @@ impl Player {
         }
     }
 
-    pub async fn set_container_content(&self, container: Option<&mut Box<dyn Container>>) {
+    pub async fn set_container_content(&self, mut container: Option<&mut Box<dyn Container>>) {
+        if let Some(menu) = container.as_deref_mut()
+            && *menu.window_type() == WindowType::Crafter3x3
+        {
+            self.refresh_special(menu).await;
+        }
         let mut inventory = self.inventory().lock().await;
 
         let total_opened_containers = inventory.total_opened_containers;

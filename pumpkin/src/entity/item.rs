@@ -215,6 +215,11 @@ impl EntityBase for ItemEntity {
     }
 
     async fn on_player_collision(&self, player: Arc<Player>) {
+        if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+            || player.living_entity.health.load() <= 0.0
+        {
+            return;
+        }
         let can_pickup = {
             let delay = self.pickup_delay.lock().await;
             *delay == 0
@@ -226,13 +231,21 @@ impl EntityBase for ItemEntity {
             let mut slot_updates = Vec::new();
             let remove_entity = {
                 let mut stack_size = self.item_count.lock().await;
-                let max_stack = self.item.components.max_stack_size;
+                let max_stack = self.item.components.max_stack_size.max(1);
                 while *stack_size > 0 {
-                    if let Some(slot) = if self.patch == Default::default() {
-                        inv.get_pickup_item_slot(self.item.id)
-                    } else {
-                        inv.get_empty_slot_no_order()
-                    } {
+                    if let Some(slot) = inv
+                        .get_slot_filtered(&|s| {
+                            s.is_some_and(|s| {
+                                s.item.id == self.item.id
+                                    && s.patch == self.patch
+                                    && s.item_count < max_stack
+                            })
+                        })
+                        .or_else(|| {
+                            inv.get_empty_slot()
+                                .filter(|i| *i != pumpkin_inventory::player::SLOT_OFFHAND)
+                        })
+                    {
                         // Fill the inventory while there are items in the stack and space in the inventory
                         let maybe_stack = inv
                             .get_slot(slot)

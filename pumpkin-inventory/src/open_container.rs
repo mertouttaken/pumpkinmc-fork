@@ -329,7 +329,36 @@ menu!(Enchanting, Enchantment, 2);
 menu!(Beacon, Beacon, 1);
 menu!(Anvil, Anvil, 3);
 menu!(Merchant, Merchant, 3);
-menu!(Crafter, Crafter3x3, 10);
+#[derive(Default)]
+pub struct Crafter {
+    slots: [Option<ItemStack>; 10],
+    disabled: u16,
+}
+impl Container for Crafter {
+    fn window_type(&self) -> &'static WindowType {
+        &WindowType::Crafter3x3
+    }
+    fn window_name(&self) -> &'static str {
+        "Crafter"
+    }
+    fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
+        self.slots.iter_mut().collect()
+    }
+    fn all_slots_ref(&self) -> Box<[Option<&ItemStack>]> {
+        self.slots.iter().map(Option::as_ref).collect()
+    }
+    fn disabled_slots(&self) -> u16 {
+        self.disabled
+    }
+    fn set_disabled_slots(&mut self, mask: u16) {
+        self.disabled = mask & 0x1ff;
+        for (index, slot) in self.slots[..9].iter().enumerate() {
+            if slot.is_some() {
+                self.disabled &= !(1 << index);
+            }
+        }
+    }
+}
 
 menu!(Hopper, Hopper, 5);
 menu!(DoubleChest, Generic9x6, 54);

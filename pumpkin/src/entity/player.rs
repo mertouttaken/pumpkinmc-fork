@@ -462,6 +462,7 @@ impl Player {
         let mut add_speed = 0.0;
 
         let main_slot = inventory.get_selected_slot();
+        let weapon = item_slot.cloned();
         let weapon_wear: u32 = item_slot.map_or(0, |s| {
             let k = s.item.registry_key;
             if k.ends_with("_sword") || matches!(k, "mace" | "trident") {
@@ -555,10 +556,16 @@ impl Player {
         }
 
         // Vanilla axe shield break: disables a blocking player's shield for 5 seconds (100 ticks).
+        let pvp_enabled = world
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .pvp;
         if holding_axe
             && advanced_config().survival.shield_blocking_enabled
             && let Some(victim_player) = world.get_player_by_id(victim_entity.entity_id).await
-            && victim_player.survival.blocking.load(Ordering::Relaxed)
+            && pvp_enabled
+            && victim_player.has_active_shield().await
             && victim_player
                 .survival
                 .shield_cooldown_ticks
@@ -585,7 +592,8 @@ impl Player {
 
         if victim.get_living_entity().is_some() {
             if weapon_wear > 0 {
-                self.damage_item_slot(main_slot, weapon_wear, false).await;
+                self.damage_matching_slot(main_slot, weapon_wear, false, weapon.as_ref())
+                    .await;
             }
             self.enter_combat().await;
             let mut knockback_strength = 1.0;
@@ -1090,6 +1098,7 @@ impl Player {
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub async fn request_teleport(self: &Arc<Self>, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        self.living_entity.fall_distance.store(0.0);
         // This is the ultra special magic code used to create the teleport id
         // This returns the old value
         // This operation wraps around on overflow.
@@ -1232,7 +1241,12 @@ impl Player {
     }
 
     pub async fn heal(&self, additional_health: f32) {
-        self.living_entity.heal(additional_health).await;
+        if !self.can_food_heal() || !additional_health.is_finite() || additional_health <= 0.0 {
+            return;
+        }
+        self.living_entity
+            .set_health((self.living_entity.health.load() + additional_health).min(20.0))
+            .await;
         self.send_health().await;
     }
 
@@ -1293,6 +1307,10 @@ impl Player {
         self.reset_camera(false).await;
         self.dismount().await;
         self.reset_survival_state().await;
+        self.eating.lock().await.take();
+        self.draw.lock().await.take();
+        self.clear_potion_effects().await;
+        self.sync_absorption(0.0).await;
 
         let world = self.world().await;
         let (keep_inventory, show_death_messages) = {
@@ -1988,13 +2006,15 @@ impl EntityBase for Player {
         let world = self.world().await;
         {
             let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
-            if (damage_type == DamageType::FALL && !rules.fall_damage)
+            if (matches!(damage_type, DamageType::FALL | DamageType::ENDER_PEARL)
+                && !rules.fall_damage)
                 || (matches!(
                     damage_type,
                     DamageType::IN_FIRE
                         | DamageType::ON_FIRE
                         | DamageType::LAVA
                         | DamageType::CAMPFIRE
+                        | DamageType::HOT_FLOOR
                 ) && !rules.fire_damage)
                 || (damage_type == DamageType::DROWN && !rules.drowning_damage)
                 || (damage_type == DamageType::FREEZE && !rules.freeze_damage)
@@ -2003,9 +2023,19 @@ impl EntityBase for Player {
                 return false;
             }
         }
+        if !amount.is_finite()
+            || amount <= 0.0
+            || self.living_entity.health.load() <= 0.0
+            || self.living_entity.entity.is_invulnerable_to(&damage_type)
+        {
+            return false;
+        }
         let Some(mitigated) = self.mitigate_damage(amount, damage_type).await else {
             return false;
         };
+        if mitigated <= 0.0 {
+            return false;
+        }
         world
             .play_sound(
                 Sound::EntityPlayerHurt,
@@ -2033,7 +2063,7 @@ impl EntityBase for Player {
         .contains(&damage_type);
         let result = self
             .living_entity
-            .damage(mitigated - absorbed, damage_type)
+            .apply_player_damage(mitigated - absorbed, damage_type)
             .await;
         if result {
             if combat {
@@ -2425,7 +2455,8 @@ impl Player {
                 self.handle_rotation(SPlayerRotation::read(payload)?).await;
             }
             SSetPlayerGround::PACKET_ID => {
-                self.handle_player_ground(&SSetPlayerGround::read(payload)?);
+                self.handle_player_ground(&SSetPlayerGround::read(payload)?)
+                    .await;
             }
             SPickItemFromEntity::PACKET_ID => {
                 self.handle_pick_item_from_entity(SPickItemFromEntity::read(payload)?)

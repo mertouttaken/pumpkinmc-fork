@@ -181,7 +181,7 @@ impl Player {
 
                 let entity_id = entity.entity_id;
                 let Vector3 { x, y, z } = position;
-                let world = &entity.world.read().await;
+                let world = &entity.world.read().await.clone();
 
                 // let delta = Vector3::new(x - lastx, y - lasty, z - lastz);
                 // let velocity = self.velocity;
@@ -210,15 +210,7 @@ impl Player {
                         ),
                     )
                     .await;
-                if !self.abilities.lock().await.flying {
-                    self.living_entity
-                        .update_fall_distance(
-                            height_difference,
-                            packet.flags.grounded(),
-                            self.gamemode.load() == GameMode::Creative,
-                        )
-                        .await;
-                }
+                self.update_fall_distance(height_difference, packet.flags.grounded()).await;
                 chunker::update_position(self).await;
                 self.progress_motion(Vector3::new(
                     position.x - last_pos.x,
@@ -299,7 +291,7 @@ impl Player {
                 let yaw = (entity.yaw.load() * 256.0 / 360.0).rem_euclid(256.0);
                 let pitch = (entity.pitch.load() * 256.0 / 360.0).rem_euclid(256.0);
                 // let head_yaw = (entity.head_yaw * 256.0 / 360.0).floor();
-                let world = &entity.world.read().await;
+                let world = &entity.world.read().await.clone();
 
                 // let delta = Vector3::new(x - lastx, y - lasty, z - lastz);
                 // let velocity = self.velocity;
@@ -337,15 +329,7 @@ impl Player {
                         &CHeadRot::new(entity_id.into(), yaw as u8),
                     )
                     .await;
-                if !self.abilities.lock().await.flying {
-                    self.living_entity
-                        .update_fall_distance(
-                            height_difference,
-                            packet.flags.grounded(),
-                            self.gamemode.load() == GameMode::Creative,
-                        )
-                        .await;
-                }
+                self.update_fall_distance(height_difference, packet.flags.grounded()).await;
                 chunker::update_position(self).await;
                 self.progress_motion(Vector3::new(
                     position.x - last_pos.x,
@@ -392,6 +376,8 @@ impl Player {
             return;
         }
         let entity = &self.living_entity.entity;
+        self.update_fall_distance(0.0, rotation.flags.grounded())
+            .await;
         entity.on_ground.store(
             rotation.flags.grounded(),
             std::sync::atomic::Ordering::Relaxed,
@@ -410,7 +396,7 @@ impl Player {
         let pitch = (entity.pitch.load() * 256.0 / 360.0).rem_euclid(256.0);
         // let head_yaw = modulus(entity.head_yaw * 256.0 / 360.0, 256.0);
 
-        let world = &entity.world.read().await;
+        let world = &entity.world.read().await.clone();
         let packet = CUpdateEntityRot::new(
             entity_id.into(),
             yaw as u8,
@@ -467,7 +453,12 @@ impl Player {
         }}
     }
 
-    pub fn handle_player_ground(&self, ground: &SSetPlayerGround) {
+    pub async fn handle_player_ground(&self, ground: &SSetPlayerGround) {
+        if !self.has_client_loaded() {
+            return;
+        }
+        self.update_fall_distance(0.0, ground.flags.grounded())
+            .await;
         self.living_entity.entity.on_ground.store(
             ground.flags.grounded(),
             std::sync::atomic::Ordering::Relaxed,
@@ -996,7 +987,7 @@ impl Player {
                     4.0
                 };
 
-                let world = &entity.world.read().await;
+                let world = &entity.world.read().await.clone();
                 let player_victim = world.get_player_by_id(entity_id.0).await;
                 if entity_id.0 == self.entity_id() {
                     // This can't be triggered from a non-modded client.
@@ -1104,7 +1095,7 @@ impl Player {
                         return;
                     }
                     let entity = &self.living_entity.entity;
-                    let world = &entity.world.read().await;
+                    let world = &entity.world.read().await.clone();
                     if !world.worldborder.lock().await.contains_block(&location) {
                         if let Ok(state) = world.get_block_state(&location).await {
                             self.client
@@ -1137,13 +1128,28 @@ impl Player {
                     }
 
                     if gm == GameMode::Creative {
-                        world
-                            .break_block(
+                        if !world
+                            .break_if_unchanged(
                                 &location,
                                 Some(self.clone()),
                                 BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::SKIP_DROPS,
+                                Some(state.id),
                             )
-                            .await;
+                            .await
+                        {
+                            let actual = world
+                                .get_block_state_id(&location)
+                                .await
+                                .unwrap_or(state.id);
+                            self.client
+                                .enqueue_packet(&CBlockUpdate::new(
+                                    location,
+                                    VarInt(i32::from(actual)),
+                                ))
+                                .await;
+                            self.update_sequence(player_action.sequence.0);
+                            return;
+                        }
                         server
                             .block_registry
                             .broken(Arc::clone(world), &block, self, location, server, state)
@@ -1169,13 +1175,28 @@ impl Player {
                         let speed = block::calc_block_breaking(self, &state, block.name).await;
                         // Instant break
                         if speed >= 1.0 {
-                            world
-                                .break_block(
+                            if !world
+                                .break_if_unchanged(
                                     &location,
                                     Some(self.clone()),
                                     BlockFlags::NOTIFY_NEIGHBORS,
+                                    Some(state.id),
                                 )
-                                .await;
+                                .await
+                            {
+                                let actual = world
+                                    .get_block_state_id(&location)
+                                    .await
+                                    .unwrap_or(state.id);
+                                self.client
+                                    .enqueue_packet(&CBlockUpdate::new(
+                                        location,
+                                        VarInt(i32::from(actual)),
+                                    ))
+                                    .await;
+                                self.update_sequence(player_action.sequence.0);
+                                return;
+                            }
                             let hardness = state.hardness;
                             server
                                 .block_registry
@@ -1202,7 +1223,7 @@ impl Player {
                     self.mining
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                     let entity = &self.living_entity.entity;
-                    let world = &entity.world.read().await;
+                    let world = &entity.world.read().await.clone();
                     world
                         .set_block_breaking(entity, player_action.location, -1)
                         .await;
@@ -1219,7 +1240,7 @@ impl Player {
                         return;
                     }
                     let entity = &self.living_entity.entity;
-                    let world = &entity.world.read().await;
+                    let world = &entity.world.read().await.clone();
                     let was_mining = self
                         .mining
                         .swap(false, std::sync::atomic::Ordering::Relaxed);
@@ -1270,8 +1291,8 @@ impl Player {
                     }
                     let drop =
                         gm != GameMode::Creative && self.can_harvest(&state, block.name).await;
-                    world
-                        .break_block(
+                    if !world
+                        .break_if_unchanged(
                             &location,
                             Some(self.clone()),
                             if drop {
@@ -1279,8 +1300,20 @@ impl Player {
                             } else {
                                 BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_NEIGHBORS
                             },
+                            Some(state.id),
                         )
-                        .await;
+                        .await
+                    {
+                        let actual = world
+                            .get_block_state_id(&location)
+                            .await
+                            .unwrap_or(state.id);
+                        self.client
+                            .enqueue_packet(&CBlockUpdate::new(location, VarInt(i32::from(actual))))
+                            .await;
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    }
                     let hardness = state.hardness;
                     server
                         .block_registry
@@ -1416,6 +1449,49 @@ impl Player {
             .await;
     }
 
+    // Reserve one bucket before yielding to block callbacks. If the observed state
+    // changed, refund the original stack, including its component patch.
+    async fn exchange_bucket(
+        &self,
+        world: &Arc<crate::world::World>,
+        slot: usize,
+        held: &ItemStack,
+        pos: BlockPos,
+        expected: u16,
+        next: u16,
+        result: Item,
+    ) -> bool {
+        let creative = self.gamemode.load() == GameMode::Creative;
+        if expected == next || !self.consume_one(slot, held, None).await {
+            return false;
+        }
+        let changed = world
+            .replace_block_state(&pos, expected, next, BlockFlags::NOTIFY_ALL)
+            .await;
+        if !creative {
+            let mut item = if changed {
+                ItemStack::new(1, result)
+            } else {
+                held.clone()
+            };
+            item.item_count = 1;
+            let mut inv = self.inventory.lock().await;
+            if inv.get_slot(slot).is_ok_and(|s| s.is_none()) {
+                self.update_single_slot(&mut inv, slot, item).await;
+            } else if let Ok(Some(existing)) = inv.get_slot(slot)
+                && *existing == item
+                && existing.item_count < existing.item.components.max_stack_size
+            {
+                existing.item_count += 1;
+                self.sync_inventory_slot(&mut inv, slot).await;
+            } else {
+                drop(inv);
+                self.return_stack(item).await;
+            }
+        }
+        changed
+    }
+
     pub async fn handle_use_item_on(
         &self,
         use_item_on: SUseItemOn,
@@ -1462,7 +1538,7 @@ impl Player {
         drop(inventory);
 
         let entity = &self.living_entity.entity;
-        let world = &entity.world.read().await;
+        let world = &entity.world.read().await.clone();
         let Ok(block) = world.get_block(&location).await else {
             return Err(BlockPlacingError::NoBaseBlock.into());
         };
@@ -1500,35 +1576,53 @@ impl Player {
                 return Ok(());
             }
         }
-        if held_item
-            .as_ref()
-            .is_some_and(|s| s.item.id == Item::FLINT_AND_STEEL.id)
+        if let Some(stack) = held_item.as_ref()
             && matches!(
                 self.gamemode.load(),
                 GameMode::Survival | GameMode::Creative
             )
+            && (stack.item.id == Item::FLINT_AND_STEEL.id
+                || (stack.item.id == Item::FIRE_CHARGE.id && block.id == Block::TNT.id))
         {
-            if matches!(block.name, "campfire" | "soul_campfire")
+            if !world.worldborder.lock().await.contains_block(&location) {
+                return Ok(());
+            }
+            let used = if block.id == Block::TNT.id {
+                crate::block::blocks::tnt::TNTBlock::prime(world, &location).await
+            } else if matches!(block.name, "campfire" | "soul_campfire")
                 && let Ok(state) = world.get_block_state_id(&location).await
+                && crate::block::fixtures::prop(&block, state, "waterlogged") != "true"
                 && let Some(next) = campfire(&block, state, true)
             {
                 world
-                    .set_block_state(&location, next, BlockFlags::NOTIFY_ALL)
-                    .await;
-                return Ok(());
-            }
-            let target = location.offset(face.to_offset());
-            if world.get_block_state(&target).await.is_ok_and(|s| s.air) {
-                world
-                    .set_block_state(
-                        &target,
-                        Block::FIRE.default_state_id,
-                        BlockFlags::NOTIFY_ALL,
-                    )
-                    .await;
-                entity
-                    .play_sound(pumpkin_data::sound::Sound::ItemFlintandsteelUse)
-                    .await;
+                    .replace_block_state(&location, state, next, BlockFlags::NOTIFY_ALL)
+                    .await
+            } else {
+                let target = location.offset(face.to_offset());
+                let air = world.get_block_state(&target).await.ok().filter(|s| s.air);
+                if let Some(air) = air
+                    && (-64..320).contains(&target.0.y)
+                    && world.worldborder.lock().await.contains_block(&target)
+                {
+                    world
+                        .replace_block_state(
+                            &target,
+                            air.id,
+                            Block::FIRE.default_state_id,
+                            BlockFlags::NOTIFY_ALL,
+                        )
+                        .await
+                } else {
+                    false
+                }
+            };
+            if used {
+                if stack.item.id == Item::FIRE_CHARGE.id {
+                    self.consume_one(slot_id, stack, None).await;
+                } else {
+                    self.wear(slot_id, stack).await;
+                }
+                entity.play_sound(Sound::ItemFlintandsteelUse).await;
             }
             return Ok(());
         }
@@ -1540,16 +1634,20 @@ impl Player {
             return Ok(());
         }
         if matches!(block.name, "campfire" | "soul_campfire")
-            && held_item.as_ref().is_some_and(|s| {
-                s.item.registry_key.ends_with("_shovel") || s.item.registry_key == "water_bucket"
-            })
+            && held_item
+                .as_ref()
+                .is_some_and(|s| s.item.registry_key.ends_with("_shovel"))
             && self.gamemode.load() != GameMode::Spectator
             && let Ok(state) = world.get_block_state_id(&location).await
             && let Some(next) = campfire(&block, state, false)
         {
-            world
-                .set_block_state(&location, next, BlockFlags::NOTIFY_ALL)
-                .await;
+            if world
+                .replace_block_state(&location, state, next, BlockFlags::NOTIFY_ALL)
+                .await
+                && let Some(tool) = held_item.as_ref()
+            {
+                self.wear(slot_id, tool).await;
+            }
             return Ok(());
         }
         let Some(stack) = held_item else {
@@ -1588,31 +1686,6 @@ impl Player {
             self.launch_firework(use_item_on.hand.0, Some(p)).await;
             return Ok(());
         }
-        if stack.item.id == Item::FLINT_AND_STEEL.id
-            && matches!(
-                self.gamemode.load(),
-                GameMode::Survival | GameMode::Creative
-            )
-        {
-            let target = location.offset(face.to_offset());
-            if (-64..320).contains(&target.0.y)
-                && world.worldborder.lock().await.contains_block(&target)
-                && world.get_block_state(&target).await.is_ok_and(|s| s.air)
-            {
-                world
-                    .set_block_state(
-                        &target,
-                        Block::FIRE.default_state_id,
-                        BlockFlags::NOTIFY_ALL,
-                    )
-                    .await;
-                world
-                    .play_block_sound(Sound::ItemFlintandsteelUse, SoundCategory::Blocks, target)
-                    .await;
-                self.damage_item_slot(slot_id, 1, false).await;
-                return Ok(());
-            }
-        }
         if matches!(
             stack.item.id,
             id if id == Item::WATER_BUCKET.id || id == Item::LAVA_BUCKET.id
@@ -1626,15 +1699,25 @@ impl Player {
                     if let Ok((b, s)) = world.get_block_and_block_state(&candidate).await
                         && crate::block::fixtures::prop(&b, s.id, "waterlogged") == "false"
                     {
-                        let logged =
+                        let mut logged =
                             crate::block::fixtures::state(&b, s.id, &[("waterlogged", "true")]);
+                        if matches!(b.name, "campfire" | "soul_campfire") {
+                            logged = campfire(&b, logged, false).unwrap_or(logged);
+                        }
                         if logged != s.id
                             && world.worldborder.lock().await.contains_block(&candidate)
-                            && self.consume_one(slot_id, &stack, Some(Item::BUCKET)).await
+                            && self
+                                .exchange_bucket(
+                                    world,
+                                    slot_id,
+                                    &stack,
+                                    candidate,
+                                    s.id,
+                                    logged,
+                                    Item::BUCKET,
+                                )
+                                .await
                         {
-                            world
-                                .set_block_state(&candidate, logged, BlockFlags::NOTIFY_ALL)
-                                .await;
                             crate::block::blocks::fluids::spread_from_waterlogged(
                                 &world, candidate,
                             )
@@ -1662,20 +1745,28 @@ impl Player {
             };
             if (-64..320).contains(&target.0.y)
                 && world.worldborder.lock().await.contains_block(&target)
-                && world
-                    .get_block_state(&target)
-                    .await
-                    .is_ok_and(|s| s.air || s.replaceable || s.is_liquid)
-                && self.consume_one(slot_id, &stack, Some(Item::BUCKET)).await
+                && let Ok(target_state) = world.get_block_state(&target).await
+                && (target_state.air || target_state.replaceable || target_state.is_liquid)
             {
                 let (fluid_state, sound) = if stack.item.id == Item::WATER_BUCKET.id {
                     (Block::WATER.default_state_id, Sound::ItemBucketEmpty)
                 } else {
                     (Block::LAVA.default_state_id, Sound::ItemBucketEmptyLava)
                 };
-                world
-                    .set_block_state(&target, fluid_state, BlockFlags::NOTIFY_ALL)
-                    .await;
+                if !self
+                    .exchange_bucket(
+                        world,
+                        slot_id,
+                        &stack,
+                        target,
+                        target_state.id,
+                        fluid_state,
+                        Item::BUCKET,
+                    )
+                    .await
+                {
+                    return Ok(());
+                }
                 world
                     .play_block_sound(sound, SoundCategory::Blocks, target)
                     .await;
@@ -1695,12 +1786,17 @@ impl Player {
                             crate::block::fixtures::state(&b, s.id, &[("waterlogged", "false")]);
                         if world.worldborder.lock().await.contains_block(&candidate)
                             && self
-                                .consume_one(slot_id, &stack, Some(Item::WATER_BUCKET))
+                                .exchange_bucket(
+                                    world,
+                                    slot_id,
+                                    &stack,
+                                    candidate,
+                                    s.id,
+                                    dry,
+                                    Item::WATER_BUCKET,
+                                )
                                 .await
                         {
-                            world
-                                .set_block_state(&candidate, dry, BlockFlags::NOTIFY_ALL)
-                                .await;
                             world
                                 .play_block_sound(
                                     Sound::ItemBucketFill,
@@ -1721,15 +1817,18 @@ impl Player {
                     };
                     if let Some((filled, sound)) = picked
                         && world.worldborder.lock().await.contains_block(&candidate)
-                        && self.consume_one(slot_id, &stack, Some(filled)).await
-                    {
-                        world
-                            .set_block_state(
-                                &candidate,
+                        && self
+                            .exchange_bucket(
+                                world,
+                                slot_id,
+                                &stack,
+                                candidate,
+                                s.id,
                                 Block::AIR.default_state_id,
-                                BlockFlags::NOTIFY_ALL,
+                                filled,
                             )
-                            .await;
+                            .await
+                    {
                         world
                             .play_block_sound(sound, SoundCategory::Blocks, candidate)
                             .await;
@@ -1792,7 +1891,7 @@ impl Player {
     }
 
     pub async fn handle_sign_update(&self, sign_data: SUpdateSign) {
-        let world = &self.living_entity.entity.world.read().await;
+        let world = &self.living_entity.entity.world.read().await.clone();
         let Ok(block) = world.get_block(&sign_data.location).await else {
             return;
         };
@@ -1912,10 +2011,21 @@ impl Player {
             return;
         }
         let mut inv = self.inventory().lock().await;
+        let previous = inv.get_selected_slot();
         inv.set_selected(slot as usize);
+        let changed = previous != inv.get_selected_slot();
         let empty = &ItemStack::new(0, Item::AIR);
         let stack = inv.held_item().unwrap_or(empty);
         let equipment = &[(EquipmentSlot::MainHand, stack.clone())];
+        drop(inv);
+        if changed
+            && !self
+                .survival
+                .blocking_offhand
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.stop_blocking().await;
+        }
         self.living_entity.send_equipment_changes(equipment).await;
     }
 
@@ -2015,7 +2125,6 @@ impl Player {
                             | "anvil"
                             | "chipped_anvil"
                             | "damaged_anvil"
-                            | "crafter"
                             | "beacon"
                             | "smithing_table"
                             | "cartography_table"
@@ -2056,7 +2165,6 @@ impl Player {
                             | "anvil"
                             | "chipped_anvil"
                             | "damaged_anvil"
-                            | "crafter"
                     )
                 }) || view.get_block().is_none()
                 {
@@ -2160,7 +2268,7 @@ impl Player {
         stack: &ItemStack,
     ) -> Result<bool, Box<dyn PumpkinError>> {
         let entity = &self.living_entity.entity;
-        let world = &entity.world.read().await;
+        let world = &entity.world.read().await.clone();
 
         let clicked_block_pos = BlockPos(location.0);
         let clicked_block_state = world.get_block_state(&clicked_block_pos).await?;
@@ -2316,8 +2424,9 @@ impl Player {
                     .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
                     .await;
             }
-            if block.name.ends_with("shulker_box") {
-                let id = world.ensure_storage(server, final_block_pos, &block).await;
+            if block.name.ends_with("shulker_box")
+                && let Some(id) = world.ensure_storage(final_block_pos, &block).await
+            {
                 if let Some((_, held)) = self.hand_stack(use_item_on.hand.0).await
                     && let Some(items) = crate::net::workstations::unpack(&held, 62, 27)
                     && let Some(menu) = world
@@ -2334,7 +2443,7 @@ impl Player {
                 }
             }
             if matches!(block.name, "hopper" | "chest" | "trapped_chest") {
-                world.ensure_storage(server, final_block_pos, &block).await;
+                world.ensure_storage(final_block_pos, &block).await;
             }
             self.send_sign_packet(block, final_block_pos, face).await;
             // The block was placed successfully, so decrement their inventory

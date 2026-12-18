@@ -161,7 +161,7 @@ async fn movement(
             continue;
         }
         let (b, s) = w.get_block_and_block_state(&pos).await.ok()?;
-        if s.air || s.replaceable {
+        if s.air || (s.replaceable && !breaks_on_push(&b)) {
             continue;
         }
         // Slime and honey blocks do not stick to each other.
@@ -284,14 +284,25 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
         }
     }
     for break_pos in to_break {
-        world
-            .break_block(&break_pos, None, BlockFlags::NOTIFY_ALL)
-            .await;
+        let Ok((fragile, snapshot)) = world.get_block_and_block_state(&break_pos).await else {
+            return;
+        };
+        if !breaks_on_push(&fragile)
+            || !world
+                .break_if_unchanged(&break_pos, None, MOVE, Some(snapshot.id))
+                .await
+        {
+            return;
+        }
     }
     props.extended = Boolean::from_bool(powered);
-    world
-        .set_block_state(pos, props.to_state_id(block), MOVE)
-        .await;
+    // Notify neighbors after the entire plan, so breaking a crop cannot re-enter this piston.
+    if !world
+        .replace_block_state(pos, state.id, props.to_state_id(block), MOVE)
+        .await
+    {
+        return;
+    }
     for (at, id) in &changes {
         world.set_block_state(at, *id, MOVE).await;
     }
@@ -321,7 +332,32 @@ fn auto_piston_allows(
             || (cfg.include_sticky_piston && block.id == Block::STICKY_PISTON.id))
 }
 
-async fn schedule_auto_harvest(world: &Arc<World>, block: &Block, pos: &BlockPos) {
+pub(crate) fn auto_faces(world: &World, block: &Block, id: u16, dir: BlockDirection) -> bool {
+    if !auto_piston_allows(&pumpkin_config::advanced_config().auto_piston, world, block) {
+        return false;
+    }
+    let props = PistonProps::from_state_id(id, block);
+    !props.extended.to_bool() && props.facing.to_block_direction() == dir
+}
+
+fn harvestable(block: &Block, state_id: u16) -> bool {
+    use crate::block::fixtures::prop;
+    let cfg = &pumpkin_config::advanced_config().auto_piston;
+    if !cfg.matches_crop(block.name) {
+        return false;
+    }
+    let age = match block.name {
+        "wheat" | "potatoes" | "carrots" => 7,
+        "beetroots" | "sweet_berry_bush" | "nether_wart" => 3,
+        "cocoa" => 2,
+        _ => return true,
+    };
+    prop(block, state_id, "age")
+        .parse::<u8>()
+        .is_ok_and(|a| a >= age)
+}
+
+async fn schedule_auto_harvest(world: &World, block: &Block, pos: &BlockPos) {
     let cfg = &pumpkin_config::advanced_config().auto_piston;
     if !auto_piston_allows(cfg, world, block) {
         return;
@@ -333,19 +369,21 @@ async fn schedule_auto_harvest(world: &Arc<World>, block: &Block, pos: &BlockPos
         return;
     }
     let props = PistonProps::from_state_id(state.id, block);
-    if props.extended.to_bool() {
-        return;
-    }
     let front = pos.offset(props.facing.to_block_direction().to_offset());
-    if world
-        .get_block(&front)
-        .await
-        .is_ok_and(|b| cfg.matches_crop(b.name))
-    {
-        world
-            .schedule_block_tick(block, *pos, cfg.delay_ticks.max(1), TickPriority::Normal)
-            .await;
-    }
+    let ready = !props.extended.to_bool()
+        && world
+            .get_block_and_block_state(&front)
+            .await
+            .is_ok_and(|(b, s)| harvestable(&b, s.id));
+    world
+        .level
+        .set_unique_block_tick(
+            block.id,
+            *pos,
+            ready.then_some(cfg.delay_ticks.max(1)),
+            TickPriority::Normal,
+        )
+        .await;
 }
 
 #[async_trait]
@@ -389,6 +427,28 @@ impl PumpkinBlock for PistonBlock {
         update(world, block, pos).await;
         schedule_auto_harvest(world, block, pos).await;
     }
+    // Growth often updates listeners without notifying redstone neighbors.
+    async fn get_state_for_neighbor_update(
+        &self,
+        world: &World,
+        block: &Block,
+        state: u16,
+        pos: &BlockPos,
+        direction: &BlockDirection,
+        _neighbor_pos: &BlockPos,
+        _neighbor_state: u16,
+    ) -> u16 {
+        if auto_faces(world, block, state, *direction) {
+            schedule_auto_harvest(world, block, pos).await;
+        }
+        state
+    }
+
+    async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
+        // Recover farms loaded without a pending tick (e.g. after enabling the feature).
+        schedule_auto_harvest(world, block, pos).await;
+    }
+
     async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, pos: &BlockPos) {
         let cfg = &pumpkin_config::advanced_config().auto_piston;
         if !auto_piston_allows(cfg, world, block) {
@@ -405,14 +465,16 @@ impl PumpkinBlock for PistonBlock {
             return;
         }
         let front = pos.offset(props.facing.to_block_direction().to_offset());
-        if world
-            .get_block(&front)
-            .await
-            .is_ok_and(|b| cfg.matches_crop(b.name))
+        if let Ok((crop, snapshot)) = world.get_block_and_block_state(&front).await
+            && harvestable(&crop, snapshot.id)
+            && world
+                .get_block_state_id(pos)
+                .await
+                .is_ok_and(|id| id == state.id)
+            && world
+                .break_if_unchanged(&front, None, BlockFlags::NOTIFY_ALL, Some(snapshot.id))
+                .await
         {
-            world
-                .break_block(&front, None, BlockFlags::NOTIFY_ALL)
-                .await;
             world
                 .play_block_sound(Sound::BlockPistonExtend, SoundCategory::Blocks, *pos)
                 .await;
@@ -426,6 +488,10 @@ impl PumpkinBlock for PistonBlock {
         old: u16,
         _moved: bool,
     ) {
+        world
+            .level
+            .set_unique_block_tick(block.id, pos, None, TickPriority::Normal)
+            .await;
         let props = PistonProps::from_state_id(old, block);
         if props.extended.to_bool() {
             let front = pos.offset(props.facing.to_block_direction().to_offset());

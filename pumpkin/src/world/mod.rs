@@ -137,6 +137,7 @@ pub struct World {
     pub spawners: Mutex<crate::block::spawner::Spawners>,
     pub maps: Mutex<Vec<crate::entity::maps::Chart>>,
     pub signs: Mutex<crate::block::fixtures::Signs>,
+    pub(crate) container_id: Arc<std::sync::atomic::AtomicU32>,
     pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
@@ -229,6 +230,7 @@ impl World {
                 crate::block::spawner::load().expect("Cannot load spawners safely"),
             ),
             signs: Default::default(),
+            container_id: Default::default(),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
@@ -615,7 +617,7 @@ impl World {
             .hopper
             .budget(tick, pumpkin_config::BASIC_CONFIG.tps);
         if limit > 0 {
-            self.tick_hoppers(server, limit).await;
+            self.tick_hoppers(limit).await;
         }
 
         self.tick_brewing(server).await;
@@ -827,6 +829,13 @@ impl World {
         }
 
         for (pos, block) in to_tick {
+            if !self
+                .get_block(&pos)
+                .await
+                .is_ok_and(|current| current.id == block.id)
+            {
+                continue;
+            }
             if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block) {
                 pumpkin_block.random_tick(&block, self, &pos).await;
             }
@@ -1295,7 +1304,7 @@ impl World {
         chunker::player_join(player).await;
         // Update commands
 
-        player.set_health(20.0).await;
+        player.send_health().await;
     }
 
     pub async fn explode(self: &Arc<Self>, server: &Server, position: Vector3<f64>, power: f32) {
@@ -1324,12 +1333,12 @@ impl World {
     }
 
     pub async fn respawn_player(&self, player: &Arc<Player>, alive: bool) {
-        let last_pos = player.living_entity.last_pos.load();
+        let last_pos = player.position();
         let death_dimension = player.world().await.dimension_type.name();
         let death_location = BlockPos(Vector3::new(
-            last_pos.x.round() as i32,
-            last_pos.y.round() as i32,
-            last_pos.z.round() as i32,
+            last_pos.x.floor() as i32,
+            last_pos.y.floor() as i32,
+            last_pos.z.floor() as i32,
         ));
 
         let data_kept = u8::from(alive);
@@ -1371,6 +1380,12 @@ impl World {
         player.clone().request_teleport(position, yaw, pitch).await;
 
         player.living_entity.last_pos.store(position);
+        if !alive {
+            player.hunger_manager.reset();
+            player.living_entity.death_time.store(0, Ordering::Relaxed);
+            player.reset_survival_state().await;
+            player.living_entity.set_health(20.0).await;
+        }
 
         // TODO: difficulty, exp bar, status effect
 
@@ -1813,9 +1828,34 @@ impl World {
         block_state_id: u16,
         flags: BlockFlags,
     ) -> u16 {
+        self.write_block_state(position, block_state_id, flags, None)
+            .await
+            .0
+    }
+
+    /// Commit only if the snapshot used to decide this action is still current.
+    pub(crate) async fn replace_block_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: u16,
+        next: u16,
+        flags: BlockFlags,
+    ) -> bool {
+        self.write_block_state(position, next, flags, Some(expected))
+            .await
+            .1
+    }
+
+    async fn write_block_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        block_state_id: u16,
+        flags: BlockFlags,
+        expected: Option<u16>,
+    ) -> (u16, bool) {
         let Ok(chunk) = self.get_chunk(position).await else {
             // No backing chunk was loaded. Never create a replacement on a write.
-            return block_state_id;
+            return (block_state_id, false);
         };
         let (chunk_pos, relative) = position.chunk_and_chunk_relative_position();
         let relative = ChunkRelativeBlockCoordinates::from(relative);
@@ -1824,9 +1864,12 @@ impl World {
             .blocks
             .get_block(relative)
             .unwrap_or(Block::AIR.default_state_id);
+        if expected.is_some_and(|id| id != replaced_block_state_id) {
+            return (replaced_block_state_id, false);
+        }
         let block_state_id = bubbles::resolve(&chunk.blocks, relative, block_state_id);
         if replaced_block_state_id == block_state_id {
-            return block_state_id;
+            return (block_state_id, false);
         }
         chunk.dirty = true;
         self.invalidate_chunk_cache(chunk_pos);
@@ -1849,10 +1892,10 @@ impl World {
         drop(chunk);
 
         let Some(old_block) = Block::from_state_id(replaced_block_state_id) else {
-            return replaced_block_state_id;
+            return (replaced_block_state_id, true);
         };
         let Some(new_block) = Block::from_state_id(block_state_id) else {
-            return replaced_block_state_id;
+            return (replaced_block_state_id, true);
         };
 
         let old_light_props =
@@ -1892,30 +1935,22 @@ impl World {
                 }
             }
             if old_block.name.ends_with("shulker_box")
-                || matches!(old_block.name, "chest" | "trapped_chest" | "hopper")
+                || matches!(
+                    old_block.name,
+                    "chest"
+                        | "trapped_chest"
+                        | "hopper"
+                        | "dispenser"
+                        | "dropper"
+                        | "barrel"
+                        | "crafter"
+                        | "furnace"
+                        | "smoker"
+                        | "blast_furnace"
+                        | "brewing_stand"
+                )
             {
                 self.remove_storage(*position, &old_block, flags).await;
-            }
-        }
-        // Commands and explosions can bypass the player break callback.
-        if old_block != new_block
-            && matches!(
-                old_block.name,
-                "furnace"
-                    | "smoker"
-                    | "blast_furnace"
-                    | "barrel"
-                    | "dispenser"
-                    | "dropper"
-                    | "brewing_stand"
-            )
-        {
-            for container in self.open_containers.read().await.values() {
-                if container.is_location(*position)
-                    && container.get_block().is_some_and(|b| b.id == old_block.id)
-                {
-                    container.clear_all_slots().await;
-                }
             }
         }
         let block_moved = flags.contains(BlockFlags::MOVED);
@@ -1934,7 +1969,7 @@ impl World {
         }
 
         let Ok(block_state) = self.get_block_state(position).await else {
-            return replaced_block_state_id;
+            return (replaced_block_state_id, true);
         };
 
         // WorldChunk.java line 318
@@ -1993,7 +2028,7 @@ impl World {
             }
         }
 
-        replaced_block_state_id
+        (replaced_block_state_id, true)
     }
 
     pub async fn schedule_block_tick(
@@ -2054,9 +2089,22 @@ impl World {
         cause: Option<Arc<Player>>,
         flags: BlockFlags,
     ) {
-        let Ok(block) = self.get_block(position).await else {
-            return;
+        self.break_if_unchanged(position, cause, flags, None).await;
+    }
+
+    pub(crate) async fn break_if_unchanged(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<Arc<Player>>,
+        flags: BlockFlags,
+        expected: Option<u16>,
+    ) -> bool {
+        let Ok((block, state)) = self.get_block_and_block_state(position).await else {
+            return false;
         };
+        if state.air || expected.is_some_and(|id| id != state.id) {
+            return false;
+        }
         let event = BlockBreakEvent::new(cause.clone(), block.clone(), 0, false);
 
         let event = PLUGIN_MANAGER
@@ -2065,8 +2113,17 @@ impl World {
             .fire::<BlockBreakEvent>(event)
             .await;
 
-        if !event.cancelled {
-            let broken_block_state_id = self.set_block_state(position, 0, flags).await;
+        let replacement = if matches!(block.name, "kelp" | "kelp_plant") {
+            Block::WATER.default_state_id
+        } else {
+            Block::AIR.default_state_id
+        };
+        if !event.cancelled
+            && self
+                .replace_block_state(position, state.id, replacement, flags)
+                .await
+        {
+            let broken_block_state_id = state.id;
 
             let particles_packet = CWorldEvent::new(
                 WorldEvent::BlockBroken as i32,
@@ -2091,7 +2148,9 @@ impl World {
                 }
                 None => self.broadcast_packet_all(&particles_packet).await,
             }
+            return true;
         }
+        false
     }
 
     pub async fn get_chunk(&self, position: &BlockPos) -> Result<SyncChunk, GetBlockError> {
@@ -2245,7 +2304,8 @@ impl World {
             .await;
 
         if new_state_id != block_state.id {
-            self.set_block_state(block_pos, new_state_id, flags).await;
+            self.replace_block_state(block_pos, block_state.id, new_state_id, flags)
+                .await;
         }
     }
 }

@@ -1,15 +1,11 @@
 use std::sync::Arc;
 
 use crate::block::pumpkin_block::PumpkinBlock;
-use crate::block::registry::BlockActionResult;
-use crate::entity::player::Player;
 use crate::entity::tnt::TNTEntity;
-use crate::server::Server;
 use crate::world::{BlockFlags, World};
 use async_trait::async_trait;
 use pumpkin_data::block::Block;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::item::Item;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
@@ -22,7 +18,22 @@ use super::redstone::block_receives_redstone_power;
 pub struct TNTBlock;
 
 impl TNTBlock {
-    pub async fn prime(world: &Arc<World>, location: &BlockPos) {
+    pub async fn prime(world: &Arc<World>, location: &BlockPos) -> bool {
+        let Ok((block, state)) = world.get_block_and_block_state(location).await else {
+            return false;
+        };
+        if block.id != Block::TNT.id
+            || !world
+                .replace_block_state(
+                    location,
+                    state.id,
+                    Block::AIR.default_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                )
+                .await
+        {
+            return false;
+        }
         let entity = world.create_entity(location.to_f64(), EntityType::TNT);
         let pos = entity.pos.load();
         let tnt = Arc::new(TNTEntity::new(entity, DEFAULT_POWER, DEFAULT_FUSE));
@@ -35,9 +46,7 @@ impl TNTBlock {
                 &pos,
             )
             .await;
-        world
-            .set_block_state(location, 0, BlockFlags::NOTIFY_ALL)
-            .await;
+        true
     }
 }
 
@@ -46,24 +55,6 @@ const DEFAULT_POWER: f32 = 4.0;
 
 #[async_trait]
 impl PumpkinBlock for TNTBlock {
-    async fn use_with_item(
-        &self,
-        _block: &Block,
-        player: &Player,
-        location: BlockPos,
-        item: &Item,
-        _server: &Server,
-        _world: &Arc<World>,
-    ) -> BlockActionResult {
-        if *item != Item::FLINT_AND_STEEL || *item == Item::FIRE_CHARGE {
-            return BlockActionResult::Continue;
-        }
-        let world = player.world().await;
-        Self::prime(&world, &location).await;
-
-        BlockActionResult::Consume
-    }
-
     async fn placed(
         &self,
         world: &Arc<World>,

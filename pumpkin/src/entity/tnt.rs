@@ -22,7 +22,7 @@ impl TNTEntity {
         Self {
             entity,
             power,
-            fuse: AtomicU32::new(fuse),
+            fuse: AtomicU32::new(fuse.max(1)),
         }
     }
     pub async fn send_meta_packet(&self) {
@@ -52,8 +52,17 @@ impl TNTEntity {
 #[async_trait]
 impl EntityBase for TNTEntity {
     async fn tick(&self, server: &Server) {
-        let fuse = self.fuse.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        if fuse == 0 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let remaining = self.fuse.load(Relaxed);
+        if remaining == 0
+            || self
+                .fuse
+                .compare_exchange(remaining, remaining - 1, Relaxed, Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        if remaining == 1 {
             self.entity.remove().await;
             if crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
                 entity_id: self.entity.entity_id,

@@ -304,14 +304,97 @@ async fn update_dispenser_trigger(world: &Arc<World>, block: &Block, pos: &Block
     }
 }
 
-async fn find_container_at(
+type Storage = Arc<tokio::sync::Mutex<Box<dyn Container>>>;
+
+async fn find_container_at(world: &Arc<World>, pos: BlockPos) -> Option<Storage> {
+    let block = world.get_block(&pos).await.ok()?;
+    if !block.name.ends_with("shulker_box")
+        && !matches!(
+            block.name,
+            "furnace"
+                | "smoker"
+                | "blast_furnace"
+                | "chest"
+                | "trapped_chest"
+                | "barrel"
+                | "hopper"
+                | "dispenser"
+                | "dropper"
+                | "crafter"
+        )
+    {
+        return None;
+    }
+    let id = world.ensure_storage(pos, &block).await?;
+    let all = world.open_containers.read().await;
+    all.get(&id)
+        .filter(|v| v.is_location(pos) && v.get_block().is_some_and(|b| b.id == block.id))
+        .map(|v| v.contents())
+}
+
+// A removed or split inventory must never receive items through an old Arc.
+async fn lock_storage(
     world: &World,
     pos: BlockPos,
-) -> Option<Arc<tokio::sync::Mutex<Box<dyn Container>>>> {
+    storage: &Storage,
+) -> Option<tokio::sync::OwnedMutexGuard<Box<dyn Container>>> {
     let all = world.open_containers.read().await;
-    all.values()
-        .find(|c| c.is_location(pos))
-        .map(pumpkin_inventory::OpenContainer::contents)
+    let current = world.get_block(&pos).await.ok()?;
+    if !all.values().any(|v| {
+        v.is_location(pos)
+            && v.get_block().is_some_and(|b| b.id == current.id)
+            && Arc::ptr_eq(&v.contents(), storage)
+    }) {
+        return None;
+    }
+    Some(storage.clone().lock_owned().await)
+}
+
+async fn sync_storage(world: &Arc<World>, pos: BlockPos) {
+    let view = world
+        .open_containers
+        .read()
+        .await
+        .iter()
+        .find(|(_, v)| v.is_location(pos))
+        .map(|(id, v)| (*id, v.all_player_ids(), v.contents()));
+    if let Some((id, players, menu)) = view {
+        for viewer in players {
+            if let Some(player) = world.get_player_by_id(viewer).await
+                && player.open_container.load() == Some(id)
+            {
+                player
+                    .set_container_content(Some(&mut *menu.lock().await))
+                    .await;
+            }
+        }
+    }
+    world.update_comparators(&pos).await;
+}
+
+async fn insert_at(
+    world: &World,
+    pos: BlockPos,
+    dir: BlockDirection,
+    dst: &Storage,
+    stack: &ItemStack,
+) -> u8 {
+    let Ok(block) = world.get_block(&pos).await else {
+        return stack.item_count;
+    };
+    if block.name.ends_with("shulker_box") && stack.item.registry_key.ends_with("shulker_box") {
+        return stack.item_count;
+    }
+    let Some(mut menu) = lock_storage(world, pos, dst).await else {
+        return stack.item_count;
+    };
+    let limit = match *menu.window_type() {
+        WindowType::Crafter3x3 => Some(9),
+        WindowType::Furnace if dir == BlockDirection::Down => Some(1),
+        WindowType::Furnace => return stack.item_count,
+        _ => None,
+    };
+    insert_into_container(&mut **menu, stack, limit)
 }
 
 /// Inserts as much of `stack` as possible into `dst` (up to 9/27/54 slots, skipping crafter output slot 9).
@@ -323,11 +406,15 @@ fn insert_into_container(
 ) -> u8 {
     let mut remaining = stack.item_count;
     let max_stack = stack.item.components.max_stack_size.max(1);
+    let disabled = dst.disabled_slots();
     let mut slots = dst.all_slots();
     let limit = max_slots.map_or(slots.len(), |n| n.min(slots.len()));
 
     // First pass: merge into existing matching stacks.
-    for slot in slots.iter_mut().take(limit) {
+    for (i, slot) in slots.iter_mut().take(limit).enumerate() {
+        if i < 9 && disabled & (1 << i) != 0 {
+            continue;
+        }
         if remaining == 0 {
             return 0;
         }
@@ -342,7 +429,10 @@ fn insert_into_container(
         }
     }
     // Second pass: place into empty slots.
-    for slot in slots.iter_mut().take(limit) {
+    for (i, slot) in slots.iter_mut().take(limit).enumerate() {
+        if i < 9 && disabled & (1 << i) != 0 {
+            continue;
+        }
         if remaining == 0 {
             return 0;
         }
@@ -411,12 +501,14 @@ async fn trigger_dispenser_or_dropper(
 
     // Reservoir sampling across the 9 slots: O(9), zero heap allocation.
     let chosen: Option<(usize, ItemStack)> = {
-        let mut locked = container.lock().await;
-        let slots = locked.all_slots();
+        let Some(mut locked) = lock_storage(world, *pos, &container).await else {
+            return;
+        };
+        let mut slots = locked.all_slots();
         let mut selected: Option<usize> = None;
         let mut seen = 0u32;
         for (i, slot) in slots.iter().take(9).enumerate() {
-            if slot.is_some() {
+            if slot.as_ref().is_some_and(|s| s.item_count > 0) {
                 seen += 1;
                 if rand::random::<u32>() % seen == 0 {
                     selected = Some(i);
@@ -424,8 +516,14 @@ async fn trigger_dispenser_or_dropper(
             }
         }
         selected.and_then(|i| {
-            let stack = slots[i].as_ref()?.clone();
-            Some((i, stack))
+            let stack = slots[i].as_mut()?;
+            let mut one = stack.clone();
+            one.item_count = 1;
+            stack.item_count -= 1;
+            if stack.item_count == 0 {
+                *slots[i] = None;
+            }
+            Some((i, one))
         })
     };
 
@@ -437,37 +535,22 @@ async fn trigger_dispenser_or_dropper(
     };
 
     if is_dropper {
-        let mut single = chosen_stack.clone();
-        single.item_count = 1;
-        if let Some(dst_container) = find_container_at(world, front).await {
-            if Arc::ptr_eq(&container, &dst_container) {
+        if let Some(dst) = find_container_at(world, front).await {
+            let inserted = !Arc::ptr_eq(&container, &dst)
+                && insert_at(world, front, dir, &dst, &chosen_stack).await == 0;
+            if !inserted {
+                return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
+                sync_storage(world, *pos).await;
                 return;
             }
-            let is_dst_crafter = world
-                .get_block(&front)
-                .await
-                .is_ok_and(|b| b.name == "crafter");
-            let leftover = {
-                let mut dst_locked = dst_container.lock().await;
-                insert_into_container(&mut **dst_locked, &single, is_dst_crafter.then_some(9))
-            };
-            if leftover == 0 {
-                decrement_slot(&container, slot_idx, None).await;
-                world
-                    .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
-                    .await;
-                world.update_comparators(pos).await;
-                world.update_comparators(&front).await;
-            }
-            // Vanilla dropper does NOT drop onto the ground if facing a full container.
-            return;
+            sync_storage(world, front).await;
+        } else {
+            spawn_ejected_item(world, *pos, dir, chosen_stack).await;
         }
-        decrement_slot(&container, slot_idx, None).await;
-        spawn_ejected_item(world, *pos, dir, single).await;
         world
             .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
             .await;
-        world.update_comparators(pos).await;
+        sync_storage(world, *pos).await;
         return;
     }
 
@@ -478,7 +561,6 @@ async fn trigger_dispenser_or_dropper(
     let key = chosen_stack.item.registry_key;
     match key {
         "tnt" if allow_tnt_fluids => {
-            decrement_slot(&container, slot_idx, None).await;
             let spawn_pos = Vector3::new(
                 f64::from(front.0.x) + 0.5,
                 f64::from(front.0.y),
@@ -491,29 +573,37 @@ async fn trigger_dispenser_or_dropper(
             world
                 .play_block_sound(Sound::EntityTntPrimed, SoundCategory::Blocks, front)
                 .await;
-            world.update_comparators(pos).await;
+            sync_storage(world, *pos).await;
             return;
         }
         "water_bucket" | "lava_bucket" if allow_tnt_fluids => {
-            if world
-                .get_block_state(&front)
-                .await
-                .is_ok_and(|s| s.air || s.replaceable)
+            if let Ok(target) = world.get_block_state(&front).await
+                && (target.air || target.replaceable)
             {
                 let fluid_block = if key == "water_bucket" {
                     Block::WATER
                 } else {
                     Block::LAVA
                 };
-                world
-                    .set_block_state(&front, fluid_block.default_state_id, BlockFlags::NOTIFY_ALL)
-                    .await;
+                if !world
+                    .replace_block_state(
+                        &front,
+                        target.id,
+                        fluid_block.default_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
+                {
+                    return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
+                    sync_storage(world, *pos).await;
+                    return;
+                }
                 let empty_bucket = ItemStack::new(1, Item::BUCKET);
-                decrement_slot(&container, slot_idx, Some(empty_bucket)).await;
+                return_item(world, *pos, dir, &container, slot_idx, empty_bucket).await;
                 world
                     .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
                     .await;
-                world.update_comparators(pos).await;
+                sync_storage(world, *pos).await;
                 return;
             }
         }
@@ -527,63 +617,83 @@ async fn trigger_dispenser_or_dropper(
                 } else {
                     ItemStack::new(1, Item::LAVA_BUCKET)
                 };
-                world
-                    .set_block_state(&front, Block::AIR.default_state_id, BlockFlags::NOTIFY_ALL)
-                    .await;
-                decrement_slot(&container, slot_idx, Some(filled)).await;
+                if !world
+                    .replace_block_state(
+                        &front,
+                        fs.id,
+                        Block::AIR.default_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
+                {
+                    return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
+                    sync_storage(world, *pos).await;
+                    return;
+                }
+                return_item(world, *pos, dir, &container, slot_idx, filled).await;
                 world
                     .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
                     .await;
-                world.update_comparators(pos).await;
+                sync_storage(world, *pos).await;
                 return;
             }
         }
         "bone_meal" => {
             if try_bonemeal_block(world, &front).await {
-                decrement_slot(&container, slot_idx, None).await;
                 world
                     .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
                     .await;
-                world.update_comparators(pos).await;
+                sync_storage(world, *pos).await;
                 return;
             }
         }
         "flint_and_steel" if allow_tnt_fluids => {
+            let mut used = false;
             if let Ok((fb, fs)) = world.get_block_and_block_state(&front).await {
                 if fb.id == Block::TNT.id {
-                    TNTBlock::prime(world, &front).await;
-                    world
-                        .play_block_sound(
-                            Sound::BlockDispenserDispense,
-                            SoundCategory::Blocks,
-                            *pos,
-                        )
-                        .await;
-                    return;
-                }
-                if fs.air
+                    used = TNTBlock::prime(world, &front).await;
+                } else if fs.air
                     && world
                         .get_block_state(&front.down())
                         .await
                         .is_ok_and(|s| s.is_solid)
                 {
-                    world
-                        .set_block_state(
+                    used = world
+                        .replace_block_state(
                             &front,
+                            fs.id,
                             Block::FIRE.default_state_id,
                             BlockFlags::NOTIFY_ALL,
                         )
                         .await;
-                    world
-                        .play_block_sound(
-                            Sound::BlockDispenserDispense,
-                            SoundCategory::Blocks,
-                            *pos,
-                        )
-                        .await;
-                    return;
                 }
             }
+            let mut tool = chosen_stack;
+            let mut broken = false;
+            if used && let Some(max) = crate::entity::survival::durability_limit(&tool) {
+                let level = crate::entity::enchanting::level(&tool, "unbreaking");
+                if rand::random::<u16>() % (u16::from(level) + 1) == 0 {
+                    let damage = crate::entity::survival::get_item_damage(&tool).saturating_add(1);
+                    broken = damage >= max;
+                    crate::entity::survival::set_item_damage(&mut tool, damage);
+                }
+            }
+            if !broken {
+                return_item(world, *pos, dir, &container, slot_idx, tool).await;
+            }
+            world
+                .play_block_sound(
+                    if used {
+                        Sound::BlockDispenserDispense
+                    } else {
+                        Sound::BlockDispenserFail
+                    },
+                    SoundCategory::Blocks,
+                    *pos,
+                )
+                .await;
+            sync_storage(world, *pos).await;
+            return;
         }
         _ => {}
     }
@@ -591,39 +701,38 @@ async fn trigger_dispenser_or_dropper(
     // Default dispenser behavior: eject 1 item in facing direction.
     let mut single = chosen_stack;
     single.item_count = 1;
-    decrement_slot(&container, slot_idx, None).await;
     spawn_ejected_item(world, *pos, dir, single).await;
     world
         .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
         .await;
-    world.update_comparators(pos).await;
+    sync_storage(world, *pos).await;
 }
 
-async fn decrement_slot(
-    container: &Arc<tokio::sync::Mutex<Box<dyn Container>>>,
-    slot_idx: usize,
-    replacement: Option<ItemStack>,
+async fn return_item(
+    world: &Arc<World>,
+    pos: BlockPos,
+    dir: BlockDirection,
+    container: &Storage,
+    slot: usize,
+    item: ItemStack,
 ) {
-    let mut locked = container.lock().await;
-    let mut slots = locked.all_slots();
-    if let Some(slot) = slots.get_mut(slot_idx)
-        && let Some(stack) = slot.as_mut()
-    {
-        if stack.item_count <= 1 {
-            **slot = replacement;
-        } else {
-            stack.item_count -= 1;
-            if let Some(rep) = replacement {
-                // Try placing replacement bucket in an empty slot if stacked.
-                for other in slots.iter_mut().take(9) {
-                    if other.is_none() {
-                        **other = Some(rep);
-                        break;
-                    }
+    if let Some(mut menu) = lock_storage(world, pos, container).await {
+        if let Some(target) = menu.all_slots().get_mut(slot) {
+            if let Some(stack) = target.as_mut() {
+                if *stack == item && stack.item_count < stack.item.components.max_stack_size {
+                    stack.item_count += 1;
+                    return;
                 }
+            } else {
+                **target = Some(item);
+                return;
             }
         }
+        if insert_into_container(&mut **menu, &item, Some(9)) == 0 {
+            return;
+        }
     }
+    spawn_ejected_item(world, pos, dir, item).await;
 }
 
 async fn try_bonemeal_block(world: &Arc<World>, pos: &BlockPos) -> bool {
@@ -682,7 +791,12 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     let Some(container) = find_container_at(world, *pos).await else {
         props.crafting = Boolean::False;
         world
-            .set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS)
+            .replace_block_state(
+                pos,
+                state.id,
+                props.to_state_id(block),
+                BlockFlags::NOTIFY_LISTENERS,
+            )
             .await;
         world
             .play_block_sound(Sound::BlockCrafterFail, SoundCategory::Blocks, *pos)
@@ -690,8 +804,11 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
         return;
     };
 
+    let mut remainders = Vec::new();
     let crafted: Option<ItemStack> = {
-        let mut locked = container.lock().await;
+        let Some(mut locked) = lock_storage(world, *pos, &container).await else {
+            return;
+        };
         let result = {
             let slots_ref = locked.all_slots_ref();
             let mut grid: [[Option<&ItemStack>; 3]; 3] = [[None; 3]; 3];
@@ -715,6 +832,7 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
                         **slot = remainder;
                     } else {
                         stack.item_count -= 1;
+                        remainders.extend(remainder);
                     }
                 }
             }
@@ -730,41 +848,37 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
 
     props.crafting = Boolean::False;
     world
-        .set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS)
+        .replace_block_state(
+            pos,
+            state.id,
+            props.to_state_id(block),
+            BlockFlags::NOTIFY_LISTENERS,
+        )
         .await;
 
-    let Some(mut output) = crafted else {
+    let Some(output) = crafted else {
         world
             .play_block_sound(Sound::BlockCrafterFail, SoundCategory::Blocks, *pos)
             .await;
         return;
     };
 
-    if let Some(dst_container) = find_container_at(world, front).await
-        && !Arc::ptr_eq(&container, &dst_container)
-    {
-        let is_dst_crafter = world
-            .get_block(&front)
-            .await
-            .is_ok_and(|b| b.name == "crafter");
-        let leftover = {
-            let mut dst_locked = dst_container.lock().await;
-            insert_into_container(&mut **dst_locked, &output, is_dst_crafter.then_some(9))
-        };
-        world.update_comparators(&front).await;
-        if leftover == 0 {
-            world
-                .play_block_sound(Sound::BlockCrafterCraft, SoundCategory::Blocks, *pos)
-                .await;
-            world.update_comparators(pos).await;
-            return;
+    let destination = find_container_at(world, front).await;
+    for mut stack in std::iter::once(output).chain(remainders) {
+        if let Some(dst) = &destination
+            && !Arc::ptr_eq(&container, dst)
+        {
+            stack.item_count = insert_at(world, front, dir, dst, &stack).await;
         }
-        output.item_count = leftover;
+        if stack.item_count > 0 {
+            spawn_ejected_item(world, *pos, dir, stack).await;
+        }
     }
-
-    spawn_ejected_item(world, *pos, dir, output).await;
+    if destination.is_some() {
+        sync_storage(world, front).await;
+    }
     world
         .play_block_sound(Sound::BlockCrafterCraft, SoundCategory::Blocks, *pos)
         .await;
-    world.update_comparators(pos).await;
+    sync_storage(world, *pos).await;
 }
