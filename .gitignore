@@ -107,6 +107,11 @@ plugins/**/*.dll
 world/*
 
 graphify-out
+docs
+
+GEMINI.md
+
+memory.md
 
 # docker-compose
 data/*
