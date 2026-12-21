@@ -247,6 +247,52 @@ impl Player {
             }
             return;
         }
+        if name == "wolf"
+            && animal.owner == Some(owner)
+            && animal.age >= 0
+            && m.living_entity.health.load() > 0.
+            && let Some((slot, stack)) = held.as_ref()
+            && matches!(key, "wolf_armor" | "armadillo_scute" | "shears")
+        {
+            use super::survival::{get_item_damage, set_item_damage};
+            match key {
+                "wolf_armor" if animal.gear[4].is_none() => {
+                    if !self.consume_one(*slot, stack, None).await {
+                        return;
+                    }
+                    animal.gear[4] = Some(ItemStack {
+                        item_count: 1,
+                        ..stack.clone()
+                    });
+                }
+                "shears" if animal.gear[4].is_some() => {
+                    if self.gamemode.load() != GameMode::Creative
+                        && animal.gear[4]
+                            .as_ref()
+                            .is_some_and(|s| super::enchanting::level(s, "binding_curse") > 0)
+                    {
+                        return;
+                    }
+                    let armor = animal.gear[4].take().unwrap();
+                    self.wear(*slot, stack).await;
+                    self.return_stack(armor).await;
+                }
+                "armadillo_scute" if animal.sit => {
+                    let Some(armor) = animal.gear[4].as_mut() else {
+                        return;
+                    };
+                    let damage = get_item_damage(armor);
+                    if damage == 0 || !self.consume_one(*slot, stack, None).await {
+                        return;
+                    }
+                    set_item_damage(armor, damage.saturating_sub(8));
+                    e.play_sound(Sound::ItemWolfArmorRepair).await;
+                }
+                _ => return,
+            }
+            m.sync_wolf_armor(&animal).await;
+            return;
+        }
         if name == "armor_stand" {
             let index =
                 if key.ends_with("_helmet") || key.ends_with("_head") || key == "carved_pumpkin" {
@@ -920,5 +966,69 @@ impl Player {
             refund.item_count = 1;
             self.return_stack(refund).await;
         }
+    }
+}
+
+impl MobEntity {
+    async fn sync_wolf_armor(&self, animal: &Animal) {
+        self.living_entity
+            .send_equipment_changes(&[(
+                EquipmentSlot::Body,
+                animal.gear[4]
+                    .clone()
+                    .unwrap_or(ItemStack::new(0, Item::AIR)),
+            )])
+            .await;
+    }
+    pub(super) async fn wolf_guard(
+        &self,
+        amount: f32,
+        kind: pumpkin_data::damage::DamageType,
+    ) -> Option<bool> {
+        use super::survival::{durability_limit, get_item_damage, set_item_damage};
+        use pumpkin_data::tag::{RegistryKey, get_tag_values};
+        if get_tag_values(RegistryKey::DamageType, "minecraft:bypasses_wolf_armor").is_some_and(
+            |tags| {
+                tags.iter()
+                    .any(|s| pumpkin_data::damage::DamageType::from_name(s) == Some(kind))
+            },
+        ) {
+            return None;
+        }
+        let mut a = self.animal.lock().await;
+        let armor = a.gear[4].as_mut()?;
+        let l = &self.living_entity;
+        let Some(loss) = l
+            .adjust_damage(amount, kind)
+            .await
+            .and_then(|v| l.damage_after_cooldown(v))
+        else {
+            return Some(false);
+        };
+        let Some(max) = durability_limit(armor) else {
+            return Some(true);
+        };
+        let old = get_item_damage(armor);
+        let next = old.saturating_add(loss.ceil() as u32);
+        let stage = |n: u32| {
+            [0.05, 0.32, 0.69]
+                .iter()
+                .filter(|&&x| n as f64 >= x * f64::from(max))
+                .count()
+        };
+        let sound = if next >= max {
+            a.gear[4] = None;
+            Sound::ItemWolfArmorBreak
+        } else {
+            set_item_damage(armor, next);
+            if stage(old) != stage(next) {
+                Sound::ItemWolfArmorCrack
+            } else {
+                Sound::ItemWolfArmorDamage
+            }
+        };
+        l.entity.play_sound(sound).await;
+        self.sync_wolf_armor(&a).await;
+        Some(true)
     }
 }

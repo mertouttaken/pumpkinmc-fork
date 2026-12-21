@@ -149,7 +149,7 @@ impl LivingEntity {
         self.apply_damage(amount, damage_type, position, source, cause)
             .await
     }
-    async fn adjust_damage(&self, amount: f32, damage_type: DamageType) -> Option<f32> {
+    pub(super) async fn adjust_damage(&self, amount: f32, damage_type: DamageType) -> Option<f32> {
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type) {
             return None;

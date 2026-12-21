@@ -575,6 +575,10 @@ async fn trigger_dispenser_or_dropper(
     let allow_tnt_fluids = pumpkin_config::advanced_config()
         .redstone
         .dispenser_tnt_and_fluids;
+    if !is_dropper && crate::entity::shots::dispense(world, *pos, dir, &chosen_stack).await {
+        sync_storage(world, *pos).await;
+        return;
+    }
     let key = chosen_stack.item.registry_key;
     match key {
         "tnt" if allow_tnt_fluids => {

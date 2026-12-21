@@ -120,6 +120,19 @@ impl Client {
         let core = _config_acknowledged.core;
         if core {
             use pumpkin_protocol::{client::config::RegistryEntry, codec::identifier::Identifier};
+            let horns: Vec<_> = pumpkin_registry::SYNCED_REGISTRIES
+                .instrument
+                .keys()
+                .map(|name| RegistryEntry {
+                    entry_id: Identifier::vanilla(name),
+                    data: None,
+                })
+                .collect();
+            self.send_control(&CRegistryData::new(
+                &Identifier::vanilla("instrument"),
+                &horns,
+            ))
+            .await;
             let entries: Vec<_> = pumpkin_registry::SYNCED_REGISTRIES
                 .enchantment
                 .keys()

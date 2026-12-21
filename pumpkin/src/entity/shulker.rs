@@ -231,7 +231,15 @@ impl EntityBase for Bullet {
             .squared_magnitude(next)
             < 0.04
         {
-            if player.damage(4., DamageType::MOB_PROJECTILE).await {
+            if player
+                .take_hit(
+                    4.,
+                    DamageType::MOB_PROJECTILE,
+                    false,
+                    Some(player.position().sub(&velocity)),
+                )
+                .await
+            {
                 player
                     .receive_effect(EffectType::Levitation, 200, 0, 1.)
                     .await;

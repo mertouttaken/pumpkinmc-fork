@@ -152,6 +152,11 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
                 }
             }
         }
+        50 => {
+            if var!(8) == 0 {
+                return Err(de::Error::custom("unsupported inline instrument"));
+            }
+        }
         3 | 17 | 51 => {
             var!(i32::MAX as u32);
         }

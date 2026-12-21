@@ -55,7 +55,7 @@ pub struct SyncedRegistry {
     pub banner_pattern: IndexMap<String, BannerPattern>,
     pub enchantment: IndexMap<String, Enchantment>,
     pub jukebox_song: IndexMap<String, JukeboxSong>,
-    instrument: IndexMap<String, Instrument>,
+    pub instrument: IndexMap<String, Instrument>,
 }
 
 #[derive(Debug, Clone, Copy)]

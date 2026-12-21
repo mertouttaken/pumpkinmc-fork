@@ -2,6 +2,30 @@ use super::{
     Entity, EntityBase, enchanting::level, item::ItemEntity, living::LivingEntity, player::Player,
 };
 use crate::server::Server;
+use pumpkin_protocol::{
+    codec::slot::Slot,
+    ser::{deserializer::Deserializer, serializer::Serializer},
+};
+use serde::{Deserialize, Serialize};
+fn arrow(stack: &ItemStack) -> bool {
+    matches!(
+        stack.item.registry_key,
+        "arrow" | "spectral_arrow" | "tipped_arrow"
+    )
+}
+fn loaded(stack: &ItemStack) -> Option<ItemStack> {
+    let bytes = &stack.patch.added.iter().find(|x| x.0 == 39)?.1;
+    if !matches!(bytes.first(), Some(1..=3)) {
+        return None;
+    }
+    let mut ammo = Slot::deserialize(&mut Deserializer::new(&bytes[1..]))
+        .ok()?
+        .to_stack()
+        .ok()??;
+    ammo.item_count = 1;
+    arrow(&ammo).then_some(ammo)
+}
+
 use pumpkin_data::{damage::DamageType, entity::EntityType, item::Item, sound::Sound};
 use pumpkin_protocol::client::play::{MetaDataType, Metadata};
 use pumpkin_util::{
@@ -23,28 +47,59 @@ impl Player {
     pub async fn wear(&self, slot: usize, stack: &ItemStack) {
         self.damage_matching_slot(slot, 1, false, Some(stack)).await;
     }
-    async fn ammo(&self, consume: bool) -> bool {
-        if self.gamemode.load() == GameMode::Creative {
-            return true;
-        }
+    async fn ammo(&self, weapon: &ItemStack, slot: usize, consume: bool) -> Option<ItemStack> {
+        let creative = self.gamemode.load() == GameMode::Creative;
         let mut inv = self.inventory.lock().await;
-        let Some(index) = inv.get_slot_with_item(Item::ARROW.id) else {
-            return false;
+        if inv.get_slot(slot).ok()?.as_ref() != Some(weapon) {
+            return None;
+        }
+        let off = pumpkin_inventory::player::SLOT_OFFHAND;
+        let index = if inv.get_slot(off).ok()?.as_ref().is_some_and(arrow) {
+            Some(off)
+        } else {
+            inv.get_slot_filtered(&|s| s.is_some_and(arrow))
         };
-        if consume
-            && let Ok(slot) = inv.get_slot(index)
-            && let Some(arrows) = slot
-        {
+        let mut ammo = if let Some(i) = index {
+            inv.get_slot(i).ok()?.clone().filter(|s| s.item_count > 0)?
+        } else if creative {
+            ItemStack::new(1, Item::ARROW)
+        } else {
+            return None;
+        };
+        ammo.item_count = 1;
+        if !consume {
+            return Some(ammo);
+        }
+        let crossbow = weapon.item.id == Item::CROSSBOW.id;
+        if crossbow {
+            let mut stack = weapon.clone();
+            let count = if level(weapon, "multishot") > 0 { 3 } else { 1 };
+            let mut bytes = vec![count];
+            for _ in 0..count {
+                Slot::from(&ammo)
+                    .serialize(&mut Serializer::new(&mut bytes))
+                    .ok()?;
+            }
+            stack.patch.added.retain(|v| v.0 != 39);
+            stack.patch.removed.retain(|&id| id != 39);
+            stack.patch.added.push((39, bytes));
+            *inv.get_slot(slot).ok()? = Some(stack);
+        }
+        let free = creative
+            || (!crossbow && ammo.item.id == Item::ARROW.id && level(weapon, "infinity") > 0);
+        if !free {
+            let source = inv.get_slot(index?).ok()?;
+            let arrows = source.as_mut()?;
             arrows.item_count -= 1;
             if arrows.item_count == 0 {
-                *slot = None;
+                *source = None;
             }
         }
         drop(inv);
-        if consume {
+        if crossbow || !free {
             self.send_inventory().await;
         }
-        true
+        Some(ammo)
     }
     pub async fn draw(&self, slot: usize, mut stack: ItemStack) {
         let name = stack.item.registry_key;
@@ -55,6 +110,7 @@ impl Player {
                 .iter()
                 .any(|v| v.0 == 39 && v.1.first().is_some_and(|n| *n > 0))
         {
+            let Some(ammo) = loaded(&stack) else { return };
             let mut inv = self.inventory.lock().await;
             if inv.get_slot(slot).ok().and_then(|v| v.as_ref()) != Some(&stack) {
                 return;
@@ -62,13 +118,13 @@ impl Player {
             stack.patch.added.retain(|v| v.0 != 39);
             self.update_single_slot(&mut inv, slot, stack.clone()).await;
             drop(inv);
-            self.shoot(stack.clone(), 1.).await;
+            self.shoot(stack.clone(), 1., Some(ammo)).await;
             let wear = if level(&stack, "multishot") > 0 { 3 } else { 1 };
             self.damage_matching_slot(slot, wear, false, Some(&stack))
                 .await;
             return;
         }
-        if name != "trident" && !self.ammo(false).await {
+        if name != "trident" && self.ammo(&stack, slot, false).await.is_none() {
             return;
         }
         *self.draw.lock().await = Some(Draw {
@@ -98,23 +154,9 @@ impl Player {
         }
         match stack.item.registry_key {
             "crossbow" => {
-                if ticks < 25 - 5 * i32::from(level(&stack, "quick_charge"))
-                    || !self.ammo(true).await
-                {
-                    return;
+                if ticks >= 25 - 5 * i32::from(level(&stack, "quick_charge")) {
+                    self.ammo(&stack, slot, true).await;
                 }
-                let n = Item::ARROW.id;
-                let mut bytes = vec![1, 1];
-                if n >= 128 {
-                    bytes.extend([n as u8 | 128, (n >> 7) as u8]);
-                } else {
-                    bytes.push(n as u8);
-                }
-                bytes.extend([0, 0]);
-                stack.patch.added.retain(|v| v.0 != 39);
-                stack.patch.added.push((39, bytes));
-                let mut inv = self.inventory.lock().await;
-                self.update_single_slot(&mut inv, slot, stack).await;
             }
             "trident" => {
                 let damage = super::survival::get_item_damage(&stack);
@@ -158,15 +200,18 @@ impl Player {
                 {
                     super::survival::set_item_damage(&mut stack, damage + 1);
                 }
-                self.shoot(stack, 1.).await;
+                self.shoot(stack, 1., None).await;
             }
             _ => {
                 let t = ticks as f64 / 20.;
                 let power = ((t * t + 2. * t) / 3.).min(1.);
-                if power < 0.1 || !self.ammo(level(&stack, "infinity") == 0).await {
+                if power < 0.1 {
                     return;
                 }
-                self.shoot(stack.clone(), power).await;
+                let Some(ammo) = self.ammo(&stack, slot, true).await else {
+                    return;
+                };
+                self.shoot(stack.clone(), power, Some(ammo)).await;
                 self.wear(slot, &stack).await;
             }
         }
@@ -238,16 +283,16 @@ impl Player {
         })
         .await;
     }
-    async fn shoot(&self, stack: ItemStack, power: f64) {
+    async fn shoot(&self, stack: ItemStack, power: f64, ammo: Option<ItemStack>) {
         let multi = stack.item.id == Item::CROSSBOW.id && level(&stack, "multishot") > 0;
         if multi {
             for angle in [-10., 10.] {
-                self.launch(stack.clone(), power, angle).await;
+                self.launch(stack.clone(), power, angle, ammo.clone()).await;
             }
         }
-        self.launch(stack, power, 0.).await;
+        self.launch(stack, power, 0., ammo).await;
     }
-    async fn launch(&self, stack: ItemStack, power: f64, angle: f64) {
+    async fn launch(&self, stack: ItemStack, power: f64, angle: f64, ammo: Option<ItemStack>) {
         let world = self.world().await;
         let e = &self.living_entity.entity;
         let trident = stack.item.id == Item::TRIDENT.id;
@@ -270,6 +315,11 @@ impl Player {
             self.position().add_raw(0., 1.5, 0.),
             if trident {
                 EntityType::TRIDENT
+            } else if ammo
+                .as_ref()
+                .is_some_and(|s| s.item.id == Item::SPECTRAL_ARROW.id)
+            {
+                EntityType::SPECTRAL_ARROW
             } else {
                 EntityType::ARROW
             },
@@ -292,6 +342,7 @@ impl Player {
             .ceil() as f32
         };
         let effects = ProjectileEffects {
+            ammo: ammo.clone(),
             punch: level(&stack, "punch"),
             flame: level(&stack, "flame") > 0,
             piercing: level(&stack, "piercing"),
@@ -304,13 +355,15 @@ impl Player {
         }
         let pickup = if angle != 0.
             || self.gamemode.load() == GameMode::Creative
-            || level(&stack, "infinity") > 0
+            || (!crossbow
+                && level(&stack, "infinity") > 0
+                && ammo.as_ref().is_some_and(|s| s.item.id == Item::ARROW.id))
         {
             None
         } else if trident {
             Some(stack)
         } else {
-            Some(ItemStack::new(1, Item::ARROW))
+            ammo
         };
         world
             .spawn_entity(Arc::new(Shot {
@@ -334,6 +387,77 @@ impl Player {
     }
 }
 // AbstractArrow uses positive pitch above the horizon and yaw measured toward +X.
+pub(crate) async fn dispense(
+    w: &Arc<crate::world::World>,
+    at: BlockPos,
+    dir: pumpkin_world::block::BlockDirection,
+    s: &ItemStack,
+) -> bool {
+    let (kind, damage, speed) = match s.item.registry_key {
+        "arrow" | "tipped_arrow" => (EntityType::ARROW, 3., 1.1),
+        "spectral_arrow" => (EntityType::SPECTRAL_ARROW, 3., 1.1),
+        "egg" => (EntityType::EGG, 0., 1.1),
+        "snowball" => (EntityType::SNOWBALL, 0., 1.1),
+        "wind_charge" => (EntityType::WIND_CHARGE, 1., 1.5),
+        "fire_charge" => (EntityType::SMALL_FIREBALL, 5., 1.),
+        "experience_bottle" => (EntityType::EXPERIENCE_BOTTLE, 0., 1.375),
+        "firework_rocket" => (EntityType::FIREWORK_ROCKET, 0., 0.5),
+        "splash_potion" | "lingering_potion" => (EntityType::POTION, 0., 1.375),
+        _ => return false,
+    };
+    let d = dir.to_offset().to_f64();
+    let origin = at
+        .to_f64()
+        .add_raw(0., 0.5, 0.)
+        .add(&d.multiply(0.7, 0.7, 0.7));
+    let entity = w.create_entity(origin, kind);
+    let v = d.multiply(speed, speed, speed).add_raw(
+        0.,
+        if dir.is_horizontal()
+            && !matches!(
+                kind,
+                EntityType::SMALL_FIREBALL | EntityType::WIND_CHARGE | EntityType::FIREWORK_ROCKET
+            )
+        {
+            0.1
+        } else {
+            0.
+        },
+        0.,
+    );
+    entity.velocity.store(v);
+    let (yaw, pitch) = angles(v);
+    entity.set_rotation(yaw, pitch);
+    if kind == EntityType::FIREWORK_ROCKET {
+        super::use_item::spawn_rocket(w, entity, s, None, true).await;
+    } else if matches!(kind, EntityType::POTION | EntityType::EXPERIENCE_BOTTLE) {
+        super::potions::launch_bottle(w, entity, -1, s.clone()).await;
+    } else {
+        let ammo = arrow(s).then(|| s.clone());
+        let effects = ProjectileEffects {
+            ammo: ammo.clone(),
+            flame: kind == EntityType::SMALL_FIREBALL,
+            ..Default::default()
+        };
+        w.spawn_entity(Arc::new(Shot {
+            entity,
+            owner: -1,
+            player_owned: false,
+            pickup: ammo,
+            effects,
+            damage,
+            age: AtomicU32::new(0),
+        }))
+        .await;
+    }
+    w.play_block_sound(
+        Sound::BlockDispenserLaunch,
+        pumpkin_data::sound::SoundCategory::Blocks,
+        at,
+    )
+    .await;
+    true
+}
 fn angles(v: Vector3<f64>) -> (f32, f32) {
     (
         v.x.atan2(v.z).to_degrees() as f32,
@@ -347,6 +471,7 @@ async fn exposed(w: &crate::world::World, p: BlockPos) -> bool {
 }
 #[derive(Default)]
 pub(super) struct ProjectileEffects {
+    ammo: Option<ItemStack>,
     punch: u8,
     flame: bool,
     piercing: u8,
@@ -494,7 +619,10 @@ impl EntityBase for Shot {
         let d = 1. / steps as f64;
         let mut hit = false;
         let mut outside = false;
-        let mut stop = if self.entity.entity_type == EntityType::ARROW {
+        let mut stop = if matches!(
+            self.entity.entity_type,
+            EntityType::ARROW | EntityType::SPECTRAL_ARROW
+        ) {
             age >= pumpkin_config::advanced_config()
                 .performance
                 .arrow_despawn_rate
@@ -585,6 +713,9 @@ impl EntityBase for Shot {
                 };
                 if target.damage(self.damage + bonus, kind).await {
                     if let Some(l) = target.get_living_entity() {
+                        if let Some(ammo) = &self.effects.ammo {
+                            super::potions::arrow_mob(ammo, target.as_ref(), l).await;
+                        }
                         if player_owned {
                             l.player_hit_ticks.store(100, Relaxed);
                             let looting = if let Some(owner) = w.get_player_by_id(self.owner).await
@@ -622,9 +753,17 @@ impl EntityBase for Shot {
                 })
             {
                 if target
-                    .take_hit(self.damage, kind, self.effects.piercing > 0)
+                    .take_hit(
+                        self.damage,
+                        kind,
+                        self.effects.piercing > 0,
+                        Some(target.position().sub(&v)),
+                    )
                     .await
                 {
+                    if let Some(ammo) = &self.effects.ammo {
+                        super::potions::arrow_player(ammo, target).await;
+                    }
                     if self.effects.flame {
                         target.survival.fire_ticks.fetch_max(100, Relaxed);
                     }
@@ -759,9 +898,10 @@ impl EntityBase for Shot {
             if self.entity.entity_type == EntityType::SMALL_FIREBALL
                 && !hit
                 && age <= 160
-                && w.get_player_by_id(self.owner).await.is_some_and(|p| {
-                    matches!(p.gamemode.load(), GameMode::Survival | GameMode::Creative)
-                })
+                && (self.owner == -1
+                    || w.get_player_by_id(self.owner).await.is_some_and(|p| {
+                        matches!(p.gamemode.load(), GameMode::Survival | GameMode::Creative)
+                    }))
             {
                 let at = BlockPos::floored(pos.x, pos.y, pos.z);
                 if w.get_block_state(&at).await.is_ok_and(|s| s.air)

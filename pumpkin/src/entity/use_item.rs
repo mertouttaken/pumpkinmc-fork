@@ -12,7 +12,10 @@ use pumpkin_protocol::{
     client::play::{CSetContainerSlot, MetaDataType, Metadata},
     codec::{slot::Slot, var_int::VarInt},
 };
-use pumpkin_util::{GameMode, math::vector3::Vector3};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector3::Vector3},
+};
 use pumpkin_world::item::ItemStack;
 use std::sync::{
     Arc,
@@ -44,7 +47,7 @@ fn food(name: &str) -> Option<(u32, f32, bool, u8)> {
         "beetroot" => (1, 1.2, false, 32),
         "suspicious_stew" => (6, 7.2, true, 32),
         "honey_bottle" => (6, 1.2, true, 40),
-        "potion" | "milk_bucket" => (0, 0.0, true, 32),
+        "ominous_bottle" | "potion" | "milk_bucket" => (0, 0.0, true, 32),
         _ => return None,
     })
 }
@@ -53,6 +56,7 @@ pub struct Eating {
     slot: usize,
     stack: ItemStack,
     left: u8,
+    brush: Option<(BlockPos, u16, Item, i32)>,
 }
 
 impl Player {
@@ -121,6 +125,10 @@ impl Player {
     }
 
     pub async fn start_eating(&self, slot: usize, stack: &ItemStack) -> bool {
+        if stack.item.registry_key == "chorus_fruit" && self.on_item_cooldown("chorus_fruit").await
+        {
+            return true;
+        }
         let Some((_, _, always, left)) = food(stack.item.registry_key) else {
             return false;
         };
@@ -136,6 +144,7 @@ impl Player {
                 slot,
                 stack: stack.clone(),
                 left,
+                brush: None,
             });
             drop(eating);
             self.hand_animation(if slot == SLOT_OFFHAND { 3 } else { 1 })
@@ -152,7 +161,17 @@ impl Player {
     }
 
     pub async fn stop_eating(&self) {
-        if self.eating.lock().await.take().is_some() {
+        let old = self.eating.lock().await.take();
+        if let Some(old) = old {
+            if old.stack.item.id == Item::SPYGLASS.id {
+                self.living_entity
+                    .entity
+                    .play_sound(Sound::ItemSpyglassStopUsing)
+                    .await;
+            }
+            if let Some((pos, id, _, _)) = old.brush {
+                self.reset_dust(pos, id).await;
+            }
             self.hand_animation(0).await;
         }
     }
@@ -177,12 +196,33 @@ impl Player {
                 .await
                 .is_none_or(|(slot, item)| slot != eat.slot || item != eat.stack)
         {
-            active.take();
             drop(active);
-            self.hand_animation(0).await;
+            self.stop_eating().await;
+            return;
+        }
+        if eat.stack.item.id == Item::SPYGLASS.id {
             return;
         }
         eat.left -= 1;
+        if eat.brush.is_some() {
+            if eat.left % 10 == 0 {
+                let done = self.brush_step(eat).await;
+                if done {
+                    active.take();
+                    drop(active);
+                    self.hand_animation(0).await;
+                }
+            }
+            return;
+        }
+        if eat.stack.item.id == Item::GOAT_HORN.id {
+            if eat.left == 0 {
+                active.take();
+                drop(active);
+                self.hand_animation(0).await;
+            }
+            return;
+        }
         if eat.left > 0 {
             return;
         }
@@ -204,6 +244,23 @@ impl Player {
             h.level.store(level);
             h.saturation
                 .store((h.saturation.load() + saturation).min(level as f32));
+            if name == "chorus_fruit" && self.begin_cooldown("chorus_fruit", 20).await {
+                self.chorus_teleport().await;
+            }
+            if name == "ominous_bottle" {
+                let amp = eat
+                    .stack
+                    .patch
+                    .added
+                    .iter()
+                    .find(|x| x.0 == 51)
+                    .and_then(|x| x.1.first())
+                    .copied()
+                    .unwrap_or(0)
+                    .min(4);
+                self.receive_effect(pumpkin_data::entity::EffectType::BadOmen, 120000, amp, 1.)
+                    .await;
+            }
             if name == "golden_apple" || name == "enchanted_golden_apple" {
                 self.apple(name == "enchanted_golden_apple").await;
             }
@@ -254,54 +311,68 @@ impl Player {
             return false;
         }
         stack.item_count = 1;
-        let duration = stack
-            .patch
-            .added
-            .iter()
-            .find(|(id, _)| *id == 56)
-            .and_then(|(_, data)| data.first())
-            .copied()
-            .unwrap_or(1)
-            .min(3);
         let world = self.world().await;
         let pos = ground.unwrap_or_else(|| self.position());
         let entity = world.create_entity(pos, EntityType::FIREWORK_ROCKET);
-        let ttl = 10 * (1 + u32::from(duration))
-            + u32::from(rand::random::<u8>() % 6 + rand::random::<u8>() % 7);
-        let rocket = Arc::new(Rocket {
+        spawn_rocket(
+            &world,
             entity,
-            age: AtomicU32::new(0),
-            ttl,
-            owner: attached.then(|| self.entity_id()),
-        });
-        world.spawn_entity(rocket.clone()).await;
-        rocket
-            .entity
-            .send_meta_data(&[Metadata::new(
-                8,
-                MetaDataType::ItemStack,
-                Slot::from(&stack),
-            )])
-            .await;
-        if attached {
-            rocket
-                .entity
-                .send_meta_data(&[Metadata::new(
-                    9,
-                    MetaDataType::OptionalInt,
-                    VarInt(self.entity_id() + 1),
-                )])
-                .await;
-        }
-        rocket
-            .entity
-            .play_sound(Sound::EntityFireworkRocketLaunch)
-            .await;
+            &stack,
+            attached.then(|| self.entity_id()),
+            false,
+        )
+        .await;
         true
     }
 }
+pub(super) async fn spawn_rocket(
+    world: &Arc<crate::world::World>,
+    entity: Entity,
+    stack: &ItemStack,
+    owner: Option<i32>,
+    directed: bool,
+) {
+    let duration = stack
+        .patch
+        .added
+        .iter()
+        .find(|(id, _)| *id == 56)
+        .and_then(|(_, data)| data.first())
+        .copied()
+        .unwrap_or(1)
+        .min(3);
+    let ttl = 10 * (1 + u32::from(duration))
+        + u32::from(rand::random::<u8>() % 6 + rand::random::<u8>() % 7);
+    let rocket = Arc::new(Rocket {
+        entity,
+        age: AtomicU32::new(0),
+        ttl,
+        owner,
+        directed,
+    });
+    world.spawn_entity(rocket.clone()).await;
+    rocket
+        .entity
+        .send_meta_data(&[Metadata::new(8, MetaDataType::ItemStack, Slot::from(stack))])
+        .await;
+    if let Some(owner) = owner {
+        rocket
+            .entity
+            .send_meta_data(&[Metadata::new(
+                9,
+                MetaDataType::OptionalInt,
+                VarInt(owner + 1),
+            )])
+            .await;
+    }
+    rocket
+        .entity
+        .play_sound(Sound::EntityFireworkRocketLaunch)
+        .await;
+}
 
 struct Rocket {
+    directed: bool,
     entity: Entity,
     age: AtomicU32,
     ttl: u32,
@@ -332,6 +403,24 @@ impl EntityBase for Rocket {
             } else {
                 self.entity.remove().await;
             }
+        } else if self.directed {
+            let v = self.entity.velocity.load();
+            let next = self.entity.pos.load().add(&v);
+            let at = BlockPos::floored(next.x, next.y, next.z);
+            if world
+                .get_block_state(&at)
+                .await
+                .is_ok_and(|s| s.collision_shapes.is_empty())
+            {
+                self.entity
+                    .sync_motion(next, v, self.entity.yaw.load(), self.entity.pitch.load())
+                    .await;
+            } else {
+                world
+                    .send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
+                    .await;
+                self.entity.remove().await;
+            }
         } else {
             let pos = self
                 .entity
@@ -340,6 +429,286 @@ impl EntityBase for Rocket {
                 .add_raw(0., 0.05 * (1. + f64::from(age)), 0.);
             self.entity.set_pos(pos);
             self.entity.teleport(pos, 0., 0.).await;
+        }
+    }
+}
+
+impl Player {
+    pub(crate) async fn hold_tool(&self, slot: usize, s: &ItemStack, at: Option<(BlockPos, i32)>) {
+        if self.survival.blocking.load(Relaxed) || self.draw.lock().await.is_some() {
+            return;
+        }
+        let mut active = self.eating.lock().await;
+        if active.is_some() {
+            return;
+        }
+        let entity = &self.living_entity.entity;
+        let w = self.world().await;
+        let mut brush = None;
+        let left = match s.item.registry_key {
+            "goat_horn" => {
+                let instruments = &pumpkin_registry::SYNCED_REGISTRIES.instrument;
+                let instrument = if let Some((_, v)) = s.patch.added.iter().find(|x| x.0 == 50) {
+                    v.first()
+                        .and_then(|n| n.checked_sub(1))
+                        .and_then(|id| instruments.get_index(id as usize))
+                        .map(|(_, i)| i)
+                } else {
+                    instruments.get("ponder_goat_horn")
+                };
+                let Some(sound) = instrument
+                    .and_then(|i| Sound::from_name(i.sound_event.trim_start_matches("minecraft:")))
+                else {
+                    return;
+                };
+                if !self.begin_cooldown("goat_horn", 140).await {
+                    return;
+                }
+                let pos = self.position();
+                for listener in w.get_nearby_players(pos, 256.).await.values() {
+                    listener
+                        .play_sound(
+                            sound as u16,
+                            pumpkin_data::sound::SoundCategory::Players,
+                            &pos,
+                            16.,
+                            1.,
+                            rand::random(),
+                        )
+                        .await;
+                }
+                140
+            }
+            "spyglass" => {
+                entity.play_sound(Sound::ItemSpyglassUse).await;
+                1
+            }
+            "brush" => {
+                let Some((pos, face)) = at else { return };
+                let Ok((block, state)) = w.get_block_and_block_state(&pos).await else {
+                    return;
+                };
+                let loot = match block.name {
+                    "suspicious_sand" => [
+                        "angler_pottery_sherd",
+                        "shelter_pottery_sherd",
+                        "snort_pottery_sherd",
+                        "sniffer_egg",
+                        "coal",
+                        "wheat",
+                        "emerald",
+                        "brick",
+                    ],
+                    "suspicious_gravel" => [
+                        "burn_pottery_sherd",
+                        "friend_pottery_sherd",
+                        "host_armor_trim_smithing_template",
+                        "raiser_armor_trim_smithing_template",
+                        "coal",
+                        "wheat",
+                        "emerald",
+                        "brick",
+                    ],
+                    _ => return,
+                };
+                // Releasing and restarting the brush must not reroll the preview.
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                (w.level.seed.0, pos, block.name).hash(&mut hash);
+                let Some(item) = Item::from_registry_key(loot[hash.finish() as usize % loot.len()])
+                else {
+                    return;
+                };
+                brush = Some((pos, state.id, item, face));
+                100
+            }
+            _ => return,
+        };
+        *active = Some(Eating {
+            slot,
+            stack: s.clone(),
+            left,
+            brush,
+        });
+        drop(active);
+        self.hand_animation(if slot == SLOT_OFFHAND { 3 } else { 1 })
+            .await;
+    }
+    async fn reset_dust(&self, pos: BlockPos, id: u16) {
+        if let Some(b) = pumpkin_data::block::Block::from_state_id(id) {
+            let next = crate::block::fixtures::state(&b, id, &[("dusted", "0")]);
+            if next != id {
+                self.world()
+                    .await
+                    .replace_block_state(&pos, id, next, crate::world::BlockFlags::NOTIFY_ALL)
+                    .await;
+            }
+        }
+    }
+    async fn aiming_at(&self, w: &crate::world::World, pos: BlockPos) -> bool {
+        let e = &self.living_entity.entity;
+        let yaw = f64::from(e.yaw.load()).to_radians();
+        let pitch = f64::from(e.pitch.load()).to_radians();
+        let eye = self.position().add_raw(
+            0.,
+            if e.sneaking.load(Relaxed) {
+                1.27
+            } else {
+                f64::from(e.standing_eye_height)
+            },
+            0.,
+        );
+        let mut last = None;
+        for step in 0..=96 {
+            let dist = f64::from(step) / 16.;
+            let at = BlockPos::floored(
+                eye.x - yaw.sin() * pitch.cos() * dist,
+                eye.y - pitch.sin() * dist,
+                eye.z + yaw.cos() * pitch.cos() * dist,
+            );
+            if at == pos {
+                return true;
+            }
+            if last != Some(at)
+                && !w
+                    .get_block_state(&at)
+                    .await
+                    .is_ok_and(|s| s.collision_shapes.is_empty())
+            {
+                return false;
+            }
+            last = Some(at);
+        }
+        false
+    }
+    async fn brush_step(&self, eat: &mut Eating) -> bool {
+        use pumpkin_data::block::Block;
+        let Some((pos, id, loot, face)) = &mut eat.brush else {
+            return true;
+        };
+        let w = self.world().await;
+        if !self.can_interact_with_block_at(pos, 0.5)
+            || !self.aiming_at(&w, *pos).await
+            || !matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            self.reset_dust(*pos, *id).await;
+            return true;
+        }
+        let Ok((block, current)) = w.get_block_and_block_state(pos).await else {
+            return true;
+        };
+        if current.id != *id {
+            return true;
+        }
+        let sand = block.name == "suspicious_sand";
+        let done = eat.left == 0;
+        let next = if done {
+            if sand {
+                Block::SAND.default_state_id
+            } else {
+                Block::GRAVEL.default_state_id
+            }
+        } else {
+            let stage = match eat.left {
+                80.. => "1",
+                50.. => "2",
+                _ => "3",
+            };
+            crate::block::fixtures::state(&block, *id, &[("dusted", stage)])
+        };
+        if next != *id
+            && !w
+                .replace_block_state(pos, *id, next, crate::world::BlockFlags::NOTIFY_ALL)
+                .await
+        {
+            return true;
+        }
+        *id = next;
+        if !done && let Some(kind) = current.block_entity_type {
+            use pumpkin_nbt::compound::NbtCompound;
+            let mut item = NbtCompound::new();
+            item.put_string("id", format!("minecraft:{}", loot.registry_key));
+            item.put_int("count", 1);
+            let mut tag = NbtCompound::new();
+            tag.put("item", pumpkin_nbt::tag::NbtTag::Compound(item));
+            tag.put_int("hit_direction", *face);
+            let data = pumpkin_nbt::Nbt::new(String::new(), tag).write_unnamed();
+            w.broadcast_packet_all(&pumpkin_protocol::client::play::CBlockEntityData::new(
+                *pos,
+                (kind as i32).into(),
+                data.to_vec().into_boxed_slice(),
+            ))
+            .await;
+        }
+        let sound = match (sand, done) {
+            (true, false) => Sound::ItemBrushBrushingSand,
+            (false, false) => Sound::ItemBrushBrushingGravel,
+            (true, true) => Sound::ItemBrushBrushingSandComplete,
+            _ => Sound::ItemBrushBrushingGravelComplete,
+        };
+        w.play_block_sound(sound, pumpkin_data::sound::SoundCategory::Blocks, *pos)
+            .await;
+        if done {
+            self.wear(eat.slot, &eat.stack).await;
+            crate::block::drop_stack(&w, &pos.up(), ItemStack::new(1, loot.clone())).await;
+        }
+        done
+    }
+    async fn chorus_teleport(&self) {
+        let w = self.world().await;
+        let from = self.position();
+        let e = &self.living_entity.entity;
+        for _ in 0..16 {
+            let delta = || i32::from(rand::random::<u8>() % 16) - 8;
+            let mut at = BlockPos::floored(from.x, from.y, from.z);
+            at = BlockPos(at.0.add_raw(delta(), delta(), delta()));
+            if !w.worldborder.lock().await.contains_block(&at)
+                || w.level
+                    .try_get_chunk(at.chunk_and_chunk_relative_position().0)
+                    .is_none()
+            {
+                continue;
+            }
+            for _ in 0..16 {
+                let Ok((ground, state)) = w.get_block_and_block_state(&at.down()).await else {
+                    break;
+                };
+                if state.air {
+                    at = at.down();
+                    continue;
+                }
+                if !state.is_solid
+                    || matches!(
+                        ground.name,
+                        "magma_block" | "cactus" | "campfire" | "soul_campfire" | "powder_snow"
+                    )
+                    || !w.get_block_state(&at).await.is_ok_and(|s| s.air)
+                    || !w.get_block_state(&at.up()).await.is_ok_and(|s| s.air)
+                {
+                    break;
+                }
+                let dest = at.to_f64();
+                if let Some(me) = w.get_player_by_id(self.entity_id()).await {
+                    w.play_sound(
+                        Sound::ItemChorusFruitTeleport,
+                        pumpkin_data::sound::SoundCategory::Players,
+                        &from,
+                    )
+                    .await;
+                    self.living_entity.fall_distance.store(0.);
+                    me.teleport(dest, e.yaw.load(), e.pitch.load()).await;
+                    w.play_sound(
+                        Sound::ItemChorusFruitTeleport,
+                        pumpkin_data::sound::SoundCategory::Players,
+                        &dest,
+                    )
+                    .await;
+                }
+                return;
+            }
         }
     }
 }

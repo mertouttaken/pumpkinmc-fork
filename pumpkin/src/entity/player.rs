@@ -193,6 +193,7 @@ pub struct Player {
     pub enchant_seed: AtomicI32,
     pub hook: Mutex<Option<super::fishing::Hook>>,
     pub draw: Mutex<Option<super::shots::Draw>>,
+    pub(crate) raid_origin: AtomicCell<Option<Vector3<f64>>>,
     pub eating: Mutex<Option<super::use_item::Eating>>,
     pub hunger_manager: HungerManager,
     /// The ID of the currently open container (if any).
@@ -308,6 +309,7 @@ impl Player {
             hook: Mutex::new(None),
             draw: Mutex::new(None),
             eating: Mutex::new(None),
+            raid_origin: Default::default(),
             hunger_manager: HungerManager::default(),
             survival: super::survival::SurvivalState::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
@@ -583,6 +585,7 @@ impl Player {
             && advanced_config().survival.shield_blocking_enabled
             && let Some(victim_player) = world.get_player_by_id(victim_entity.entity_id).await
             && pvp_enabled
+            && victim_player.shield_faces(self.position())
             && victim_player.has_active_shield().await
             && victim_player
                 .survival
@@ -594,10 +597,21 @@ impl Player {
             return;
         }
 
-        if !victim
-            .damage(damage as f32, DamageType::PLAYER_ATTACK)
-            .await
-        {
+        let hit = if let Some(player) = world.get_player_by_id(victim_entity.entity_id).await {
+            player
+                .take_hit(
+                    damage as f32,
+                    DamageType::PLAYER_ATTACK,
+                    false,
+                    Some(self.position()),
+                )
+                .await
+        } else {
+            victim
+                .damage(damage as f32, DamageType::PLAYER_ATTACK)
+                .await
+        };
+        if !hit {
             world
                 .play_sound(
                     Sound::EntityPlayerAttackNodamage,
@@ -669,7 +683,20 @@ impl Player {
                         {
                             continue;
                         }
-                        if other.damage(aoe, DamageType::PLAYER_ATTACK).await {
+                        let hit = if let Some(player) = world.get_player_by_id(ent.entity_id).await
+                        {
+                            player
+                                .take_hit(
+                                    aoe,
+                                    DamageType::PLAYER_ATTACK,
+                                    false,
+                                    Some(self.position()),
+                                )
+                                .await
+                        } else {
+                            other.damage(aoe, DamageType::PLAYER_ATTACK).await
+                        };
+                        if hit {
                             if let Some(l) = other.get_living_entity() {
                                 l.looting.store(enchant("looting"), Ordering::Relaxed);
                             }
@@ -1386,7 +1413,8 @@ impl Player {
         self.reset_camera(false).await;
         self.dismount().await;
         self.reset_survival_state().await;
-        self.eating.lock().await.take();
+        self.stop_eating().await;
+        self.raid_origin.store(None);
         self.draw.lock().await.take();
         self.clear_potion_effects().await;
         self.sync_absorption(0.0).await;
@@ -2099,11 +2127,12 @@ impl NBTStorage for PlayerInventory {
 }
 
 impl Player {
-    pub(super) async fn take_hit(
+    pub(crate) async fn take_hit(
         &self,
         amount: f32,
         damage_type: DamageType,
         piercing: bool,
+        source: Option<Vector3<f64>>,
     ) -> bool {
         let world = self.world().await;
         {
@@ -2132,7 +2161,10 @@ impl Player {
         {
             return false;
         }
-        let Some(mitigated) = self.mitigate_damage(amount, damage_type, piercing).await else {
+        let Some(mitigated) = self
+            .mitigate_damage(amount, damage_type, piercing, source)
+            .await
+        else {
             return false;
         };
         if mitigated <= 0.0 {
@@ -2182,7 +2214,7 @@ impl Player {
 #[async_trait]
 impl EntityBase for Player {
     async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
-        self.take_hit(amount, damage_type, false).await
+        self.take_hit(amount, damage_type, false, None).await
     }
     fn get_entity(&self) -> &Entity {
         &self.living_entity.entity

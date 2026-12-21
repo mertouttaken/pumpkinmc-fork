@@ -19,7 +19,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 1 | Furnace family, explosion damage and block loot | Implemented, gameplay verification pending |
 | 2 | Enchantment effects, anvil, grindstone and enchanted loot | Initial implementation, gameplay verification pending |
 | 3 | Workstations and interactive blocks including lecterns and campfires | Initial implementation, gameplay verification pending |
-| 4 | Items, directional shields, dispenser projectiles and combat | Pending |
+| 4 | Items, directional shields, dispenser projectiles and combat | Initial implementation, grouped review and gameplay verification pending |
 | 5 | Mob behavior, weather, lightning and potion triggers | Pending |
 | 6 | Trial Chambers mechanics | Pending |
 | 7 | 14 missing commands listed below | Pending |
@@ -128,19 +128,36 @@ The sidecar stores fork-specific device data. Importing existing vanilla block e
 
 ---
 
-## 3. Missing 1.21 Trial Chambers & Item Mechanics
+## 3. Trial Chambers and item mechanics
+
+### Remaining Trial Chambers work (phase 6)
 
 | Feature | Missing 1.21.4 Vanilla Behavior | Target Code Location |
 | :--- | :--- | :--- |
 | **Trial Spawner** (`trial_spawner`) | Player-count-scaled wave spawning, normal vs. Ominous mode (triggered by Bad Omen -> Trial Omen), 30-minute cooldown state, and ejecting loot (including Trial Keys / Ominous Trial Keys). | `pumpkin/src/block/spawner.rs` |
 | **Vault & Ominous Vault** (`vault`) | Per-player unlock tracking (each player can unlock a vault once), consuming `trial_key` or `ominous_trial_key`, cycling display items, and ejecting 1.21 loot tables (including Heavy Core). | `pumpkin/src/block/blocks/` |
-| **Ominous Bottle** (`ominous_bottle`) | Drinkable item granting Bad Omen I–V (`100 minutes`), which converts to Raid Omen near villages or Trial Omen near Trial Spawners. | `pumpkin/src/entity/use_item.rs`, `pumpkin/src/entity/potions.rs` |
-| **Archaeology & Brush** (`brush`, `suspicious_sand`, `suspicious_gravel`) | Holding right-click to brush suspicious blocks through 4 dust stages, revealing and popping out embedded loot (pottery sherds, sniffer eggs, armor trims), and consuming brush durability. | `pumpkin/src/entity/use_item.rs` |
-| **Tipped Arrows** (`tipped_arrow`) | Carrying `minecraft:potion_contents` component on fired arrow entities and applying 1/8th-duration potion effects on hit. | `pumpkin/src/entity/shots.rs`, `pumpkin/src/entity/potions.rs` |
-| **Wolf Armor** (`wolf_armor`, `armadillo_scute`) | Equipping wolf armor on tamed wolves, absorbing incoming damage with crack stages, repairing with armadillo scutes, and removing with shears. | `pumpkin/src/entity/animals.rs` |
-| **Goat Horn** (`goat_horn`) | Playing the horn's `minecraft:instrument` sound across a 256-block range with a 140-tick (7s) cooldown. | `pumpkin/src/entity/use_item.rs` |
-| **Spyglass** (`spyglass`) | Use-item pose/sound broadcast (`ItemSpyglassUse` / `ItemSpyglassStopUsing`) while holding right-click. | `pumpkin/src/entity/use_item.rs` |
-| **Chorus Fruit Teleportation** (`chorus_fruit`) | Random safe teleportation within an 8-block radius (up to 16 attempts) with a 20-tick cooldown and teleport sound upon eating. *(Currently only restores hunger/saturation.)* | `pumpkin/src/entity/use_item.rs` |
+
+### Phase 4 implementation
+
+| Area | Server behavior | Main source under `pumpkin/src/` |
+| --- | --- | --- |
+| Shield | Blocking takes five ticks to activate. Melee hits, sweeping attacks, axes, Riptide, bees, projectiles, shulker bullets and explosions use the attack direction. Piercing arrows bypass the shield. | `entity/survival.rs`, `entity/player.rs`, `entity/shots.rs`, `world/explosion.rs` |
+| Arrows | Bows and crossbows select normal, spectral or tipped ammunition. Charged crossbows and recovered arrows retain components. Infinity only saves ordinary bow ammunition. Timed tipped effects use one eighth of their duration. | `entity/shots.rs`, `entity/potions.rs` |
+| Dispensers | Launch arrows, eggs, snowballs, wind and fire charges, splash and lingering potions, experience bottles and fireworks along the facing direction. Droppers retain ordinary item transfer and ejection. | `block/blocks/redstone/dispenser.rs`, `entity/shots.rs`, `entity/use_item.rs` |
+| Wolf armor | The owner can equip a tamed adult wolf, repair damaged armor on a sitting wolf with armadillo scutes, or remove armor with shears. Damage uses the wolf armor bypass tag. Equipment and wear persist with the wolf. | `entity/animals.rs`, `entity/mob/mod.rs`, `entity/persistence.rs` |
+| Brush | Ten strokes over 100 ticks update dust and show the reward. Completion replaces suspicious sand or gravel, drops one item and wears the brush. Aim, reach, tool and block state are checked during use. | `entity/use_item.rs` |
+| Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. The existing village check starts a 600-tick Raid Omen countdown. Milk cancels it. Raid creation follows on the next raid update. Trial Omen belongs to phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
+| Goat horn and spyglass | Registered horn sounds use a 256-block range and a 140-tick cooldown. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
+| Chorus fruit | Up to 16 attempts to find clear space on solid ground inside the border in loaded chunks. Includes teleport sounds and a 20-tick cooldown. | `entity/use_item.rs` |
+
+### Phase 4 limits and deferred verification
+
+- Archaeology chooses a stable reward from a short sand or gravel list using the world seed and position. Structure-specific loot tables and existing brushable block NBT are still missing. Interrupted brushing resets dust immediately.
+- The raid trigger still uses proximity to a living villager. Pending raid origins are held in memory. The horn component reader supports registry references only. Dispenser fireworks use the existing visual explosion path. Firework damage and exact projectile spread remain open.
+- The development check `cargo check --offline -p pumpkin -j 3` passed with the existing unused `tauri-winres` dependency warning.
+- The owner deferred the independent Sol review and testing to a combined pass. No severity assessment has been recorded for this phase.
+
+For that pass, check shields from the front and rear immediately after raising and after five ticks. Repeat with Piercing, a shulker bullet and an axe. Compare bow and crossbow ammunition counts with Infinity and Multishot. Fire each dispenser projectile horizontally and vertically and compare a dropper. Reload a damaged wolf, interrupt brushing and finish with two players targeting the same block. Check milk during Raid Omen, horn cooldown, spyglass cancellation and chorus fruit near the world border.
 
 ---
 
@@ -201,12 +218,12 @@ The four 1.21 status effects can already be brewed and applied, but their trigge
 ## 6. Existing implementations and known gaps
 
 - **Shulker** — Homing bullets, 200 ticks of Levitation, closed-shell armor and arrow immunity exist in `entity/shulker.rs` and `entity/mob/mod.rs` under `pumpkin/src/`.
-- **Dispenser** — Special projectile handling including arrows remains incomplete.
-- **Shield** — Blocking still needs a check against the attack direction.
+- **Dispenser** — Phase 4 covers projectile launch. See the remaining verification points above.
+- **Shield** — Phase 4 checks the incoming direction and the activation delay.
 
 The following systems have existing code paths. Individual mechanics may still need work.
 - **Redstone & Automation:** Wire, Repeater, Comparator, Piston & Sticky Piston (Slime/Honey BFS + Quasi-Connectivity), Observer, Dispenser (partial), Dropper, Crafter, Hopper, Daylight Detector, Sculk Sensor & Calibrated Sculk Sensor, Copper Bulb, Note Block, Tripwire Hook/String, Target Block, Buttons, Levers, Pressure Plates, Doors/Trapdoors/Fence Gates, TNT (see phase 1).
 - **Workstations & Storage:** Crafting Table, Furnace/Smoker/Blast Furnace (see phase 1), Brewing Stand (including Splash & Lingering Potions + Area Effect Clouds), Enchanting Table, Smithing Table (Netherite + Armor Trims), Cartography Table, Beacon (persistent pyramid + AoE), Jukebox, Shulker Box, Ender Chest, Chest/Barrel, Bundle, Signs, Cauldron, Beds/Sleeping.
-- **Survival & Combat:** Item durability, Unbreaking, Mending, armor defense/toughness/EPF, Partial shield blocking + Axe 5s shield disable, Totem of Undying, Mace Smash (`density`/`breach`/`wind_burst`), Wind Charge, Ender Pearl, Snowball, Bow/Crossbow/Trident, Elytra + Firework Rocket boosting, Fishing, Hunger/Food, Drowning/Freezing/Fire/Lava/Cactus/Suffocation/Void hazards.
+- **Survival & Combat:** Item durability, Unbreaking, Mending, armor defense/toughness/EPF, Directional shield blocking + Axe 5s shield disable, Totem of Undying, Mace Smash (`density`/`breach`/`wind_burst`), Wind Charge, Ender Pearl, Snowball, Bow/Crossbow/Trident, Elytra + Firework Rocket boosting, Fishing, Hunger/Food, Drowning/Freezing/Fire/Lava/Cactus/Suffocation/Void hazards.
 - **Entities, Transport & Mobs:** Boats/Rafts, Minecarts (Standard/Chest/Hopper/Furnace), Horse/Donkey riding + inventory, Armor Stand, Item Frame / Glow Item Frame, Leads, Shearing, Animal feeding/breeding, Villager professions/5-level trades/restock/breeding/Zombie Villager curing, Iron Golem spawning/defense, Raids (Bad Omen waves), 3D A* pathfinding, Bosses (Ender Dragon, Wither, Warden).
 - **World Physics:** Natural crop/stem/sapling/cactus/bamboo/kelp/sugar cane/sweet berry/cocoa growth, Bone Meal fertilizing, Water/Lava flow & bucket waterlogging, Fire spread (`doFireTick`), Falling blocks (Sand/Gravel/Anvil).

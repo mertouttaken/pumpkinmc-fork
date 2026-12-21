@@ -268,7 +268,7 @@ fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
 }
 
 impl Player {
-    async fn remove_visual(&self, kind: E) {
+    pub(super) async fn remove_visual(&self, kind: E) {
         self.client
             .enqueue_packet(&CRemoveMobEffect {
                 entity_id: self.entity_id().into(),
@@ -297,6 +297,7 @@ impl Player {
         }
     }
     pub async fn clear_potion_effects(&self) {
+        self.raid_origin.store(None);
         self.sync_absorption(0.).await;
         let kinds: Vec<_> = self
             .living_entity
@@ -390,6 +391,17 @@ impl Player {
         });
         drop(active);
         for k in expired {
+            if k == E::RaidOmen
+                && let Some(origin) = self.raid_origin.swap(None)
+                && self.living_entity.health.load() > 0.
+                && self.gamemode.load() != GameMode::Spectator
+            {
+                let w = self.world().await;
+                let mut raids = w.raids.lock().await;
+                if raids.active.is_none() {
+                    raids.pending.get_or_insert(origin);
+                }
+            }
             if k == E::Absorption {
                 self.sync_absorption(0.).await;
             }
@@ -432,34 +444,57 @@ impl Player {
         let e = &self.living_entity.entity;
         let pitch = f64::from(e.pitch.load() - 20.).to_radians();
         let yaw = f64::from(e.yaw.load()).to_radians();
-        let bottle = world.create_entity(self.position().add_raw(0., 1.5, 0.), EntityType::POTION);
+        let xp = stack.item.id == Item::EXPERIENCE_BOTTLE.id;
+        let bottle = world.create_entity(
+            self.position().add_raw(0., 1.5, 0.),
+            if xp {
+                EntityType::EXPERIENCE_BOTTLE
+            } else {
+                EntityType::POTION
+            },
+        );
+        let speed = if xp { 0.7 } else { 0.5 };
         bottle.spawn_data.store(self.entity_id(), Relaxed);
         bottle.velocity.store(Vector3::new(
-            -yaw.sin() * pitch.cos() * 0.5,
-            -pitch.sin() * 0.5,
-            yaw.cos() * pitch.cos() * 0.5,
+            -yaw.sin() * pitch.cos() * speed,
+            -pitch.sin() * speed,
+            yaw.cos() * pitch.cos() * speed,
         ));
-        let projectile = Arc::new(Bottle {
-            entity: bottle,
-            age: AtomicU32::new(0),
-            owner: self.entity_id(),
-            stack,
-            cloud: false,
-        });
-        world.spawn_entity(projectile.clone()).await;
-        projectile
-            .entity
-            .send_meta_data(&[Metadata::new(
-                8,
-                MetaDataType::ItemStack,
-                Slot::from(&projectile.stack),
-            )])
-            .await;
-        projectile
-            .entity
-            .play_sound(Sound::EntitySplashPotionThrow)
-            .await;
+        launch_bottle(&world, bottle, self.entity_id(), stack).await;
     }
+}
+pub(super) async fn launch_bottle(
+    world: &Arc<World>,
+    bottle: Entity,
+    owner: i32,
+    stack: ItemStack,
+) {
+    let mut stack = stack;
+    stack.item_count = 1;
+    let projectile = Arc::new(Bottle {
+        entity: bottle,
+        age: AtomicU32::new(0),
+        owner,
+        stack,
+        cloud: false,
+    });
+    world.spawn_entity(projectile.clone()).await;
+    projectile
+        .entity
+        .send_meta_data(&[Metadata::new(
+            8,
+            MetaDataType::ItemStack,
+            Slot::from(&projectile.stack),
+        )])
+        .await;
+    projectile
+        .entity
+        .play_sound(if projectile.stack.item.id == Item::EXPERIENCE_BOTTLE.id {
+            Sound::EntityExperienceBottleThrow
+        } else {
+            Sound::EntitySplashPotionThrow
+        })
+        .await;
 }
 #[async_trait::async_trait]
 impl EntityBase for Bottle {
@@ -495,38 +530,55 @@ impl EntityBase for Bottle {
                 return;
             }
             let v = self.entity.velocity.load();
-            let next = pos.add(&v);
-            let at = BlockPos::floored(next.x, next.y, next.z);
-            let solid = w
-                .get_block_state(&at)
-                .await
-                .is_ok_and(|b| !b.collision_shapes.is_empty());
-            let touches = |e: &Entity| {
-                (e.entity_id != self.owner || age > 5)
-                    && e.bounding_box.load().squared_magnitude(next) < 0.04
-            };
-            if !solid
-                && !w
-                    .players
+            // A dispenser can throw a bottle through a full block in one tick.
+            let steps = (v.length() * 4.).ceil().max(1.) as usize;
+            let scale = 1. / steps as f64;
+            let step = v.multiply(scale, scale, scale);
+            let mut impact = None;
+            for _ in 0..steps {
+                let next = pos.add(&step);
+                let at = BlockPos::floored(next.x, next.y, next.z);
+                let Ok(state) = w.get_block_state(&at).await else {
+                    self.entity.remove().await;
+                    return;
+                };
+                if !state.collision_shapes.is_empty() {
+                    impact = Some(at);
+                    break;
+                }
+                pos = next;
+                let touches = |e: &Entity| {
+                    (e.entity_id != self.owner || age > 5)
+                        && e.bounding_box.load().squared_magnitude(next) < 0.04
+                };
+                if w.players
                     .read()
                     .await
                     .values()
                     .any(|p| touches(&p.living_entity.entity))
-                && !w
-                    .entities
-                    .read()
-                    .await
-                    .values()
-                    .any(|e| e.get_living_entity().is_some() && touches(e.get_entity()))
-            {
-                self.entity.teleport(next, 0., 0.).await;
+                    || w.entities
+                        .read()
+                        .await
+                        .values()
+                        .any(|e| e.get_living_entity().is_some() && touches(e.get_entity()))
+                {
+                    impact = Some(at);
+                    break;
+                }
+            }
+            let Some(at) = impact else {
+                self.entity.teleport(pos, 0., 0.).await;
                 self.entity
                     .velocity
                     .store(v.multiply(0.99, 0.99, 0.99).add_raw(0., -0.05, 0.));
                 return;
-            }
-            if !solid {
-                pos = next;
+            };
+            if self.stack.item.id == Item::EXPERIENCE_BOTTLE.id {
+                self.entity.play_sound(Sound::EntitySplashPotionBreak).await;
+                self.entity.remove().await;
+                let amount = 3 + rand::random::<u32>() % 5 + rand::random::<u32>() % 5;
+                super::experience_orb::ExperienceOrbEntity::spawn(&w, pos, amount).await;
+                return;
             }
             if self
                 .stack
@@ -628,6 +680,112 @@ impl EntityBase for Bottle {
                         .await;
                 }
             }
+        }
+    }
+}
+
+// PotionContents carries custom effects after the optional potion ID and color.
+// Only the active instance in each hidden-effect chain applies on impact.
+fn custom_arrow_effects(mut data: &[u8]) -> Option<Vec<(E, i32, u8)>> {
+    fn flag(data: &mut &[u8]) -> Option<bool> {
+        let (&value, tail) = data.split_first()?;
+        *data = tail;
+        Some(value != 0)
+    }
+    if flag(&mut data)? {
+        read_int(&mut data)?;
+    }
+    if flag(&mut data)? {
+        data = data.get(4..)?;
+    }
+    let names: Vec<String> =
+        serde_json::from_str(include_str!("../../../assets/status_effects.json")).ok()?;
+    let mut list = Vec::new();
+    for _ in 0..read_int(&mut data)?.clamp(0, 64) {
+        let id = usize::try_from(read_int(&mut data)?).ok()?;
+        for depth in 0..16 {
+            let amp = u8::try_from(read_int(&mut data)?).ok()?;
+            let time = read_int(&mut data)?;
+            data = data.get(3..)?;
+            if depth == 0
+                && let Some(effect) = names.get(id).and_then(|s| E::from_name(s))
+            {
+                list.push((effect, time, amp));
+            }
+            if !flag(&mut data)? {
+                break;
+            }
+            if depth == 15 {
+                return None;
+            }
+        }
+    }
+    Some(list)
+}
+fn arrow_effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
+    if stack.item.id == Item::SPECTRAL_ARROW.id {
+        return vec![(E::Glowing, 200, 0)];
+    }
+    if stack.item.id != Item::TIPPED_ARROW.id {
+        return vec![];
+    }
+    let mut list = Vec::new();
+    if let Some((_, bytes)) = stack.patch.added.iter().find(|x| x.0 == 41) {
+        let mut data = bytes.as_slice();
+        if let Some((&1, tail)) = data.split_first() {
+            data = tail;
+            if let Some(id) = read_int(&mut data).and_then(|v| u8::try_from(v).ok()) {
+                list.extend(potion(id));
+            }
+        }
+        if let Some(custom) = custom_arrow_effects(bytes) {
+            list.extend(custom);
+        }
+    }
+    for (_, time, _) in &mut list {
+        *time = (*time / 8).max(1);
+    }
+    list
+}
+pub(super) async fn arrow_player(stack: &ItemStack, p: &Player) {
+    if p.living_entity.health.load() <= 0. {
+        return;
+    }
+    for (kind, time, amp) in arrow_effects(stack) {
+        p.receive_effect(kind, time, amp, 1.).await;
+    }
+}
+pub(super) async fn arrow_mob(stack: &ItemStack, m: &dyn EntityBase, l: &LivingEntity) {
+    if l.health.load() <= 0. {
+        return;
+    }
+    let undead = super::enchanting::sensitive(l.entity.entity_type.resource_name, "smite");
+    for (kind, time, amp) in arrow_effects(stack) {
+        if matches!(kind, E::InstantDamage | E::InstantHealth) {
+            if (kind == E::InstantDamage) != undead {
+                m.damage((6u32 << amp.min(6)) as f32, DamageType::MAGIC)
+                    .await;
+            } else {
+                l.set_health(
+                    (l.health.load() + (4u32 << amp.min(6)) as f32)
+                        .min(l.entity.entity_type.max_health.unwrap_or(20.)),
+                )
+                .await;
+            }
+        } else if !l
+            .get_effect(kind)
+            .await
+            .is_some_and(|old| old.amplifier > amp || old.amplifier == amp && old.duration >= time)
+        {
+            l.add_effect(Effect {
+                r#type: kind,
+                duration: time,
+                amplifier: amp,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+            })
+            .await;
         }
     }
 }

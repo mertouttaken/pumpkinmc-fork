@@ -410,6 +410,11 @@ impl EntityBase for MobEntity {
         {
             return false;
         }
+        if living.entity.entity_type == EntityType::WOLF
+            && let Some(hit) = self.wolf_guard(amount, kind).await
+        {
+            return hit;
+        }
         if living.entity.entity_type != EntityType::SHULKER {
             return living.damage(amount, kind).await;
         }

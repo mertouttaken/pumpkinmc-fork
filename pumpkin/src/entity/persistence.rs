@@ -312,6 +312,11 @@ impl MobEntity {
                 Some(*id.as_bytes()),
             );
         }
+        if n == "wolf"
+            && let Some(stack) = &a.gear[4]
+        {
+            equipment.push((EquipmentSlot::Body, Slot::from(stack)));
+        }
         drop(a);
         if !buf.is_empty() {
             buf.push(255);

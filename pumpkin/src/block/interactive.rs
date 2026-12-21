@@ -3,7 +3,7 @@ use super::{
     fixtures::{prop, state},
 };
 use crate::{
-    entity::{EntityBase, player::Player},
+    entity::player::Player,
     net::recipes::cooking_recipe,
     server::Server,
     world::{BlockFlags, World},
@@ -897,8 +897,13 @@ impl crate::entity::mob::MobEntity {
                 && p.gamemode.load() == GameMode::Survival
             {
                 if time % 20 == 0 && p.position().squared_distance_to_vec(pos) < 3. {
-                    p.damage(2., pumpkin_data::damage::DamageType::MOB_ATTACK)
-                        .await;
+                    p.take_hit(
+                        2.,
+                        pumpkin_data::damage::DamageType::MOB_ATTACK,
+                        false,
+                        Some(pos),
+                    )
+                    .await;
                     self.animal.lock().await.angry_at = None;
                 }
                 destination = Some(p.position().add_raw(0., 1., 0.));

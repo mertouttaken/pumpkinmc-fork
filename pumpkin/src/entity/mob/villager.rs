@@ -538,6 +538,7 @@ pub struct VillagerRecord {
 
 #[derive(Default)]
 pub struct RaidManager {
+    pub(crate) pending: Option<Vector3<f64>>,
     pub active: Option<ActiveRaid>,
     pub villagers: HashMap<Uuid, VillagerRecord>,
     pub last_restock_window: i64,
@@ -569,6 +570,7 @@ impl RaidManager {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         Ok(Self {
             active: None,
+            pending: None,
             villagers,
             last_restock_window: -1,
         })
@@ -807,72 +809,69 @@ impl World {
         }
         let has_active = self.raids.lock().await.active.is_some();
         if !has_active {
-            // Check if any player with Bad Omen / Raid Omen is near a villager.
+            let pending = self.raids.lock().await.pending.take();
+            if let Some(p_pos) = pending {
+                let raiders = spawn_raid_wave(self, p_pos, 1).await;
+                let count = raiders.len().max(1);
+                let bossbar_id = Uuid::new_v4();
+                let max_waves = pumpkin_config::advanced_config().mob_ai.raid_waves;
+                let bar = Bossbar {
+                    uuid: bossbar_id,
+                    title: TextComponent::text(format!("Raid - Wave 1/{max_waves}")),
+                    health: 1.0,
+                    color: BossbarColor::Red,
+                    division: BossbarDivisions::Notches10,
+                    flags: crate::world::bossbar::BossbarFlags::NoFlags,
+                };
+                let mut shown_to = Vec::new();
+                for pl in players {
+                    if pl.position().squared_distance_to_vec(p_pos) < 4096.0 {
+                        pl.send_bossbar(&bar).await;
+                        shown_to.push(pl.gameprofile.id);
+                    }
+                }
+                self.play_sound(Sound::EventRaidHorn, SoundCategory::Hostile, &p_pos)
+                    .await;
+                self.raids.lock().await.active = Some(ActiveRaid {
+                    bossbar_id,
+                    center: p_pos,
+                    wave: 1,
+                    max_waves,
+                    raiders,
+                    initial_count: count,
+                    shown_to,
+                });
+                return;
+            }
             for player in players {
                 if player.gamemode.load() == pumpkin_util::GameMode::Spectator
-                    || player.living_entity.health.load() <= 0.0
+                    || player.living_entity.health.load() <= 0.
+                    || !player.living_entity.has_effect(EffectType::BadOmen).await
+                    || player.living_entity.has_effect(EffectType::RaidOmen).await
                 {
                     continue;
                 }
-                let has_omen = player
-                    .living_entity
-                    .get_effect(EffectType::BadOmen)
-                    .await
-                    .is_some()
-                    || player
-                        .living_entity
-                        .get_effect(EffectType::RaidOmen)
-                        .await
-                        .is_some();
-                if !has_omen {
+                let center = player.position();
+                let near = self.entities.read().await.values().any(|e| {
+                    e.get_entity().entity_type == EntityType::VILLAGER
+                        && e.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+                        && e.get_entity().pos.load().squared_distance_to_vec(center) < 576.
+                });
+                if !near {
                     continue;
                 }
-                let p_pos = player.position();
-                let near_villager = {
-                    let entities = self.entities.read().await;
-                    entities.values().any(|e| {
-                        e.get_entity().entity_type == EntityType::VILLAGER
-                            && e.get_living_entity().is_some_and(|l| l.health.load() > 0.0)
-                            && e.get_entity().pos.load().squared_distance_to_vec(p_pos) < 576.0
-                    })
-                };
-                if near_villager {
-                    {
-                        let mut effects = player.living_entity.active_effects.lock().await;
-                        effects.remove(&EffectType::BadOmen);
-                        effects.remove(&EffectType::RaidOmen);
-                    }
-                    let raiders = spawn_raid_wave(self, p_pos, 1).await;
-                    let count = raiders.len().max(1);
-                    let bossbar_id = Uuid::new_v4();
-                    let max_waves = pumpkin_config::advanced_config().mob_ai.raid_waves;
-                    let bar = Bossbar {
-                        uuid: bossbar_id,
-                        title: TextComponent::text(format!("Raid - Wave 1/{max_waves}")),
-                        health: 1.0,
-                        color: BossbarColor::Red,
-                        division: BossbarDivisions::Notches10,
-                        flags: crate::world::bossbar::BossbarFlags::NoFlags,
-                    };
-                    let mut shown_to = Vec::new();
-                    for pl in players {
-                        if pl.position().squared_distance_to_vec(p_pos) < 4096.0 {
-                            pl.send_bossbar(&bar).await;
-                            shown_to.push(pl.gameprofile.id);
-                        }
-                    }
-                    self.play_sound(Sound::EventRaidHorn, SoundCategory::Hostile, &p_pos)
+                let omen = player
+                    .living_entity
+                    .active_effects
+                    .lock()
+                    .await
+                    .remove(&EffectType::BadOmen);
+                if let Some(omen) = omen {
+                    player.remove_visual(EffectType::BadOmen).await;
+                    player.raid_origin.store(Some(center));
+                    player
+                        .receive_effect(EffectType::RaidOmen, 600, omen.amplifier, 1.)
                         .await;
-                    self.raids.lock().await.active = Some(ActiveRaid {
-                        bossbar_id,
-                        center: p_pos,
-                        wave: 1,
-                        max_waves,
-                        raiders,
-                        initial_count: count,
-                        shown_to,
-                    });
-                    return;
                 }
             }
             return;

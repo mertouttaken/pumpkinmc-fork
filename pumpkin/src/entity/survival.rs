@@ -30,6 +30,7 @@ pub struct SurvivalState {
     pub freeze_ticks: AtomicU16,
     pub env_damage_ticks: AtomicU8,
     pub blocking: AtomicBool,
+    raised: std::sync::atomic::AtomicI32,
     pub blocking_offhand: AtomicBool,
     pub shield_cooldown_ticks: AtomicU16,
     pub on_fire_synced: AtomicBool,
@@ -48,6 +49,7 @@ impl Default for SurvivalState {
             freeze_ticks: AtomicU16::new(0),
             env_damage_ticks: AtomicU8::new(0),
             blocking: AtomicBool::new(false),
+            raised: Default::default(),
             blocking_offhand: AtomicBool::new(false),
             shield_cooldown_ticks: AtomicU16::new(0),
             on_fire_synced: AtomicBool::new(false),
@@ -190,6 +192,15 @@ fn is_suffocating_block(block: &Block, solid: bool) -> bool {
 }
 
 impl Player {
+    pub(super) fn shield_faces(&self, source: pumpkin_util::math::vector3::Vector3<f64>) -> bool {
+        let delta = source.sub(&self.position());
+        let yaw = f64::from(self.living_entity.entity.yaw.load()).to_radians();
+        self.tick_counter
+            .load(Relaxed)
+            .wrapping_sub(self.survival.raised.load(Relaxed))
+            >= 5
+            && delta.z * yaw.cos() - delta.x * yaw.sin() > 1e-7
+    }
     pub async fn start_blocking(&self, slot: usize) {
         if self.survival.shield_cooldown_ticks.load(Relaxed) > 0 {
             return;
@@ -197,7 +208,11 @@ impl Player {
         self.survival
             .blocking_offhand
             .store(slot == SLOT_OFFHAND, Relaxed);
-        self.survival.blocking.store(true, Relaxed);
+        if !self.survival.blocking.swap(true, Relaxed) {
+            self.survival
+                .raised
+                .store(self.tick_counter.load(Relaxed), Relaxed);
+        }
         self.hand_animation(if slot == SLOT_OFFHAND { 3 } else { 1 })
             .await;
     }
@@ -570,6 +585,7 @@ impl Player {
         mut amount: f32,
         damage_type: DamageType,
         piercing: bool,
+        source: Option<pumpkin_util::math::vector3::Vector3<f64>>,
     ) -> Option<f32> {
         let cfg = &pumpkin_config::advanced_config().survival;
 
@@ -590,6 +606,7 @@ impl Player {
             && self.survival.blocking.load(Relaxed)
             && self.survival.shield_cooldown_ticks.load(Relaxed) == 0
             && is_shield_blockable(damage_type)
+            && source.is_some_and(|s| self.shield_faces(s))
             && self.has_active_shield().await
         {
             self.damage_held_shield(amount).await;
@@ -1109,11 +1126,15 @@ impl Player {
             }
             if let Some(target) = target {
                 self.survival.spin.store(0, Relaxed);
-                if target.damage(8., DamageType::PLAYER_ATTACK).await
-                    && let Some(player) =
-                        world.get_player_by_id(target.get_entity().entity_id).await
-                {
-                    player.thorns(self).await;
+                if let Some(player) = world.get_player_by_id(target.get_entity().entity_id).await {
+                    if player
+                        .take_hit(8., DamageType::PLAYER_ATTACK, false, Some(self.position()))
+                        .await
+                    {
+                        player.thorns(self).await;
+                    }
+                } else {
+                    target.damage(8., DamageType::PLAYER_ATTACK).await;
                 }
             }
         }

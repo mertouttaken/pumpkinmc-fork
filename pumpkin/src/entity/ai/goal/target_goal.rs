@@ -708,7 +708,12 @@ impl Goal for TargetGoal {
             ))
             .await;
         if target
-            .damage(scaled_damage(base, &diff), DamageType::MOB_ATTACK)
+            .take_hit(
+                scaled_damage(base, &diff),
+                DamageType::MOB_ATTACK,
+                false,
+                Some(attacker.pos.load()),
+            )
             .await
             && target.living_entity.health.load() > 0.0
         {

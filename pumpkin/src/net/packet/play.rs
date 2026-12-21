@@ -1547,6 +1547,18 @@ impl Player {
             .entity
             .sneaking
             .load(std::sync::atomic::Ordering::Relaxed);
+        if matches!(block.name, "suspicious_sand" | "suspicious_gravel")
+            && let Some(tool) = held_item.as_ref().filter(|s| s.item.id == Item::BRUSH.id)
+        {
+            if matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            ) {
+                self.hold_tool(slot_id, tool, Some((location, face as i32)))
+                    .await;
+            }
+            return Ok(());
+        }
         if block.name == "spawner"
             && matches!(
                 self.gamemode.load(),
@@ -1939,7 +1951,14 @@ impl Player {
             wrap_degrees(_use_item.yaw),
             _use_item.pitch.clamp(-90., 90.),
         );
+        if self.eating.lock().await.is_some() {
+            return;
+        }
         if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
+            if matches!(held.item.registry_key, "goat_horn" | "spyglass") {
+                self.hold_tool(slot, &held, None).await;
+                return;
+            }
             if held.item.id == Item::WRITTEN_BOOK.id
                 && held.patch.added.iter().any(|(id, _)| *id == 44)
             {
@@ -1985,7 +2004,10 @@ impl Player {
                 self.draw(slot, held).await;
                 return;
             }
-            if matches!(held.item.registry_key, "splash_potion" | "lingering_potion") {
+            if matches!(
+                held.item.registry_key,
+                "splash_potion" | "lingering_potion" | "experience_bottle"
+            ) {
                 self.throw_potion(slot, held).await;
                 return;
             }

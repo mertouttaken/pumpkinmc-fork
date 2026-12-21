@@ -189,6 +189,15 @@ impl Player {
         }
         self.sync_cursor().await;
     }
+    pub(crate) async fn on_item_cooldown(&self, key: &str) -> bool {
+        let now = self.tick_counter.load(Relaxed);
+        self.menus
+            .cooldowns
+            .lock()
+            .await
+            .get(key)
+            .is_some_and(|end| end.wrapping_sub(now) > 0)
+    }
     pub(crate) async fn begin_cooldown(&self, key: &'static str, ticks: i32) -> bool {
         let now = self.tick_counter.load(Relaxed);
         let mut times = self.menus.cooldowns.lock().await;

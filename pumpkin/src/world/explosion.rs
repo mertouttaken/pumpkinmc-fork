@@ -111,7 +111,13 @@ impl Explosion {
             .sub(&self.pos);
         // Hurt cooldown can reject damage after a direct projectile hit.
         // The blast still imparts its own impulse.
-        target.damage(amount, DamageType::EXPLOSION).await;
+        if let Some(player) = world.get_player_by_id(entity.entity_id).await {
+            player
+                .take_hit(amount, DamageType::EXPLOSION, false, Some(self.pos))
+                .await;
+        } else {
+            target.damage(amount, DamageType::EXPLOSION).await;
+        }
         if delta.length_squared() > 1e-10 {
             let impulse = delta.normalize().multiply(impact, impact, impact);
             entity
