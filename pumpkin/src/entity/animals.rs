@@ -227,6 +227,52 @@ impl Player {
             return;
         }
         animal.last = Some((self.entity_id(), tick));
+        if name == "allay" {
+            if m.living_entity.health.load() <= 0. {
+                return;
+            }
+            if let Some((slot, s)) = held.as_ref() {
+                if key == "amethyst_shard" && m.music_near(&world).await {
+                    if m.special.timer.load(Relaxed) > 0 || !self.consume_one(*slot, s, None).await
+                    {
+                        return;
+                    }
+                    let child = mob::from_type(EntityType::ALLAY, e.pos.load(), &world).await;
+                    if let Some(other) = child.mob() {
+                        other.special.timer.store(6000, Relaxed);
+                    }
+                    if world.spawn_entity(child).await {
+                        m.special.timer.store(6000, Relaxed);
+                    } else if self.gamemode.load() != GameMode::Creative {
+                        self.return_stack(ItemStack {
+                            item_count: 1,
+                            ..s.clone()
+                        })
+                        .await;
+                    }
+                    return;
+                }
+                if animal.gear[0].is_some() || !self.consume_one(*slot, s, None).await {
+                    return;
+                }
+                animal.owner = Some(owner);
+                animal.gear[0] = Some(ItemStack {
+                    item_count: 1,
+                    ..s.clone()
+                });
+            } else if hand == 0 && animal.owner == Some(owner) {
+                animal.owner = None;
+                for slot in [0, 1] {
+                    if let Some(s) = animal.gear[slot].take() {
+                        self.return_stack(s).await;
+                    }
+                }
+            } else {
+                return;
+            }
+            m.sync_sample(animal.gear[0].clone()).await;
+            return;
+        }
         if name == "painting" {
             return;
         }

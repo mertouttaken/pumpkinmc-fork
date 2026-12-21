@@ -4,7 +4,7 @@ This working backlog covers missing and partial Minecraft Java Edition **1.21.4*
 - Nether & End dimensions / portals
 - World & structure generation
 - Advancements *(explicitly out of scope)*
-- Commands explicitly excluded or removed (`/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`)
+- Commands explicitly excluded or removed (`/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`, `/item`, `/loot`, `/recipe`, `/spreadplayers`, `/tag`, `/trigger`, `/attribute`, `/ride`, `/tick`, `/random`)
 
 The separate local report `missing-enchantments-1.21.4.md` describes the original enchanting and repair backlog.
 
@@ -20,9 +20,9 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 2 | Enchantment effects, anvil, grindstone and enchanted loot | Initial implementation, gameplay verification pending |
 | 3 | Workstations and interactive blocks including lecterns and campfires | Initial implementation, gameplay verification pending |
 | 4 | Items, directional shields, dispenser projectiles and combat | Initial implementation, grouped review and gameplay verification pending |
-| 5 | Mob behavior, weather, lightning and potion triggers | Pending |
+| 5 | Mob behavior, weather, lightning and potion triggers | Initial implementation, grouped review and gameplay verification pending |
 | 6 | Trial Chambers mechanics | Pending |
-| 7 | 14 missing commands listed below | Pending |
+| 7 | 4 missing commands listed below | Pending |
 
 ### Phase 1 implementation and verification scope
 
@@ -163,33 +163,20 @@ For that pass, check shields from the front and rear immediately after raising a
 
 ## 4. Weather, Status Effect Triggers & Special Mob Mechanics
 
-### Weather & Lightning
-- **Lightning Bolt (`EntityType::LIGHTNING_BOLT`):**
-  - Natural lightning strikes during thunderstorms (`world/weather.rs` / `world/mod.rs`).
-  - **Lightning Rod (`lightning_rod`)** attraction within 128 blocks, emitting a 15-strength redstone pulse for 8 ticks.
-  - Fire ignition on impact, 5 HP lightning damage, and entity conversions:
-    - `creeper` -> Charged Creeper
-    - `villager` -> `witch`
-    - `pig` -> `zombified_piglin`
-    - `mooshroom` -> Red/Brown variant swap
-  - Copper block de-oxidation around strike point.
+### Phase 5 implementation
 
-### 1.21 Status Effect Death/Hit Triggers (`pumpkin/src/entity/potions.rs`, `pumpkin/src/entity/mob/mod.rs`)
-The four 1.21 status effects can already be brewed and applied, but their triggered gameplay effects are not yet wired:
-- **`WindCharged`:** Emit a wind burst explosion on entity death.
-- **`Weaving`:** Place 2–3 `cobweb` blocks on entity death and allow faster movement through cobwebs.
-- **`Oozing`:** Spawn 2 medium `slime` entities on entity death.
-- **`Infested`:** 10% chance when taking damage to spawn 1–2 `silverfish`.
+- **Lightning** — During Overworld thunderstorms, watched chunks can receive strikes. `world/storm.rs` looks for exposed rods within 128 blocks in loaded chunks. Rods emit strength 15 for eight ticks. Natural strikes and Channeling share impact damage, ignition, copper cleaning, creeper charging, mooshroom color changes and conversion of pigs and villagers into zombified piglins and witches.
+- **Status effects** — `entity/special.rs` handles Infested after damage (10% chance of one or two silverfish). Death consumes Wind Charged, Weaving and Oozing once. They apply radial knockback, attempt to place two or three supported cobwebs and spawn two medium slimes respectively. Weaving reduces the cobweb speed penalty for walking mobs. Player movement relies on client behavior.
+- **Phantoms** — The player save stores time since rest. Sleep and death reset it. After 72,000 awake ticks, nighttime or storms can trigger an open-sky spawn attempt subject to difficulty, nearby phantoms, `doInsomnia` and `doMobSpawning`.
+- **Guardians** — Visible survival and adventure players can be targeted by an 80-tick beam (60 for elders). Elder guardians periodically apply Mining Fatigue III within 50 blocks.
+- **End crystals and charged creepers** — Crystals placed on obsidian or bedrock heal a nearby dragon and explode on hit. Charged creepers have a larger explosion and can drop at most one eligible victim head per blast when mob loot is enabled.
+- **Allays, piglins and sniffers** — Give an Allay a sample to collect matching drops and deliver them directly to the owner. An amethyst shard near a playing jukebox duplicates an eligible Allay. Piglins collect one dropped gold ingot and barter after 120 ticks. Adult sniffers dig on suitable ground for torchflower seeds or pitcher pods.
 
-### Special Mob Behaviors (`pumpkin/src/entity/mob/`, `pumpkin/src/entity/ai/`)
-- **Phantom:** Insomnia timer (`time_since_rest >= 72000` ticks = 3 in-game days) spawning phantoms at night above players under open sky.
-- **Guardian & Elder Guardian:** Tracking laser beam attack and Elder Guardian's periodic Mining Fatigue III AoE pulse.
+### Phase 5 limits and verification
 
-- **End Crystal:** Spawning `EntityType::END_CRYSTAL` on obsidian/bedrock, beam healing for Ender Dragon, and high-power explosion on hit.
-- **Allay:** Following players holding a matching item, collecting nearby dropped items of that type, and duplicating via Amethyst Shard near a playing Jukebox.
-- **Sniffer:** Sniffing and digging up `torchflower_seeds` / `pitcher_pod` from dirt/grass/moss blocks.
-- **Piglin Bartering:** Picking up dropped `gold_ingot` and tossing back bartering loot after 120 ticks.
-- **Creeper:** Charged Creeper boosted explosion radius + mob head drops when killing skeletons/zombies/creepers.
+- Strike selection does not check biome precipitation. Conversions create replacement mobs without transferring every original property. Check rod attraction near chunk boundaries, redstone reset, copper, fire and conversions.
+- Phantom spawn frequency, guardian damage, dig timing and item delivery are approximations. Verify interrupted beams, multiple crystals, mob movement, cooldowns and save/reload during bartering. Allays deliver directly instead of throwing items.
+- Check competing player, hopper and mob pickups, lethal damage with a totem, simultaneous effects and charged explosions with multiple victims. Grouped review and gameplay checks remain pending.
 
 ---
 
@@ -202,16 +189,6 @@ The four 1.21 status effects can already be brewed and applied, but their trigge
 | `/spawnpoint`    | Set individual player respawn coordinates and angle.                                |
 | `/setworldspawn` | Set the global world spawn point and angle.                                         |
 | `/whitelist`     | Manage server allowlist (`on`, `off`, `list`, `add`, `remove`, `reload`).           |
-| `/item`          | Modify or copy items in entity or block inventory slots (`replace`, `modify`).      |
-| `/loot`          | Drop, give, insert, or spawn items from loot tables.                                |
-| `/recipe`        | Grant or revoke recipe book entries (`give`, `take`).                               |
-| `/spreadplayers` | Randomly teleport entities across an area with minimum spacing.                     |
-| `/tag`           | Add, remove, or list entity scoreboard tags.                                        |
-| `/trigger`       | Allow non-OP players to trigger `trigger`-type scoreboard objectives.               |
-| `/attribute`     | Query or modify entity attributes and modifiers (`base`, `modifier`).               |
-| `/ride`          | Mount or dismount entities programmatically.                                        |
-| `/tick`          | Control server tick rate (`query`, `rate`, `freeze`, `unfreeze`, `step`, `sprint`). |
-| `/random`        | Roll deterministic or non-deterministic random integers.                            |
 
 ---
 

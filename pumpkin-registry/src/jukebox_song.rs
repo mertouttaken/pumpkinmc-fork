@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub struct JukeboxSong {
     sound_event: String,
     description: Description,
-    length_in_seconds: f32,
+    pub length_in_seconds: f32,
     comparator_output: i32,
 }
 

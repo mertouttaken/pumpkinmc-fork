@@ -130,6 +130,7 @@ pub async fn placement(
     let mut result = id;
     let mut other = None;
     match b.name {
+        "lightning_rod" => result = state(b, id, &[("facing", &facing(face))]),
         "pointed_dripstone" => {
             let down = face == D::Down;
             let support = if down { pos.up() } else { pos.down() };
@@ -193,6 +194,7 @@ pub async fn placement(
     if matches!(
         b.name,
         "conduit"
+            | "lightning_rod"
             | "scaffolding"
             | "pointed_dripstone"
             | "decorated_pot"
@@ -480,6 +482,7 @@ impl Player {
                     return true;
                 }
                 self.sleep_time.store(0, Relaxed);
+                self.awake.store(0, std::sync::atomic::Ordering::Relaxed);
                 self.sleeping.store(Some(head));
                 let e = &self.living_entity.entity;
                 e.send_meta_data(&[Metadata::new(

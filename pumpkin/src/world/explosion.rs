@@ -25,7 +25,12 @@ impl Explosion {
     pub fn new(power: f32, pos: Vector3<f64>) -> Self {
         Self { power, pos }
     }
-    pub(super) async fn damage_entities(&self, world: &World, mob_source: bool) {
+    pub(super) async fn damage_entities(
+        &self,
+        world: &Arc<World>,
+        mob_source: bool,
+        mut charged: bool,
+    ) {
         let radius = f64::from(self.power) * 2.0;
         // Never retain world collection guards across damage callbacks.
         let targets: Vec<_> = world
@@ -53,7 +58,39 @@ impl Explosion {
             }
         }
         for target in targets {
+            let alive = target
+                .get_living_entity()
+                .is_some_and(|l| l.health.load() > 0.);
             self.hit(world, target.as_ref(), radius, false).await;
+            if charged
+                && alive
+                && target
+                    .get_living_entity()
+                    .is_some_and(|l| l.health.load() <= 0.)
+                && world
+                    .gamerules
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .do_mob_loot
+            {
+                use pumpkin_data::item::Item;
+                let e = target.get_entity();
+                let head = match e.entity_type.resource_name {
+                    "creeper" => Item::CREEPER_HEAD,
+                    "skeleton" | "stray" | "bogged" => Item::SKELETON_SKULL,
+                    "zombie" | "husk" | "drowned" => Item::ZOMBIE_HEAD,
+                    "piglin" => Item::PIGLIN_HEAD,
+                    "wither_skeleton" => Item::WITHER_SKELETON_SKULL,
+                    _ => continue,
+                };
+                charged = false;
+                crate::block::drop_stack(
+                    world,
+                    &e.block_pos.load(),
+                    pumpkin_world::item::ItemStack::new(1, head),
+                )
+                .await;
+            }
         }
     }
 

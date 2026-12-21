@@ -66,6 +66,7 @@ fn ground_physics_excludes_fliers_fish_and_players() {
 }
 
 pub struct MobEntity {
+    pub(crate) special: super::special::Special,
     pub(crate) fuse: std::sync::atomic::AtomicU8,
     pub shell: super::shulker::Shell,
     pub ride: Mutex<super::riding::Ride>,
@@ -81,6 +82,10 @@ impl EntityBase for MobEntity {
         Some(self)
     }
     async fn tick(&self, server: &Server) {
+        if self.living_entity.entity.entity_type == EntityType::END_CRYSTAL {
+            self.crystal_tick(server).await;
+            return;
+        }
         if super::animals::frame(self.living_entity.entity.entity_type.resource_name) {
             let e = &self.living_entity.entity;
             let w = e.world.read().await.clone();
@@ -147,6 +152,7 @@ impl EntityBase for MobEntity {
         if living.health.load() <= 0.0 {
             // LivingEntity increments death_time once per tick until removal.
             if living.death_time.load(Relaxed) == 1 {
+                living.death_effects().await;
                 if matches!(
                     living.entity.entity_type,
                     EntityType::ENDER_DRAGON | EntityType::WITHER
@@ -235,7 +241,15 @@ impl EntityBase for MobEntity {
             self.shulker_tick().await;
             return;
         }
+        if matches!(
+            living.entity.entity_type,
+            EntityType::GUARDIAN | EntityType::ELDER_GUARDIAN
+        ) {
+            self.guardian_tick().await;
+            return;
+        }
         self.animal_tick().await;
+        self.special_tick().await;
         if living.entity.entity_type == EntityType::BEE && self.bee_step().await {
             return;
         }
@@ -399,6 +413,9 @@ impl EntityBase for MobEntity {
     async fn damage(&self, amount: f32, kind: pumpkin_data::damage::DamageType) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let living = &self.living_entity;
+        if living.entity.entity_type == EntityType::END_CRYSTAL {
+            return amount > 0. && living.health.swap(0.) > 0.;
+        }
         if pumpkin_config::advanced_config().mob_ai.enderman_teleport
             && living.entity.entity_type == EntityType::ENDERMAN
             && matches!(
@@ -453,6 +470,7 @@ pub async fn from_type(
 pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
     let mob = MobEntity {
+        special: Default::default(),
         fuse: Default::default(),
         shell: Default::default(),
         ride: Default::default(),

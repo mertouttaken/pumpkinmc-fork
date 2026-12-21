@@ -1862,6 +1862,10 @@ impl Player {
             self.place_vehicle(slot_id, &stack, Some(location)).await;
             return Ok(());
         }
+        if stack.item.id == Item::END_CRYSTAL.id {
+            self.place_crystal(location, slot_id, &stack).await;
+            return Ok(());
+        }
         if stack.item.registry_key == "painting" {
             self.place_painting(location, face, slot_id, &stack).await;
             return Ok(());

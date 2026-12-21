@@ -232,6 +232,7 @@ pub struct Player {
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
     pub bed: AtomicCell<Option<BlockPos>>,
+    pub(crate) awake: AtomicI32,
     pub sleeping: AtomicCell<Option<BlockPos>>,
     pub sleep_time: AtomicU32,
     pub mining_pos: Mutex<BlockPos>,
@@ -341,6 +342,7 @@ impl Player {
             mining: AtomicBool::new(false),
             bed: AtomicCell::new(None),
             sleeping: AtomicCell::new(None),
+            awake: Default::default(),
             sleep_time: AtomicU32::new(0),
             mining_pos: Mutex::new(BlockPos(Vector3::new(0, 0, 0))),
             abilities: Mutex::new(Abilities::default()),
@@ -1412,8 +1414,10 @@ impl Player {
         self.finish_combat(true).await;
         self.reset_camera(false).await;
         self.dismount().await;
+        self.living_entity.death_effects().await;
         self.reset_survival_state().await;
         self.stop_eating().await;
+        self.awake.store(0, Ordering::Relaxed);
         self.raid_origin.store(None);
         self.draw.lock().await.take();
         self.clear_potion_effects().await;
@@ -1980,6 +1984,7 @@ impl NBTStorage for Player {
         self.inventory.lock().await.write_nbt(nbt).await;
         self.save_recipe_book(nbt).await;
         self.progression.lock().await.save_nbt(nbt);
+        nbt.put_int("PumpkinTimeSinceRest", self.awake.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchant_seed.load(Ordering::Relaxed));
 
         self.abilities.lock().await.write_nbt(nbt).await;
@@ -2025,6 +2030,10 @@ impl NBTStorage for Player {
         self.inventory.lock().await.read_nbt(nbt).await;
         self.load_recipe_book(nbt).await;
         self.progression.lock().await.load_nbt(nbt);
+        self.awake.store(
+            nbt.get_int("PumpkinTimeSinceRest").unwrap_or(0).max(0),
+            Ordering::Relaxed,
+        );
         if let Some(seed) = nbt.get_int("XpSeed") {
             self.enchant_seed.store(seed, Ordering::Relaxed);
         }

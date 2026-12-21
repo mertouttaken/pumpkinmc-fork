@@ -47,6 +47,10 @@ struct Saved {
     id: String,
     kind: String,
     #[serde(default)]
+    variant: bool,
+    #[serde(default)]
+    timer: u32,
+    #[serde(default)]
     face: i32,
     #[serde(default)]
     rotation: i32,
@@ -75,8 +79,16 @@ impl World {
             };
             let e = target.get_entity();
             let kind = e.entity_type.resource_name;
-            if kind != "shulker"
-                && !super::animals::frame(kind)
+            if !matches!(
+                kind,
+                "shulker"
+                    | "creeper"
+                    | "allay"
+                    | "piglin"
+                    | "end_crystal"
+                    | "zombified_piglin"
+                    | "witch"
+            ) && !super::animals::frame(kind)
                 && !vehicle(kind)
                 && kind != "armor_stand"
                 && !super::animals::animal_kind(kind)
@@ -105,6 +117,8 @@ impl World {
             records.push(Saved {
                 id: e.entity_uuid.to_string(),
                 kind: kind.into(),
+                variant: m.special.variant.load(std::sync::atomic::Ordering::Relaxed),
+                timer: m.special.timer.load(std::sync::atomic::Ordering::Relaxed),
                 face: e.spawn_data.load(std::sync::atomic::Ordering::Relaxed),
                 rotation: a.rotation,
                 pos: [pos.x, pos.y, pos.z],
@@ -147,8 +161,16 @@ impl World {
             let n = kind.resource_name;
             if !seen.insert(id)
                 || s.health <= 0.
-                || (n != "shulker"
-                    && !super::animals::frame(n)
+                || (!matches!(
+                    n,
+                    "shulker"
+                        | "creeper"
+                        | "allay"
+                        | "piglin"
+                        | "end_crystal"
+                        | "zombified_piglin"
+                        | "witch"
+                ) && !super::animals::frame(n)
                     && !vehicle(n)
                     && n != "armor_stand"
                     && !super::animals::animal_kind(n))
@@ -171,6 +193,12 @@ impl World {
             let target = mob::from_entity(entity).await;
             let m = target.mob().ok_or(ErrorKind::InvalidData)?;
             m.living_entity.health.store(s.health);
+            m.special
+                .variant
+                .store(s.variant, std::sync::atomic::Ordering::Relaxed);
+            m.special
+                .timer
+                .store(s.timer, std::sync::atomic::Ordering::Relaxed);
             let mut a = Animal {
                 owner: s
                     .owner
@@ -228,6 +256,47 @@ impl MobEntity {
         let mut equipment = vec![];
         if a.age < 0 {
             meta(&mut buf, 16, MetaDataType::Boolean, true);
+        }
+        let variant = self
+            .special
+            .variant
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if n == "allay" && variant {
+            meta(&mut buf, 16, MetaDataType::Boolean, true);
+        }
+        if n == "sniffer" && variant {
+            meta(
+                &mut buf,
+                17,
+                MetaDataType::SnifferState,
+                pumpkin_protocol::codec::var_int::VarInt(5),
+            );
+        }
+        if n == "creeper" && variant {
+            meta(&mut buf, 17, MetaDataType::Boolean, true);
+        }
+        if n == "mooshroom" && variant {
+            meta(&mut buf, 17, MetaDataType::String, "brown");
+        }
+        if n == "slime" && variant {
+            meta(
+                &mut buf,
+                16,
+                MetaDataType::Integer,
+                pumpkin_protocol::codec::var_int::VarInt(2),
+            );
+        }
+        if matches!(n, "allay" | "piglin")
+            && let Some(item) = &a.gear[0]
+        {
+            equipment.push((
+                if n == "allay" {
+                    EquipmentSlot::MainHand
+                } else {
+                    EquipmentSlot::OffHand
+                },
+                Slot::from(item),
+            ));
         }
         if n == "shulker" {
             use std::sync::atomic::Ordering::Relaxed;

@@ -31,6 +31,7 @@ impl BlockMetadata for Structure {
 }
 pub fn register(manager: &mut BlockRegistry) {
     for name in [
+        "lightning_rod",
         "sponge",
         "wet_sponge",
         "scaffolding",
@@ -88,6 +89,15 @@ impl PumpkinBlock for Structure {
             return;
         }
         match b.name {
+            "lightning_rod" => {
+                w.replace_block_state(
+                    pos,
+                    id,
+                    state(b, id, &[("powered", "false")]),
+                    BlockFlags::NOTIFY_ALL,
+                )
+                .await;
+            }
             "sponge" => absorb(w, *pos, id).await,
             "scaffolding" => scaffold(w, b, *pos, id).await,
             "pointed_dripstone" => spike(w, b, *pos, id).await,
@@ -100,7 +110,24 @@ impl PumpkinBlock for Structure {
         }
     }
     async fn emits_redstone_power(&self, b: &Block, _: &BlockState, _: &D) -> bool {
-        b.name == "lectern"
+        matches!(b.name, "lectern" | "lightning_rod")
+    }
+    async fn get_strong_redstone_power(
+        &self,
+        b: &Block,
+        _: &World,
+        _: &BlockPos,
+        s: &BlockState,
+        d: &D,
+    ) -> u8 {
+        if b.name == "lightning_rod"
+            && prop(b, s.id, "powered") == "true"
+            && super::fixtures::dir(&prop(b, s.id, "facing")) == *d
+        {
+            15
+        } else {
+            0
+        }
     }
     async fn get_weak_redstone_power(
         &self,
@@ -110,7 +137,7 @@ impl PumpkinBlock for Structure {
         s: &BlockState,
         _: &D,
     ) -> u8 {
-        if b.name == "lectern" && prop(b, s.id, "powered") == "true" {
+        if matches!(b.name, "lectern" | "lightning_rod") && prop(b, s.id, "powered") == "true" {
             15
         } else {
             0

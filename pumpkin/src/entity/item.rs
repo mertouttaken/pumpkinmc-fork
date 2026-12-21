@@ -27,6 +27,34 @@ pub struct ItemEntity {
 }
 
 impl ItemEntity {
+    pub(super) fn matches_sample(&self, s: &ItemStack) -> bool {
+        self.item.id == s.item.id && self.patch == s.patch
+    }
+    pub(super) async fn take_for_mob(&self, limit: u8) -> Option<ItemStack> {
+        if *self.pickup_delay.lock().await != 0 {
+            return None;
+        }
+        // Share the counter with player pickup, merges and hopper extraction.
+        let (taken, empty) = {
+            let mut count = self.item_count.lock().await;
+            let n = (*count).min(u32::from(limit));
+            if n == 0 {
+                return None;
+            }
+            *count -= n;
+            (n as u8, *count == 0)
+        };
+        if empty {
+            self.entity.remove().await;
+        } else {
+            self.send_meta_packet().await;
+        }
+        Some(ItemStack {
+            item: self.item.clone(),
+            item_count: taken,
+            patch: self.patch.clone(),
+        })
+    }
     pub(crate) async fn absorb(&self, other: &Self) -> bool {
         if self.item.id != other.item.id || self.patch != other.patch {
             return false;

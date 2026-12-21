@@ -65,6 +65,7 @@ mod persistence;
 pub mod riding;
 pub mod shots;
 mod shulker;
+pub(crate) mod special;
 pub mod survival;
 #[async_trait]
 pub trait EntityBase: Send + Sync {

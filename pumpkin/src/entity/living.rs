@@ -209,6 +209,7 @@ impl LivingEntity {
             self.player_hit_ticks
                 .store(100, std::sync::atomic::Ordering::Relaxed);
         }
+        self.infested_hit().await;
         let new_health = (self.health.load() - amount).max(0.0);
 
         if new_health == 0.0 {

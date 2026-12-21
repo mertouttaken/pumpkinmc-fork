@@ -502,57 +502,68 @@ impl ProjectileEffects {
         {
             return;
         }
-        crate::block::structures::clean_copper(w, BlockPos::floored(pos.x, pos.y, pos.z)).await;
-        let bolt = w.create_entity(pos, EntityType::LIGHTNING_BOLT);
-        w.broadcast_packet_all(&bolt.create_spawn_packet()).await;
-        w.play_sound(
-            Sound::EntityLightningBoltThunder,
-            pumpkin_data::sound::SoundCategory::Weather,
-            &pos,
-        )
-        .await;
-        let targets: Vec<_> = w
-            .entities
-            .read()
-            .await
-            .values()
-            .filter(|e| {
-                e.get_living_entity().is_some()
-                    && e.get_entity().pos.load().squared_distance_to_vec(pos) < 9.
-            })
-            .cloned()
-            .collect();
-        for target in targets {
-            target.damage(5., DamageType::LIGHTNING_BOLT).await;
-            if let Some(l) = target.get_living_entity() {
-                l.ignite_mob(160).await;
-            }
-        }
-        if pumpkin_config::advanced_config().pvp.enabled
-            && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp
-        {
-            for player in w.get_nearby_players(pos, 3.).await.into_values() {
-                if matches!(
-                    player.gamemode.load(),
-                    GameMode::Survival | GameMode::Adventure
-                ) {
-                    player.damage(5., DamageType::LIGHTNING_BOLT).await;
-                    player.survival.fire_ticks.fetch_max(160, Relaxed);
-                }
-            }
-        }
-        let world = Arc::downgrade(w);
-        let id = bolt.entity_id;
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if let Some(w) = world.upgrade() {
-                w.broadcast_packet_all(&pumpkin_protocol::client::play::CRemoveEntities::new(&[
-                    id.into(),
-                ]))
-                .await;
-            }
-        });
+        strike(w, pos, false).await;
     }
+}
+pub(crate) async fn strike(w: &Arc<crate::world::World>, pos: Vector3<f64>, natural: bool) {
+    let at = BlockPos::floored(pos.x, pos.y, pos.z);
+    w.strike_ground(at).await;
+    crate::block::structures::clean_copper(w, at).await;
+    let bolt = w.create_entity(pos, EntityType::LIGHTNING_BOLT);
+    w.broadcast_packet_all(&bolt.create_spawn_packet()).await;
+    w.play_sound(
+        Sound::EntityLightningBoltThunder,
+        pumpkin_data::sound::SoundCategory::Weather,
+        &pos,
+    )
+    .await;
+    let targets: Vec<_> = w
+        .entities
+        .read()
+        .await
+        .values()
+        .filter(|e| {
+            e.get_living_entity().is_some()
+                && e.get_entity().pos.load().squared_distance_to_vec(pos) < 9.
+        })
+        .cloned()
+        .collect();
+    for target in targets {
+        if let Some(m) = target.mob()
+            && m.struck(w).await
+        {
+            continue;
+        }
+        target.damage(5., DamageType::LIGHTNING_BOLT).await;
+        if let Some(l) = target.get_living_entity() {
+            l.ignite_mob(160).await;
+        }
+    }
+    if natural
+        || pumpkin_config::advanced_config().pvp.enabled
+            && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp
+    {
+        for player in w.get_nearby_players(pos, 3.).await.into_values() {
+            if matches!(
+                player.gamemode.load(),
+                GameMode::Survival | GameMode::Adventure
+            ) {
+                player.damage(5., DamageType::LIGHTNING_BOLT).await;
+                player.survival.fire_ticks.fetch_max(160, Relaxed);
+            }
+        }
+    }
+    let world = Arc::downgrade(w);
+    let id = bolt.entity_id;
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        if let Some(w) = world.upgrade() {
+            w.broadcast_packet_all(&pumpkin_protocol::client::play::CRemoveEntities::new(&[
+                id.into()
+            ]))
+            .await;
+        }
+    });
 }
 pub(super) struct Shot {
     pub(super) effects: ProjectileEffects,

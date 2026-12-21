@@ -78,6 +78,7 @@ pub mod border;
 pub mod bossbar;
 pub mod custom_bossbar;
 pub mod scoreboard;
+mod storm;
 pub mod weather;
 
 use weather::Weather;
@@ -173,6 +174,7 @@ pub struct World {
     pub sea_level: i32,
     /// The world's weather, including rain and thunder levels.
     pub weather: Mutex<Weather>,
+    pub(crate) records: Mutex<HashMap<BlockPos, i64>>,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     /// A map of unsent block changes, keyed by block position.
@@ -249,6 +251,7 @@ impl World {
             level_time: Mutex::new(LevelTime::new()),
             dimension_type,
             weather: Mutex::new(Weather::new()),
+            records: Default::default(),
             block_registry,
             sea_level: generation_settings.sea_level,
             unsent_block_changes: Mutex::new(HashMap::new()),
@@ -553,6 +556,14 @@ impl World {
     }
 
     pub async fn play_record(&self, record_id: i32, position: BlockPos) {
+        if let Some((_, song)) = pumpkin_registry::SYNCED_REGISTRIES
+            .jukebox_song
+            .get_index(record_id as usize)
+        {
+            let until =
+                self.level_time.lock().await.world_age + (song.length_in_seconds * 20.) as i64;
+            self.records.lock().await.insert(position, until);
+        }
         self.broadcast_packet_all(&CLevelEvent::new(
             WorldEvent::JukeboxStartsPlaying as i32,
             position,
@@ -563,6 +574,7 @@ impl World {
     }
 
     pub async fn stop_record(&self, position: BlockPos) {
+        self.records.lock().await.remove(&position);
         self.broadcast_packet_all(&CLevelEvent::new(
             WorldEvent::JukeboxStopsPlaying as i32,
             position,
@@ -630,6 +642,10 @@ impl World {
         self.tick_brewing(server).await;
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
+        if tick % 200 == 0 {
+            self.records.lock().await.retain(|_, until| *until > tick);
+        }
+        self.tick_storm(tick, &ticking_players).await;
         let phys = &pumpkin_config::advanced_config().world_physics;
         if phys.beacon_aoe_enabled && tick % i64::from(phys.beacon_pulse_interval_ticks) == 0 {
             self.tick_beacons(&ticking_players).await;
@@ -1323,7 +1339,7 @@ impl World {
     }
 
     pub async fn explode(self: &Arc<Self>, server: &Server, position: Vector3<f64>, power: f32) {
-        self.apply_explosion(server, position, power, true, false)
+        self.apply_explosion(server, position, power, true, false, false)
             .await;
     }
 
@@ -1334,24 +1350,25 @@ impl World {
         power: f32,
         grief: bool,
     ) {
-        self.apply_explosion(server, position, power, grief, true)
+        self.apply_explosion(server, position, power, grief, true, false)
             .await;
     }
 
-    async fn apply_explosion(
+    pub(crate) async fn apply_explosion(
         self: &Arc<Self>,
         server: &Server,
         position: Vector3<f64>,
         power: f32,
         break_blocks: bool,
         mob_source: bool,
+        charged: bool,
     ) {
         if !power.is_finite() || power <= 0.0 {
             return;
         }
         let explosion = Explosion::new(power, position);
         // Cover must be sampled before the explosion removes any blocks.
-        explosion.damage_entities(self, mob_source).await;
+        explosion.damage_entities(self, mob_source, charged).await;
         if break_blocks {
             explosion.explode(server, self, mob_source).await;
         }

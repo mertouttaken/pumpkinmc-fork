@@ -242,6 +242,24 @@ impl Navigator {
                 }
             }
         }
+        if let Some(goal) = &mut self.current_goal
+            && !matches!(entity.entity_type.resource_name, "spider" | "cave_spider")
+        {
+            let world = entity.world.read().await.clone();
+            if let Some(id) = loaded_state(&world, entity.block_pos.load()).await
+                && pumpkin_world::block::registry::get_block_by_state_id(id)
+                    .is_some_and(|b| b.name == "cobweb")
+            {
+                goal.speed *= if living
+                    .has_effect(pumpkin_data::entity::EffectType::Weaving)
+                    .await
+                {
+                    0.5
+                } else {
+                    0.25
+                };
+            }
+        }
         self.move_body(entity, 0.08, true).await;
         // Spider wall-climbing: boost upward when pressed against a wall while moving.
         if ai_cfg.spider_climbing_and_leap

@@ -49,9 +49,10 @@ impl TargetGoal {
             "skeleton" | "stray" | "bogged" | "pillager" | "vindicator" | "ravager"
             | "piglin_brute" | "blaze" | "warden" | "evoker" => 32.,
             "witch" => 24.,
+            "phantom" => 64.,
             "creeper" | "spider" | "cave_spider" | "wither_skeleton" | "silverfish"
-            | "endermite" | "zoglin" | "hoglin" | "vex" | "phantom" | "guardian"
-            | "elder_guardian" | "slime" | "magma_cube" => 16.,
+            | "endermite" | "zoglin" | "hoglin" | "vex" | "guardian" | "elder_guardian"
+            | "slime" | "magma_cube" => 16.,
             _ => return None,
         })
     }
@@ -894,5 +895,16 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .mob_griefing;
-    world.mob_explosion(server, pos, 3., grief).await;
+    let charged = mob.special.variant.load(Relaxed);
+    mob.living_entity.death_effects().await;
+    world
+        .apply_explosion(
+            server,
+            pos,
+            if charged { 6. } else { 3. },
+            grief,
+            true,
+            charged,
+        )
+        .await;
 }
