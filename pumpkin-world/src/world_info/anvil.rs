@@ -181,6 +181,7 @@ mod test {
             spawn_y: 70,
             spawn_z: 160,
             spawn_angle: 0.0,
+            pumpkin_custom_spawn: false,
             nbt_version: 19133,
             version: WorldVersion {
                 name: "1.21.4".to_string(),

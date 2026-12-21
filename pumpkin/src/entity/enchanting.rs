@@ -29,7 +29,7 @@ static ENCHANTABILITY: LazyLock<std::collections::HashMap<String, i32>> = LazyLo
 });
 
 mod repair;
-pub(crate) use repair::{fishing_loot, librarian_book, repair};
+pub(crate) use repair::{apply_command_enchantment, fishing_loot, librarian_book, repair};
 
 pub fn level(stack: &ItemStack, name: &str) -> u8 {
     let Some(id) = pumpkin_registry::SYNCED_REGISTRIES

@@ -231,7 +231,8 @@ pub struct Player {
     pub recipe_settings: Mutex<[(bool, bool); 4]>,
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
-    pub bed: AtomicCell<Option<BlockPos>>,
+    /// A yaw denotes a forced command spawn. Beds must be revalidated on respawn.
+    pub respawn: AtomicCell<Option<(BlockPos, Option<f32>)>>,
     pub(crate) awake: AtomicI32,
     pub sleeping: AtomicCell<Option<BlockPos>>,
     pub sleep_time: AtomicU32,
@@ -340,7 +341,7 @@ impl Player {
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
             mining: AtomicBool::new(false),
-            bed: AtomicCell::new(None),
+            respawn: AtomicCell::new(None),
             sleeping: AtomicCell::new(None),
             awake: Default::default(),
             sleep_time: AtomicU32::new(0),
@@ -1135,13 +1136,12 @@ impl Player {
         pitch: Option<f32>,
     ) {
         let current_world = self.living_entity.entity.world.read().await.clone();
-        let info = &new_world.level.level_info;
         let position = if let Some(pos) = position {
             pos
         } else {
             new_world.world_spawn_position().await
         };
-        let yaw = yaw.unwrap_or(info.spawn_angle);
+        let yaw = yaw.unwrap_or_else(|| new_world.spawn_yaw());
         let pitch = pitch.unwrap_or(10.0);
 
         send_cancellable! {{
@@ -1976,7 +1976,9 @@ impl Player {
 impl NBTStorage for Player {
     async fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.living_entity.write_nbt(nbt).await;
-        if let Some(pos) = self.bed.load() {
+        if let Some((pos, yaw)) = self.respawn.load() {
+            nbt.put_bool("SpawnForced", yaw.is_some());
+            nbt.put_float("SpawnAngle", yaw.unwrap_or_default());
             nbt.put_int("SpawnX", pos.0.x);
             nbt.put_int("SpawnY", pos.0.y);
             nbt.put_int("SpawnZ", pos.0.z);
@@ -2025,7 +2027,12 @@ impl NBTStorage for Player {
             nbt.get_int("SpawnY"),
             nbt.get_int("SpawnZ"),
         ) {
-            self.bed.store(Some(BlockPos::new(x, y, z)));
+            let yaw = nbt.get_bool("SpawnForced").unwrap_or(false).then(|| {
+                nbt.get_float("SpawnAngle")
+                    .filter(|v| v.is_finite())
+                    .unwrap_or_default()
+            });
+            self.respawn.store(Some((BlockPos::new(x, y, z), yaw)));
         }
         self.inventory.lock().await.read_nbt(nbt).await;
         self.load_recipe_book(nbt).await;

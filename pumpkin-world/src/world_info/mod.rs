@@ -77,6 +77,9 @@ pub struct LevelData {
     pub spawn_z: i32,
     // The Yaw rotation of the world spawn.
     pub spawn_angle: f32,
+    // Distinguish an explicit (0, 200, 0) from the generated world placeholder.
+    #[serde(default)]
+    pub pumpkin_custom_spawn: bool,
     #[serde(rename = "version")]
     // The NBT version of the level
     pub nbt_version: i32,
@@ -166,6 +169,7 @@ impl Default for LevelData {
             spawn_y: 200,
             spawn_z: 0,
             spawn_angle: 0.0,
+            pumpkin_custom_spawn: false,
             nbt_version: -1,
             version: Default::default(),
         }

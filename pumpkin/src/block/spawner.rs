@@ -423,9 +423,11 @@ impl World {
                 }
                 let point = BlockPos::new(x, y + 1, z).0.to_f64().add_raw(0.5, 0., 0.5);
                 let info = &self.level.level_info;
-                if (point.x - f64::from(info.spawn_x)).powi(2)
-                    + (point.z - f64::from(info.spawn_z)).powi(2)
-                    < 576.
+                let (sx, sz) = self
+                    .custom_spawn
+                    .load()
+                    .map_or((info.spawn_x, info.spawn_z), |(pos, _)| (pos.0.x, pos.0.z));
+                if (point.x - f64::from(sx)).powi(2) + (point.z - f64::from(sz)).powi(2) < 576.
                     || origin.squared_distance_to_vec(point) > 16384.
                     || players
                         .iter()

@@ -12,6 +12,7 @@ pub mod defaultgamemode;
 mod deop;
 mod difficulty;
 mod effect;
+mod enchant;
 mod experience;
 mod fill;
 mod gamemode;
@@ -32,6 +33,7 @@ mod say;
 mod scoreboard;
 mod seed;
 mod setblock;
+mod spawn;
 mod spawner;
 mod stop;
 mod stopsound;
@@ -42,6 +44,7 @@ mod time;
 mod title;
 mod tps;
 mod weather;
+mod whitelist;
 
 #[must_use]
 pub fn default_dispatcher() -> CommandDispatcher {
@@ -52,6 +55,9 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(list::init_command_tree(), PermissionLvl::Zero);
     dispatcher.register(tps::init_command_tree(), PermissionLvl::Zero);
     // Two
+    dispatcher.register(spawn::personal(), PermissionLvl::Two);
+    dispatcher.register(spawn::global(), PermissionLvl::Two);
+    dispatcher.register(enchant::tree(), PermissionLvl::Two);
     dispatcher.register(kill::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(effect::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(teleport::init_command_tree(), PermissionLvl::Two);
@@ -79,6 +85,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(difficulty::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(gamerule::init_command_tree(), PermissionLvl::Two);
     // Three
+    dispatcher.register(whitelist::tree(), PermissionLvl::Three);
     dispatcher.register_console_only(op::init_command_tree(), PermissionLvl::Three);
     dispatcher.register_console_only(deop::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(kick::init_command_tree(), PermissionLvl::Three);

@@ -325,8 +325,13 @@ impl Player {
             self.client.send_packet_now(&packet).await;
         }
     }
-    pub async fn bed_spawn(&self, w: &World) -> Option<Vector3<f64>> {
-        let head = self.bed.load()?;
+    pub async fn personal_spawn(&self, w: &World) -> Option<(Vector3<f64>, f32)> {
+        let (head, yaw) = self.respawn.load()?;
+        if let Some(yaw) = yaw {
+            return (w.get_block_state(&head).await.ok()?.air
+                && w.get_block_state(&head.up()).await.ok()?.air)
+                .then(|| (head.to_f64(), yaw));
+        }
         if !w.get_block(&head).await.ok()?.name.ends_with("_bed") {
             return None;
         }
@@ -338,7 +343,7 @@ impl Player {
                         && w.get_block_state(&at.up()).await.ok()?.air
                         && w.get_block_state(&at.down()).await.ok()?.is_solid
                     {
-                        return Some(at.0.to_f64().add_raw(0.5, 0., 0.5));
+                        return Some((at.to_f64(), w.spawn_yaw()));
                     }
                 }
             }
@@ -458,7 +463,7 @@ impl Player {
                 if !w.get_block(&head).await.is_ok_and(|other| other.id == b.id) {
                     return true;
                 }
-                if self.bed.swap(Some(head)) != Some(head) {
+                if self.respawn.swap(Some((head, None))) != Some((head, None)) {
                     self.send_system_message_raw(
                         &TextComponent::translate("block.minecraft.set_spawn", []),
                         false,

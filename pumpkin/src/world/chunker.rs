@@ -55,7 +55,7 @@ pub async fn player_join(player: &Arc<Player>) {
         .client
         .send_packet_now(&CSpawnPosition {
             location: pumpkin_util::math::position::BlockPos::floored(spawn.x, spawn.y, spawn.z),
-            angle: world.level.level_info.spawn_angle,
+            angle: world.spawn_yaw(),
         })
         .await;
     log::debug!(

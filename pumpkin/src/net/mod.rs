@@ -951,12 +951,7 @@ impl Client {
         }
 
         let cfg = pumpkin_config::advanced_config();
-        if cfg.whitelist.enabled
-            && !cfg.whitelist.players.iter().any(|value| {
-                value.eq_ignore_ascii_case(&profile.name)
-                    || uuid::Uuid::parse_str(value).ok() == Some(profile.id)
-            })
-        {
+        if !pumpkin_config::whitelist::allows(&profile.name, profile.id) {
             return Some(TextComponent::text(
                 cfg.messages.whitelist.replace("{player}", &profile.name),
             ));

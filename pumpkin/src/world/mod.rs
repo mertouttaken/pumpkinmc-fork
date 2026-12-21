@@ -154,6 +154,7 @@ pub struct World {
     pub tab_list: RwLock<Option<(TextComponent, TextComponent)>>,
     /// World difficulty (`0..=3`) and lock state.
     pub difficulty: std::sync::atomic::AtomicU8,
+    pub(crate) custom_spawn: crossbeam::atomic::AtomicCell<Option<(BlockPos, f32)>>,
     pub difficulty_locked: std::sync::atomic::AtomicBool,
     /// Per-world game rules persisted to `pumpkin-gamerules-v1.json`.
     pub gamerules: std::sync::RwLock<gamerules::GameRules>,
@@ -225,6 +226,11 @@ impl World {
             .ok()
             .filter(|&d| d <= 3)
             .unwrap_or(pumpkin_config::BASIC_CONFIG.default_difficulty.clone() as u8);
+        let info = &level.level_info;
+        let custom_spawn = info.pumpkin_custom_spawn.then_some((
+            BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z),
+            info.spawn_angle,
+        ));
         let saved_difficulty_locked = level.level_info.difficulty_locked;
         Self {
             level: Arc::new(level),
@@ -241,6 +247,7 @@ impl World {
             scoreboard: Mutex::new(scoreboard),
             tab_list: RwLock::new(None),
             difficulty: std::sync::atomic::AtomicU8::new(saved_difficulty),
+            custom_spawn: crossbeam::atomic::AtomicCell::new(custom_spawn),
             difficulty_locked: std::sync::atomic::AtomicBool::new(saved_difficulty_locked),
             gamerules: std::sync::RwLock::new(rules),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
@@ -415,6 +422,13 @@ impl World {
             log::error!("Cannot save gamerules: {err}");
         }
         let mut info = self.level.level_info.clone();
+        if let Some((pos, yaw)) = self.custom_spawn.load() {
+            info.spawn_x = pos.0.x;
+            info.spawn_y = pos.0.y;
+            info.spawn_z = pos.0.z;
+            info.spawn_angle = yaw;
+            info.pumpkin_custom_spawn = true;
+        }
         info.difficulty = self.difficulty.load(Ordering::Relaxed) as i8;
         info.difficulty_locked = self.difficulty_locked.load(Ordering::Relaxed);
         self.worldborder.lock().await.save(&mut info);
@@ -876,6 +890,9 @@ impl World {
     /// Honor an explicit spawn height when the player fits. New worlds use
     /// a placeholder spawn high above terrain, so resolve that to the surface.
     pub async fn world_spawn_position(&self) -> Vector3<f64> {
+        if let Some((pos, _)) = self.custom_spawn.load() {
+            return pos.to_f64();
+        }
         let info = &self.level.level_info;
         let (x, y, z) = (info.spawn_x, info.spawn_y, info.spawn_z);
         let pos = BlockPos::new(x, y, z);
@@ -897,6 +914,12 @@ impl World {
             self.get_top_block(Vector2::new(x, z)).await + 1
         };
         Vector3::new(f64::from(x), f64::from(height), f64::from(z))
+    }
+
+    pub(crate) fn spawn_yaw(&self) -> f32 {
+        self.custom_spawn
+            .load()
+            .map_or(self.level.level_info.spawn_angle, |(_, yaw)| yaw)
     }
 
     /// Gets the y position of the first non air block from the top down
@@ -984,9 +1007,8 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let info = &self.level.level_info;
             let position = self.world_spawn_position().await;
-            let yaw = info.spawn_angle;
+            let yaw = self.spawn_yaw();
             let pitch = 0.0;
 
             (position, yaw, pitch)
@@ -1430,12 +1452,10 @@ impl World {
         player.send_permission_lvl_update().await;
 
         // Teleport
-        let info = &self.level.level_info;
-        let position = match player.bed_spawn(self).await {
-            Some(p) => p,
-            None => self.world_spawn_position().await,
+        let (position, yaw) = match player.personal_spawn(self).await {
+            Some(pair) => pair,
+            None => (self.world_spawn_position().await, self.spawn_yaw()),
         };
-        let yaw = info.spawn_angle;
         let pitch = 0.0;
 
         log::debug!("Sending player teleport to {}", player.gameprofile.name);

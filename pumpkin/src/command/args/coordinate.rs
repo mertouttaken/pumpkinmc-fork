@@ -57,7 +57,7 @@ impl<const IS_Y: bool> MaybeRelativeBlockCoordinate<IS_Y> {
     pub fn into_absolute(self, origin: Option<f64>) -> Option<i32> {
         let abs = match self {
             Self::Absolute(v) => v,
-            Self::Relative(offset) => origin?.floor() as i32 + offset,
+            Self::Relative(offset) => (origin?.floor() as i32).checked_add(offset)?,
         };
 
         // TODO

@@ -21,8 +21,8 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 3 | Workstations and interactive blocks including lecterns and campfires | Initial implementation, gameplay verification pending |
 | 4 | Items, directional shields, dispenser projectiles and combat | Initial implementation, grouped review and gameplay verification pending |
 | 5 | Mob behavior, weather, lightning and potion triggers | Initial implementation, grouped review and gameplay verification pending |
-| 6 | Trial Chambers mechanics | Pending |
-| 7 | 4 missing commands listed below | Pending |
+| 6 | Trial Chambers mechanics | Skipped for Skyblock |
+| 7 | Four administration commands | Initial implementation, grouped review and gameplay verification pending |
 
 ### Phase 1 implementation and verification scope
 
@@ -130,7 +130,9 @@ The sidecar stores fork-specific device data. Importing existing vanilla block e
 
 ## 3. Trial Chambers and item mechanics
 
-### Remaining Trial Chambers work (phase 6)
+### Trial Chambers (phase 6, skipped)
+
+The Skyblock project skips this phase. The table records the deferred features for reference. No trial encounters or alternative Heavy Core source were added in phase 7.
 
 | Feature | Missing 1.21.4 Vanilla Behavior | Target Code Location |
 | :--- | :--- | :--- |
@@ -146,7 +148,7 @@ The sidecar stores fork-specific device data. Importing existing vanilla block e
 | Dispensers | Launch arrows, eggs, snowballs, wind and fire charges, splash and lingering potions, experience bottles and fireworks along the facing direction. Droppers retain ordinary item transfer and ejection. | `block/blocks/redstone/dispenser.rs`, `entity/shots.rs`, `entity/use_item.rs` |
 | Wolf armor | The owner can equip a tamed adult wolf, repair damaged armor on a sitting wolf with armadillo scutes, or remove armor with shears. Damage uses the wolf armor bypass tag. Equipment and wear persist with the wolf. | `entity/animals.rs`, `entity/mob/mod.rs`, `entity/persistence.rs` |
 | Brush | Ten strokes over 100 ticks update dust and show the reward. Completion replaces suspicious sand or gravel, drops one item and wears the brush. Aim, reach, tool and block state are checked during use. | `entity/use_item.rs` |
-| Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. The existing village check starts a 600-tick Raid Omen countdown. Milk cancels it. Raid creation follows on the next raid update. Trial Omen belongs to phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
+| Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. The existing village check starts a 600-tick Raid Omen countdown. Milk cancels it. Raid creation follows on the next raid update. Trial Omen was deferred with phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
 | Goat horn and spyglass | Registered horn sounds use a 256-block range and a 140-tick cooldown. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
 | Chorus fruit | Up to 16 attempts to find clear space on solid ground inside the border in loaded chunks. Includes teleport sounds and a 20-tick cooldown. | `entity/use_item.rs` |
 
@@ -180,15 +182,20 @@ For that pass, check shields from the front and rear immediately after raising a
 
 ---
 
-## 5. Missing Vanilla Commands
-*(Excluding `/execute`, `/clone`, `/data`, `/locate`, and explicitly removed commands.)*
+## 5. Administration commands (phase 7)
 
-| Command          | Vanilla Purpose                                                                     |
-| :--------------- | :---------------------------------------------------------------------------------- |
-| `/enchant`       | Apply an enchantment directly to a target's held item.                              |
-| `/spawnpoint`    | Set individual player respawn coordinates and angle.                                |
-| `/setworldspawn` | Set the global world spawn point and angle.                                         |
-| `/whitelist`     | Manage server allowlist (`on`, `off`, `list`, `add`, `remove`, `reload`).           |
+| Command | OP level | Behavior |
+| --- | --- | --- |
+| `/enchant <targets> <enchantment> [level]` | 2 | Apply a compatible enchantment to selected online players' main-hand items. The default level is 1. Reject invalid levels, duplicate enchantments and conflicts. Accept names with or without the `minecraft:` prefix. |
+| `/spawnpoint [targets] [x y z] [angle]` | 2 | Default to the sender and their position. Persist forced coordinates and yaw in player NBT. A later bed interaction replaces the forced spawn. Blocked personal spawn points fall back to world spawn. |
+| `/setworldspawn [x y z] [angle]` | 2 | Update the main world's spawn, notify connected clients and persist it with level data on shutdown. Select an open, supported location on the island. The command does not create a platform. |
+| `/whitelist on\|off\|list\|reload\|add <entry>\|remove <entry>` | 3 | Manage names and UUIDs in the whitelist section of `config/features.toml`. Changes affect subsequent logins. Reload only refreshes the whitelist. Existing sessions stay connected. |
+
+Both spawn commands accept relative block coordinates and relative yaw from players. Console callers must provide absolute coordinates and explicit targets for personal spawns. The project supports a single gameplay world.
+
+Player commands can be cancelled by blocking handlers for `PlayerCommandPreprocessEvent` or `PlayerCommandSendEvent`. Local console input uses `ServerCommandEvent`. RCON and direct dispatcher calls bypass those input events. Permission checks still run in the dispatcher.
+
+Pending verification covers item synchronization, mixed targets, bed replacement, blocked personal spawns, compass updates, restart persistence, whitelist reload after invalid edits, and plugin cancellation before side effects.
 
 ---
 

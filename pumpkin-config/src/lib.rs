@@ -368,7 +368,9 @@ impl HopperConfig {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
+pub mod whitelist;
+
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default)]
 pub struct Whitelist {
     pub enabled: bool,

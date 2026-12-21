@@ -90,6 +90,37 @@ fn put(s: &mut ItemStack, levels: BTreeMap<usize, u8>) {
     }
     set(s, id, bytes);
 }
+pub(crate) fn apply_command_enchantment(
+    stack: &mut ItemStack,
+    name: &str,
+    level: u8,
+) -> Result<(), &'static str> {
+    let id = SYNCED_REGISTRIES
+        .enchantment
+        .get_index_of(name)
+        .ok_or("Unknown enchantment")?;
+    let rule = &RULES[name];
+    if level == 0 || u64::from(level) > rule["max_level"].as_u64().unwrap_or(0) {
+        return Err("Invalid enchantment level");
+    }
+    if !rule["supported_items"]
+        .as_str()
+        .is_some_and(|tag| tagged("item", tag, stack.item.registry_key))
+    {
+        return Err("Enchantment not supported by the held item");
+    }
+    let mut levels: BTreeMap<_, _> = entries(stack, 10).collect();
+    if levels
+        .keys()
+        .any(|&k| k == id || conflict(key(k), name) || conflict(name, key(k)))
+    {
+        return Err("Enchantment already present or incompatible");
+    }
+    levels.insert(id, level);
+    put(stack, levels);
+    Ok(())
+}
+
 fn penalty(s: &ItemStack) -> u32 {
     var(&mut data(s, 17))
         .unwrap_or_default()
