@@ -30,6 +30,7 @@ pub struct MenuState {
 }
 #[derive(Default)]
 struct Local {
+    selection: super::cutting::Selection,
     name: Option<String>,
     trader: Option<i32>,
     trader_uuid: Option<uuid::Uuid>,
@@ -52,7 +53,7 @@ pub(super) fn var(out: &mut Vec<u8>, mut value: usize) {
     }
     out.push(value as u8);
 }
-pub(super) fn string(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn string(out: &mut Vec<u8>, s: &str) {
     var(out, s.len());
     out.extend_from_slice(s.as_bytes());
 }
@@ -523,6 +524,16 @@ impl Player {
     }
     pub(super) async fn refresh_special(&self, menu: &mut Box<dyn Container>) {
         match *menu.window_type() {
+            W::Stonecutter | W::Loom => {
+                let selected = self
+                    .menus
+                    .local
+                    .lock()
+                    .await
+                    .selection
+                    .refresh(&mut **menu, None);
+                self.property(0, selected).await;
+            }
             W::Anvil | W::Grindstone => {
                 let grind = *menu.window_type() == W::Grindstone;
                 let name = self.menus.local.lock().await.name.clone();
@@ -695,6 +706,34 @@ impl Player {
         }
     }
 
+    pub(crate) async fn workstation_button(&self, server: &Server, button: i32) -> bool {
+        let Some(view) = self.get_open_container(server).await else {
+            return false;
+        };
+        let mut menu = view.lock().await;
+        let kind = *menu.window_type();
+        if kind == W::Lectern {
+            let book = menu.all_slots_ref()[0].cloned();
+            drop(menu);
+            if let Some(book) = book {
+                self.lectern_button(server, button, &book).await;
+            }
+            return true;
+        }
+        if !matches!(kind, W::Stonecutter | W::Loom) {
+            return false;
+        }
+        let selected = self
+            .menus
+            .local
+            .lock()
+            .await
+            .selection
+            .refresh(&mut **menu, Some(button as usize));
+        self.property(0, selected).await;
+        self.set_container_content(Some(&mut menu)).await;
+        true
+    }
     pub(super) async fn special_click(
         &self,
         menu: &mut Box<dyn Container>,
@@ -704,12 +743,50 @@ impl Player {
         let kind = *menu.window_type();
         if !matches!(
             kind,
-            W::Grindstone | W::Anvil | W::Merchant | W::Crafter3x3 | W::Beacon
+            W::Stonecutter
+                | W::Loom
+                | W::Grindstone
+                | W::Anvil
+                | W::Merchant
+                | W::Crafter3x3
+                | W::Beacon
         ) {
             return false;
         }
-        let output = matches!(kind, W::Merchant | W::Grindstone | W::Anvil)
-            && matches!(click.slot, Target::Normal(2));
+        let cutting = matches!(kind, W::Stonecutter | W::Loom);
+        let result_index = match kind {
+            W::Stonecutter => 1,
+            W::Loom => 3,
+            _ => 2,
+        };
+        let output = (cutting || matches!(kind, W::Merchant | W::Grindstone | W::Anvil))
+            && matches!(click.slot,Target::Normal(i) if i==result_index);
+        if cutting
+            && let Target::Normal(i) = click.slot
+            && i < result_index
+        {
+            let invalid = match &click.click_type {
+                ClickType::MouseClick(_) => self
+                    .carried_item
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|s| !super::cutting::accepts(kind, i, s)),
+                ClickType::KeyClick(key) => self
+                    .inventory
+                    .lock()
+                    .await
+                    .get_slot(key_slot(key))
+                    .is_ok_and(|s| {
+                        s.as_ref()
+                            .is_some_and(|s| !super::cutting::accepts(kind, i, s))
+                    }),
+                _ => false,
+            };
+            if invalid {
+                return true;
+            }
+        }
         if !matches!(click.click_type, ClickType::MouseClick(_)) && !output {
             let size = menu.all_slots_ref().len();
             // The lower 36 slots belong to the player. Never route quick moves
@@ -727,7 +804,16 @@ impl Player {
                     let src = index - size;
                     if let Some(mut stack) = items[src].take() {
                         let mut inserted = false;
-                        if matches!(kind, W::Anvil | W::Grindstone) {
+                        if cutting {
+                            let slots = menu.all_slots();
+                            if let Some(i) = (0..result_index).find(|&i| {
+                                slots[i].is_none() && super::cutting::accepts(kind, i, &stack)
+                            }) {
+                                *slots[i] = Some(stack.clone());
+                                stack.item_count = 0;
+                                inserted = true;
+                            }
+                        } else if matches!(kind, W::Anvil | W::Grindstone) {
                             let slots = menu.all_slots();
                             if let Some(target) = slots.iter().take(2).position(|s| s.is_none()) {
                                 *slots[target] = Some(stack.clone());
@@ -811,7 +897,7 @@ impl Player {
             }
             return true;
         }
-        if slot != 2 {
+        if slot != result_index {
             return false;
         }
         if !matches!(
@@ -822,7 +908,7 @@ impl Player {
         }
         self.refresh_special(menu).await;
         let slots = menu.all_slots();
-        let Some(result) = slots[2].clone() else {
+        let Some(mut result) = slots[result_index].clone() else {
             return true;
         };
         if kind == W::Merchant {
@@ -850,6 +936,7 @@ impl Player {
         let mut cursor = self.carried_item.lock().await;
         let mut items = None;
         let mut target = None;
+        let mut crafts = 1u8;
         match &click.click_type {
             ClickType::ShiftClick => {
                 let mut next = inv
@@ -859,6 +946,22 @@ impl Player {
                     .collect::<Vec<_>>();
                 if !super::recipes::insert(&mut next, result.clone()) {
                     return true;
+                }
+                if cutting {
+                    let max = slots[..if kind == W::Loom { 2 } else { 1 }]
+                        .iter()
+                        .map(|s| s.as_ref().map_or(0, |s| s.item_count))
+                        .min()
+                        .unwrap_or(0);
+                    while crafts < max {
+                        // A failed insert can move a partial stack. Commit only complete crafts.
+                        let mut candidate = next.clone();
+                        if !super::recipes::insert(&mut candidate, result.clone()) {
+                            break;
+                        }
+                        next = candidate;
+                        crafts += 1;
+                    }
                 }
                 items = Some(next);
             }
@@ -870,10 +973,32 @@ impl Player {
                 target = Some(index);
             }
             ClickType::MouseClick(_) if cursor.is_none() => {}
+            ClickType::MouseClick(_) if cutting => {
+                let Some(existing) = cursor.as_ref().filter(|s| **s == result) else {
+                    return true;
+                };
+                let Some(count) = result
+                    .item_count
+                    .checked_add(existing.item_count)
+                    .filter(|&n| n <= result.item.components.max_stack_size)
+                else {
+                    return true;
+                };
+                result.item_count = count;
+            }
             _ => return true,
         }
         let mut refund = 0;
-        if matches!(kind, W::Anvil | W::Grindstone) {
+        if cutting {
+            for i in 0..if kind == W::Loom { 2 } else { 1 } {
+                if let Some(stack) = slots[i].as_mut() {
+                    stack.item_count -= crafts;
+                    if stack.item_count == 0 {
+                        *slots[i] = None;
+                    }
+                }
+            }
+        } else if matches!(kind, W::Anvil | W::Grindstone) {
             let creative = self.gamemode.load() == GameMode::Creative;
             let mut local = self.menus.local.lock().await;
             let Some(plan) = crate::entity::enchanting::repair(

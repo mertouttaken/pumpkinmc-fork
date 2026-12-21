@@ -136,6 +136,7 @@ impl PumpkinError for GetBlockError {
 pub struct World {
     pub spawners: Mutex<crate::block::spawner::Spawners>,
     pub maps: Mutex<Vec<crate::entity::maps::Chart>>,
+    pub(crate) devices: crate::block::interactive::Devices,
     pub signs: Mutex<crate::block::fixtures::Signs>,
     pub(crate) container_id: Arc<std::sync::atomic::AtomicU32>,
     pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
@@ -229,6 +230,7 @@ impl World {
             spawners: Mutex::new(
                 crate::block::spawner::load().expect("Cannot load spawners safely"),
             ),
+            devices: crate::block::interactive::Devices::load(&world_path),
             signs: Default::default(),
             container_id: Default::default(),
             open_containers: Default::default(),
@@ -392,6 +394,9 @@ impl World {
             log::error!("Cannot save signs: {e}");
         }
         let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        if let Err(err) = self.devices.save(&world_path) {
+            log::error!("Cannot save interactive blocks: {err}");
+        }
         if let Err(err) = self.scoreboard.lock().await.save(&world_path) {
             log::error!("Cannot save scoreboard state: {err}");
         }
@@ -621,6 +626,7 @@ impl World {
         }
 
         self.tick_furnaces().await;
+        self.tick_devices().await;
         self.tick_brewing(server).await;
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
@@ -809,7 +815,9 @@ impl World {
                                 continue;
                             }
                             if let Some(block) = Block::from_state_id(state_id)
-                                && self.block_registry.get_pumpkin_block(&block).is_some()
+                                && (block.name.contains("copper")
+                                    || matches!(block.name, "bee_nest" | "beehive" | "conduit")
+                                    || self.block_registry.get_pumpkin_block(&block).is_some())
                             {
                                 let x = (idx & 0xF) as i32;
                                 let z = ((idx >> 4) & 0xF) as i32;
@@ -839,6 +847,12 @@ impl World {
             }
             if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block) {
                 pumpkin_block.random_tick(&block, self, &pos).await;
+            }
+            if matches!(block.name, "beehive" | "bee_nest" | "conduit") {
+                self.discover_device(pos, block.name).await;
+            }
+            if block.name.contains("copper") {
+                crate::block::structures::oxidize(self, &block, pos).await;
             }
         }
     }
@@ -1905,6 +1919,12 @@ impl World {
         chunk.dirty = true;
         self.invalidate_chunk_cache(chunk_pos);
 
+        let old_block = Block::from_state_id(replaced_block_state_id);
+        let new_block = Block::from_state_id(block_state_id);
+        let released = old_block
+            .as_ref()
+            .zip(new_block.as_ref())
+            .and_then(|(old, new)| self.devices.replace(*position, old, new));
         chunk.blocks.set_block(relative, block_state_id);
         let mut changes = self.unsent_block_changes.lock().await;
         changes.insert(*position, block_state_id);
@@ -1922,10 +1942,10 @@ impl World {
         drop(changes);
         drop(chunk);
 
-        let Some(old_block) = Block::from_state_id(replaced_block_state_id) else {
+        let Some(old_block) = old_block else {
             return (replaced_block_state_id, true);
         };
-        let Some(new_block) = Block::from_state_id(block_state_id) else {
+        let Some(new_block) = new_block else {
             return (replaced_block_state_id, true);
         };
 
@@ -1937,6 +1957,9 @@ impl World {
             self.unsent_light_chunks.lock().await.insert(chunk_pos);
         }
 
+        if let Some(contents) = released {
+            contents.spill(self, *position).await;
+        }
         if old_block != new_block {
             self.admin.write().await.blocks.remove(position);
             if old_block.name == "spawner" {

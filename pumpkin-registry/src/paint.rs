@@ -8,6 +8,6 @@ pub struct Painting {
     //  title: Option<TextComponent<'static>>,
     //  #[serde(skip_serializing_if = "Option::is_none")]
     //  author: Option<TextComponent<'static>>,
-    height: i32,
-    width: i32,
+    pub height: i32,
+    pub width: i32,
 }

@@ -54,6 +54,7 @@ pub fn has_comparator_output(name: &str) -> bool {
             | "composter"
             | "cake"
             | "jukebox"
+            | "decorated_pot"
             | "lectern"
             | "chiseled_bookshelf"
             | "bee_nest"
@@ -384,11 +385,7 @@ async fn read_analog_signal(
         } else {
             0
         }),
-        "lectern" => Some(if prop(block, state_id, "has_book") == "true" {
-            15
-        } else {
-            0
-        }),
+        "lectern" | "decorated_pot" => Some(world.devices.signal(*pos)),
         "chiseled_bookshelf" => {
             let mut count = 0u8;
             for i in 0..6 {

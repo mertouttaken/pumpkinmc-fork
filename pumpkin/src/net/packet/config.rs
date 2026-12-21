@@ -146,13 +146,10 @@ impl Client {
         ];
         if core {
             tags.push(RegistryKey::Enchantment);
+            tags.push(RegistryKey::BannerPattern);
         }
-        self.send_control(&CUpdateTags::new(&tags, |name| {
-            pumpkin_registry::SYNCED_REGISTRIES
-                .enchantment
-                .get_index_of(name)
-        }))
-        .await;
+        self.send_control(&CUpdateTags::new(&tags, crate::net::dynamic_tag_id))
+            .await;
         // We are done with configuring
         log::debug!("Finished config");
         self.send_control(&CFinishConfig).await;

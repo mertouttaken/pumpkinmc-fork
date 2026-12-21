@@ -65,6 +65,9 @@ impl Player {
             Some("cartography_table") => {
                 TextComponent::translate("container.cartography_table", [])
             }
+            Some("stonecutter") => TextComponent::translate("container.stonecutter", []),
+            Some("loom") => TextComponent::translate("container.loom", []),
+            Some("lectern") => TextComponent::translate("container.lectern", []),
             Some("smoker") => TextComponent::translate("container.smoker", []),
             Some("blast_furnace") => TextComponent::translate("container.blast_furnace", []),
             Some("dispenser") => TextComponent::translate("container.dispenser", []),
@@ -115,11 +118,15 @@ impl Player {
             0
         };
 
+        let lectern = container
+            .as_ref()
+            .is_some_and(|m| *m.window_type() == WindowType::Lectern);
         let container = OptionallyCombinedContainer::new(&mut inventory, container);
 
         let slots: Vec<Slot> = container
             .all_slots_ref()
             .into_iter()
+            .take(if lectern { 1 } else { usize::MAX })
             .map(Slot::from)
             .collect();
 
@@ -281,6 +288,12 @@ impl Player {
                 }
                 return Ok(());
             }
+        }
+        if let Some(menu) = opened_container.as_deref_mut()
+            && *menu.window_type() == WindowType::Lectern
+        {
+            self.set_container_content(Some(menu)).await;
+            return Ok(());
         }
         let mut used = false;
         if let Some(menu) = opened_container.as_deref_mut()
@@ -895,6 +908,9 @@ impl Player {
         // Iterate directly over container slots to modify them in place'
 
         let output = match container.window_type() {
+            WindowType::Stonecutter => Some(1),
+            WindowType::Loom => Some(3),
+            WindowType::Lectern => Some(0),
             WindowType::Merchant
             | WindowType::Grindstone
             | WindowType::Anvil

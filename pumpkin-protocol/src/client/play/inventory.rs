@@ -50,6 +50,7 @@ pub struct CRecipeInputs<'a> {
     pub count: VarInt,
     pub sets: &'a [u8],
     pub stonecutting: VarInt,
+    pub cuts: &'a [u8],
 }
 
 #[derive(serde::Serialize)]

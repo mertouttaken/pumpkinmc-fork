@@ -995,7 +995,15 @@ pub enum EncryptionError {
     AlreadyEncrypted,
 }
 
+pub(crate) mod cutting;
 pub(crate) mod extra_play;
 pub(crate) mod menus;
+fn dynamic_tag_id(reg: &pumpkin_data::tag::RegistryKey, name: &str) -> Option<usize> {
+    let registry = &*pumpkin_registry::SYNCED_REGISTRIES;
+    match reg {
+        pumpkin_data::tag::RegistryKey::BannerPattern => registry.banner_pattern.get_index_of(name),
+        _ => registry.enchantment.get_index_of(name),
+    }
+}
 pub(crate) mod recipes;
 pub(crate) mod workstations;

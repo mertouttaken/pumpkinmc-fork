@@ -267,6 +267,20 @@ impl World {
                 .map(|(pos, data)| (*pos, data.clone()))
                 .collect()
         };
+        for (pos, data) in self.devices.campfires(chunk_pos) {
+            if let Ok((block, state)) = self.get_block_and_block_state(&pos).await
+                && block.name.ends_with("campfire")
+                && let Some(kind) = state.block_entity_type
+            {
+                out.push(ChunkBlockEntity {
+                    local_x: (pos.0.x & 15) as u8,
+                    local_z: (pos.0.z & 15) as u8,
+                    y: pos.0.y as i16,
+                    kind: VarInt(kind as i32),
+                    data,
+                });
+            }
+        }
         for (pos, data) in admin_entries {
             if let Ok(state) = self.get_block_state(&pos).await
                 && let Some(kind) = state.block_entity_type
@@ -368,15 +382,12 @@ impl Player {
             RegistryKey::Item,
             RegistryKey::EntityType,
             RegistryKey::Enchantment,
+            RegistryKey::BannerPattern,
         ];
         self.client
             .enqueue_packet(&CPlayUpdateTags {
                 tags: &tags,
-                enchantment_id: |name| {
-                    pumpkin_registry::SYNCED_REGISTRIES
-                        .enchantment
-                        .get_index_of(name)
-                },
+                registry_id: super::dynamic_tag_id,
             })
             .await;
     }

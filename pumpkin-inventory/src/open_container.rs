@@ -352,6 +352,9 @@ menu!(Enchanting, Enchantment, 2);
 menu!(Beacon, Beacon, 1);
 menu!(Anvil, Anvil, 3);
 menu!(Grindstone, Grindstone, 3);
+menu!(Stonecutter, Stonecutter, 2);
+menu!(Loom, Loom, 4);
+menu!(Lectern, Lectern, 1);
 menu!(Merchant, Merchant, 3);
 #[derive(Default)]
 pub struct Crafter {

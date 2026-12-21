@@ -377,6 +377,7 @@ impl ProjectileEffects {
         {
             return;
         }
+        crate::block::structures::clean_copper(w, BlockPos::floored(pos.x, pos.y, pos.z)).await;
         let bolt = w.create_entity(pos, EntityType::LIGHTNING_BOLT);
         w.broadcast_packet_all(&bolt.create_spawn_packet()).await;
         w.play_sound(
@@ -523,6 +524,22 @@ impl EntityBase for Shot {
                 break;
             };
             if !state.collision_shapes.is_empty() {
+                if pumpkin_data::block::Block::from_state_id(state.id)
+                    .is_some_and(|b| b.name == "decorated_pot")
+                    && (player_owned
+                        || w.gamerules
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .mob_griefing)
+                {
+                    w.break_if_unchanged(
+                        &BlockPos::floored(next.x, next.y, next.z),
+                        None,
+                        crate::world::BlockFlags::NOTIFY_ALL,
+                        Some(state.id),
+                    )
+                    .await;
+                }
                 let at = BlockPos::floored(next.x, next.y, next.z);
                 if (self.effects.flame || self.effects.channeling)
                     && let Ok(b) = w.get_block(&at).await

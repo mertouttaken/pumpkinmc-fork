@@ -236,6 +236,29 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
                 var!(i32::MAX as u32);
             }
         }
+        54 => {
+            if byte!() != 0 {
+                for _ in 0..var!(32767) {
+                    byte!();
+                }
+                for _ in 0..8 {
+                    byte!();
+                }
+            }
+            byte!();
+        }
+        59 => {
+            for _ in 0..var!(256) {
+                if var!(65535) == 0 {
+                    for _ in 0..2 {
+                        for _ in 0..var!(32767) {
+                            byte!();
+                        }
+                    }
+                }
+                var!(15);
+            }
+        }
         55 | 56 => {
             let count = if id == 56 {
                 var!(255);

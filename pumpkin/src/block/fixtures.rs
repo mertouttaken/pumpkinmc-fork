@@ -130,6 +130,25 @@ pub async fn placement(
     let mut result = id;
     let mut other = None;
     match b.name {
+        "pointed_dripstone" => {
+            let down = face == D::Down;
+            let support = if down { pos.up() } else { pos.down() };
+            if !w
+                .get_block_and_block_state(&support)
+                .await
+                .is_ok_and(|(b, s)| s.is_solid || b.name == "pointed_dripstone")
+            {
+                return None;
+            }
+            result = state(
+                b,
+                id,
+                &[("vertical_direction", if down { "down" } else { "up" })],
+            );
+        }
+        "lectern" | "bee_nest" | "beehive" | "decorated_pot" | "stonecutter" | "loom" => {
+            result = state(b, id, &[("facing", &front)])
+        }
         n if n.ends_with("shulker_box") => result = state(b, id, &[("facing", &facing(face))]),
         name if name.ends_with("_bed") => {
             let head = pos.offset(look.to_offset());
@@ -170,6 +189,25 @@ pub async fn placement(
             result = state(b, id, &[("facing", &front)])
         }
         _ => {}
+    }
+    if matches!(
+        b.name,
+        "conduit"
+            | "scaffolding"
+            | "pointed_dripstone"
+            | "decorated_pot"
+            | "campfire"
+            | "soul_campfire"
+    ) {
+        let wet = w.get_block_state_id(&pos).await.ok()? == Block::WATER.default_state_id;
+        result = state(
+            b,
+            result,
+            &[("waterlogged", if wet { "true" } else { "false" })],
+        );
+        if wet && b.name.ends_with("campfire") {
+            result = state(b, result, &[("lit", "false")]);
+        }
     }
     Some((result, other))
 }

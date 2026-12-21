@@ -1570,6 +1570,15 @@ impl Player {
         }
         if !sneaking || held_item.is_none() {
             if self
+                .interactive_use(server, world, &block, location, held_item.as_ref(), slot_id)
+                .await
+            {
+                return Ok(());
+            }
+            if self.open_cutting(server, &block, location).await {
+                return Ok(());
+            }
+            if self
                 .use_fixture(world, server, &block, location, held_item.as_ref(), slot_id)
                 .await
             {
@@ -1839,6 +1848,10 @@ impl Player {
         }
         if crate::entity::riding::vehicle(stack.item.registry_key) {
             self.place_vehicle(slot_id, &stack, Some(location)).await;
+            return Ok(());
+        }
+        if stack.item.registry_key == "painting" {
+            self.place_painting(location, face, slot_id, &stack).await;
             return Ok(());
         }
         if crate::entity::animals::frame(stack.item.registry_key) {
@@ -2126,6 +2139,9 @@ impl Player {
                             | "chipped_anvil"
                             | "damaged_anvil"
                             | "grindstone"
+                            | "loom"
+                            | "stonecutter"
+                            | "lectern"
                             | "beacon"
                             | "smithing_table"
                             | "cartography_table"
@@ -2167,6 +2183,9 @@ impl Player {
                             | "chipped_anvil"
                             | "damaged_anvil"
                             | "grindstone"
+                            | "loom"
+                            | "stonecutter"
+                            | "lectern"
                     )
                 }) || view.get_block().is_none()
                 {

@@ -62,6 +62,7 @@ impl ServerPlayerData {
 
         // Save to disk
         self.storage.save_player_data(&player.gameprofile.id, nbt)?;
+        player.world().await.devices.checkpoint();
 
         Ok(())
     }
@@ -94,6 +95,8 @@ impl ServerPlayerData {
                         );
                     }
                 }
+                drop(players);
+                world.devices.checkpoint();
             }
 
             log::debug!("Periodic player data save completed");

@@ -161,6 +161,13 @@ impl World {
             entity
                 .spawn_data
                 .store(s.face, std::sync::atomic::Ordering::Relaxed);
+            if n == "painting" {
+                let face = pumpkin_world::block::BlockDirection::try_from(s.face)
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                if !super::animals::painting_bounds(&entity, s.rotation as usize, face) {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+            }
             let target = mob::from_entity(entity).await;
             let m = target.mob().ok_or(ErrorKind::InvalidData)?;
             m.living_entity.health.store(s.health);
@@ -253,6 +260,13 @@ impl MobEntity {
             if let Some(armor) = &self.ride.lock().await.armor {
                 equipment.push((EquipmentSlot::Body, Slot::from(armor)));
             }
+        } else if n == "painting" {
+            meta(
+                &mut buf,
+                8,
+                MetaDataType::PaintingVariant,
+                pumpkin_protocol::codec::var_int::VarInt(a.rotation + 1),
+            );
         } else if super::animals::frame(n) {
             meta(
                 &mut buf,

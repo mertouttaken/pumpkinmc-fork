@@ -265,7 +265,13 @@ impl Player {
         if self.world().await.get_block(&feet).await.is_ok_and(|b| {
             matches!(
                 b.name,
-                "water" | "bubble_column" | "powder_snow" | "ladder" | "vine" | "cobweb"
+                "water"
+                    | "bubble_column"
+                    | "powder_snow"
+                    | "ladder"
+                    | "scaffolding"
+                    | "vine"
+                    | "cobweb"
             )
         }) {
             return;

@@ -16,6 +16,8 @@ use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Default)]
 pub struct Animal {
+    pub(crate) angry_at: Option<(i32, u16)>,
+    pub(crate) nectar: bool,
     pub(crate) ai_ticks: u32,
     pub(crate) panic: u8,
     pub(crate) roam: Option<(pumpkin_util::math::vector3::Vector3<f64>, u8)>,
@@ -225,6 +227,9 @@ impl Player {
             return;
         }
         animal.last = Some((self.entity_id(), tick));
+        if name == "painting" {
+            return;
+        }
         if frame(name) {
             if animal.gear[0].is_some() {
                 animal.rotation = (animal.rotation + 1) % 8;
@@ -649,7 +654,7 @@ impl MobEntity {
 }
 
 pub fn frame(n: &str) -> bool {
-    matches!(n, "item_frame" | "glow_item_frame")
+    matches!(n, "item_frame" | "glow_item_frame" | "painting")
 }
 async fn frame_item(e: &super::Entity, a: &Animal) {
     let slot = pumpkin_protocol::codec::slot::Slot::from(a.gear[0].as_ref());
@@ -662,7 +667,7 @@ impl Player {
         if !matches!(
             self.gamemode.load(),
             GameMode::Survival | GameMode::Creative
-        ) || e.pos.load().squared_distance_to_vec(self.position()) > 25.
+        ) || e.bounding_box.load().squared_magnitude(self.position()) > 25.
         {
             return;
         }
@@ -735,5 +740,185 @@ impl Player {
         let t = mob::from_type(kind, pos, &w).await;
         t.get_entity().spawn_data.store(face as i32, Relaxed);
         w.spawn_entity(t).await;
+    }
+}
+
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_world::block::BlockDirection;
+fn tiles(center: Vector3<f64>, face: BlockDirection, width: i32, height: i32) -> Vec<BlockPos> {
+    let side = face.rotate_clockwise().opposite().to_offset();
+    let mut cells = Vec::new();
+    for i in 0..width {
+        let offset = f64::from(2 * i + 1 - width) * 0.5;
+        for j in 0..height {
+            cells.push(BlockPos::floored(
+                center.x + offset * f64::from(side.x),
+                center.y + f64::from(2 * j + 1 - height) * 0.5,
+                center.z + offset * f64::from(side.z),
+            ));
+        }
+    }
+    cells
+}
+pub(super) fn painting_bounds(e: &super::Entity, index: usize, face: BlockDirection) -> bool {
+    let Some((_, v)) = pumpkin_registry::SYNCED_REGISTRIES
+        .painting_variant
+        .get_index(index)
+    else {
+        return false;
+    };
+    if !face.is_horizontal() {
+        return false;
+    }
+    let pos = e.pos.load();
+    let half = f64::from(v.width) / 2.;
+    let (x, z) = if face.to_offset().x == 0 {
+        (half, 1. / 32.)
+    } else {
+        (1. / 32., half)
+    };
+    e.bounding_box.store(
+        pumpkin_util::math::boundingbox::BoundingBox::new(pos, pos).expand(
+            x,
+            f64::from(v.height) / 2.,
+            z,
+        ),
+    );
+    true
+}
+pub(super) async fn painting_supported(
+    w: &Arc<crate::world::World>,
+    m: &MobEntity,
+    face: BlockDirection,
+) -> bool {
+    let index = m.animal.lock().await.rotation as usize;
+    let Some((_, v)) = pumpkin_registry::SYNCED_REGISTRIES
+        .painting_variant
+        .get_index(index)
+    else {
+        return false;
+    };
+    for at in tiles(m.living_entity.entity.pos.load(), face, v.width, v.height) {
+        if w.get_block_state(&at.offset(face.opposite().to_offset()))
+            .await
+            .is_ok_and(|s| s.collision_shapes.is_empty())
+            || w.get_block_state(&at)
+                .await
+                .is_ok_and(|s| !s.collision_shapes.is_empty())
+        {
+            return false;
+        }
+    }
+    true
+}
+use std::sync::Arc;
+impl Player {
+    pub async fn place_painting(
+        &self,
+        loc: BlockPos,
+        face: BlockDirection,
+        slot: usize,
+        s: &ItemStack,
+    ) {
+        if !face.is_horizontal()
+            || !matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            return;
+        }
+        let w = self.world().await;
+        let d = face.to_offset();
+        let at = loc.offset(d);
+        let base =
+            at.0.to_f64()
+                .add_raw(0.5, 0.5, 0.5)
+                .sub(&d.to_f64().multiply(0.46875, 0.46875, 0.46875));
+        let side = face.rotate_clockwise().opposite().to_offset().to_f64();
+        let variants = &pumpkin_registry::SYNCED_REGISTRIES.painting_variant;
+        let allowed = pumpkin_data::tag::get_tag_values(
+            pumpkin_data::tag::RegistryKey::PaintingVariant,
+            "minecraft:placeable",
+        )
+        .unwrap_or_default();
+        let nearby = w
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|e| {
+                frame(e.get_entity().entity_type.resource_name)
+                    && e.get_entity().pos.load().squared_distance_to_vec(base) < 100.
+                    && e.get_entity().spawn_data.load(Relaxed) == face as i32
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut blocked = std::collections::HashSet::new();
+        for e in nearby {
+            if e.get_entity().entity_type.resource_name == "painting"
+                && let Some(m) = e.mob()
+                && let Some((_, v)) = variants.get_index(m.animal.lock().await.rotation as usize)
+            {
+                blocked.extend(tiles(e.get_entity().pos.load(), face, v.width, v.height));
+            } else {
+                blocked.insert(e.get_entity().block_pos.load());
+            }
+        }
+        let mut choices = Vec::new();
+        let mut best = 0;
+        let mut valid = std::collections::HashMap::new();
+        'variant: for (i, (name, v)) in variants.iter().enumerate() {
+            let area = v.width * v.height;
+            if area < best || !allowed.contains(&name.as_str()) {
+                continue;
+            }
+            let dx = if v.width % 2 == 0 { 0.5 } else { 0. };
+            let center = base.add_raw(
+                dx * side.x,
+                if v.height % 2 == 0 { 0.5 } else { 0. },
+                dx * side.z,
+            );
+            for cell in tiles(center, face, v.width, v.height) {
+                let fits = if let Some(ok) = valid.get(&cell) {
+                    *ok
+                } else {
+                    let ok = !blocked.contains(&cell)
+                        && w.get_block_state(&cell).await.is_ok_and(|s| s.air)
+                        && w.get_block_state(&cell.offset(face.opposite().to_offset()))
+                            .await
+                            .is_ok_and(|s| !s.collision_shapes.is_empty());
+                    valid.insert(cell, ok);
+                    ok
+                };
+                if !fits {
+                    continue 'variant;
+                }
+            }
+            if area > best {
+                best = area;
+                choices.clear();
+            }
+            choices.push((i, center));
+        }
+        if choices.is_empty() {
+            return;
+        }
+        let (idx, pos) = choices[rand::random::<usize>() % choices.len()];
+        let t = mob::from_type(EntityType::PAINTING, pos, &w).await;
+        let Some(m) = t.mob() else { return };
+        if !painting_bounds(t.get_entity(), idx, face) {
+            return;
+        }
+        m.animal.lock().await.rotation = idx as i32;
+        t.get_entity().spawn_data.store(face as i32, Relaxed);
+        if self.consume_one(slot, s, None).await
+            && !w.spawn_entity(t).await
+            && self.gamemode.load() == GameMode::Survival
+        {
+            let mut refund = s.clone();
+            refund.item_count = 1;
+            self.return_stack(refund).await;
+        }
     }
 }

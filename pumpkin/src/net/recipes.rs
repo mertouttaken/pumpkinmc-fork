@@ -113,7 +113,7 @@ fn display(recipe: &Recipe) -> Option<Display> {
         result,
     })
 }
-static DATA: LazyLock<Vec<serde_json::Value>> = LazyLock::new(|| {
+pub(super) static DATA: LazyLock<Vec<serde_json::Value>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../assets/recipes.json")).expect("bundled recipes")
 });
 static BOOK: LazyLock<BTreeMap<i32, Display>> = LazyLock::new(|| {
@@ -311,7 +311,8 @@ impl Player {
             .enqueue_packet(&CRecipeInputs {
                 count: VarInt(4),
                 sets: &sets,
-                stonecutting: VarInt(0),
+                stonecutting: super::cutting::CUTS.len().into(),
+                cuts: &super::cutting::WIRE,
             })
             .await;
         self.send_recipe_settings().await;

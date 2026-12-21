@@ -2636,9 +2636,16 @@ impl Player {
                 let packet = pumpkin_protocol::server::play::SMenuButton::read(payload)?;
                 if packet.window.0 != self.window_id().await
                     || self.open_container.load().is_none()
-                    || !(0..=2).contains(&packet.button.0)
+                    || packet.button.0 < 0
                     || self.gamemode.load() == GameMode::Spectator
                 {
+                    self.resync_menu(server).await;
+                    return Ok(());
+                }
+                if self.workstation_button(server, packet.button.0).await {
+                    return Ok(());
+                }
+                if packet.button.0 > 2 {
                     self.resync_menu(server).await;
                     return Ok(());
                 }

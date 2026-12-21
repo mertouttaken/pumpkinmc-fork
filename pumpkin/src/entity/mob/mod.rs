@@ -87,10 +87,14 @@ impl EntityBase for MobEntity {
             let face = pumpkin_world::block::BlockDirection::try_from(e.spawn_data.load(Relaxed))
                 .unwrap_or(pumpkin_world::block::BlockDirection::North);
             let at = e.block_pos.load().offset(face.opposite().to_offset());
-            if w.get_block_state(&at)
-                .await
-                .is_ok_and(|s| s.collision_shapes.is_empty())
-            {
+            let detached = if e.entity_type.resource_name == "painting" {
+                !super::animals::painting_supported(&w, self, face).await
+            } else {
+                w.get_block_state(&at)
+                    .await
+                    .is_ok_and(|s| s.collision_shapes.is_empty())
+            };
+            if detached {
                 let mut a = self.animal.lock().await;
                 if self.living_entity.health.swap(0.) > 0. {
                     e.remove().await;
@@ -232,6 +236,9 @@ impl EntityBase for MobEntity {
             return;
         }
         self.animal_tick().await;
+        if living.entity.entity_type == EntityType::BEE && self.bee_step().await {
+            return;
+        }
         if self.ride_tick().await {
             return;
         }
@@ -438,7 +445,7 @@ pub async fn from_type(
 ) -> Arc<dyn EntityBase> {
     from_entity(world.create_entity(position, entity_type)).await
 }
-pub(super) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
+pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
     let mob = MobEntity {
         fuse: Default::default(),

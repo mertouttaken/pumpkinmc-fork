@@ -18,7 +18,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | --- | --- | --- |
 | 1 | Furnace family, explosion damage and block loot | Implemented, gameplay verification pending |
 | 2 | Enchantment effects, anvil, grindstone and enchanted loot | Initial implementation, gameplay verification pending |
-| 3 | Workstations and interactive blocks including lecterns and campfires | Pending |
+| 3 | Workstations and interactive blocks including lecterns and campfires | Initial implementation, gameplay verification pending |
 | 4 | Items, directional shields, dispenser projectiles and combat | Pending |
 | 5 | Mob behavior, weather, lightning and potion triggers | Pending |
 | 6 | Trial Chambers mechanics | Pending |
@@ -85,27 +85,46 @@ The final source passed `cargo check --offline -p pumpkin -j 3`, Rust formatting
 
 ---
 
-## 2. Missing Workstations & Block Mechanics
+## 2. Workstations and interactive blocks
 
-### Workstations
-| Block / Feature | Missing 1.21.4 Vanilla Behavior | Target Code Location |
-| :--- | :--- | :--- |
-| **Stonecutter** (`stonecutter`) | Opening `WindowType::Stonecutter`, listing valid stonecutting recipes for the input block, selecting recipe index (`PLAY_CONTAINER_BUTTON_CLICK`), and crafting output. Currently only recognized as a Mason workstation. | `pumpkin/src/block/blocks/chest.rs`, `pumpkin/src/net/menus.rs` |
-| **Loom** (`loom`) | Opening `WindowType::Loom`, applying banner patterns + dyes (+ pattern items like Creeper, Skull, Flow, Guster) into `minecraft:banner_patterns` component data. Currently only recognized as a Shepherd workstation. | `pumpkin/src/block/blocks/chest.rs`, `pumpkin/src/net/menus.rs` |
+### Phase 3 implementation
 
-### World & Interactive Blocks
-| Block / Feature | Missing 1.21.4 Vanilla Behavior | Target Code Location |
-| :--- | :--- | :--- |
-| **Sponge & Wet Sponge** (`sponge`, `wet_sponge`) | BFS absorption of up to 65 water source/flowing blocks within Manhattan distance 6 upon placement or water contact, converting `sponge` -> `wet_sponge` (and instant drying in warm/dry conditions or furnace smelting). | `pumpkin/src/block/blocks/fluids.rs` or new `sponge.rs` |
-| **Pointed Dripstone** (`pointed_dripstone`) | Stalactite/stalagmite tip thickness chaining, falling stalactite damage (`2 * fall_distance` capped at 40 HP), dripping water/lava from source blocks above into cauldrons below, and slow stalactite growth. | `pumpkin/src/block/blocks/` |
-| **Beehive & Bee Nest** (`beehive`, `bee_nest`) | Persistent bee occupant storage (up to 3 bees), honey level (`0..=5`) increment when bees return with nectar, shears -> 3 honeycombs, glass bottle -> honey bottle, campfire smoke calming, and bee anger when harvested without smoke. | `pumpkin/src/block/blocks/`, `pumpkin/src/entity/animals.rs` |
-| **Copper Oxidation & Waxing** (`*_copper*`, `honeycomb`) | Random-tick oxidation progression across all 4 stages (Unaffected -> Exposed -> Weathered -> Oxidized) with neighborhood bias, right-click `honeycomb` waxing (all copper block/bulb/grate/door/trapdoor variants), axe right-click wax removal & oxidation scraping, and lightning de-oxidation. | `pumpkin/src/block/blocks/`, `pumpkin/src/world/mod.rs` |
-| **Campfire Cooking** (`campfire`, `soul_campfire`) | Up to 4 raw food items placed on the campfire, 600-tick (30s) cooking timer, popping cooked items out on completion, and splash water bottle extinguishing. Placement, damage, shovel and water extinguishing already exist. | `pumpkin/src/block/blocks/` |
-| **Conduit** (`conduit`) | Detecting valid prismarine/sea lantern 5x5 frame rings (16–42 blocks) while submerged, activating Conduit Power (Water Breathing + Night Vision + Haste) within 32–96 blocks, and attacking nearby hostile mobs at full power (42 blocks). | `pumpkin/src/block/blocks/` or `pumpkin/src/world/` |
-| **Scaffolding** (`scaffolding`) | Distance property (`0..=7`) from support column, horizontal overhang collapse into falling blocks when `distance == 7`, sneak-descent, and climb-up physics. | `pumpkin/src/block/blocks/`, `pumpkin/src/block/blocks/falling.rs` |
-| **Decorated Pot** (`decorated_pot`) | Single-stack item insertion/extraction (up to 64 items), wobble animation, comparator signal output, and breaking with projectiles to spill stored items. | `pumpkin/src/block/blocks/chest.rs`, `pumpkin/src/block/storage.rs` |
-| **Lodestone** (`lodestone`) | Right-clicking with a compass to bind `minecraft:lodestone_tracker` component to the lodestone's dimension and block coordinates. | `pumpkin/src/block/fixtures.rs` |
-| **Painting** (`painting`) | Placement on vertical walls, validating space for 1.21.4 painting variants (`assets/synced_registries.json`), spawning `EntityType::PAINTING` with motive/facing metadata, and breaking into an item drop. | `pumpkin/src/entity/animals.rs` or new `painting.rs` |
+| Feature | Implemented behavior | Main source under `pumpkin/src/` |
+| --- | --- | --- |
+| Stonecutter | The server sends bundled cuts in the same order it uses for button selection. Output requires a matching input and enough destination space. | `net/cutting.rs`, `net/menus.rs` |
+| Loom | Banner and dye slots, optional pattern items, registry-backed pattern selection, up to six layers and reusable pattern items. | `net/cutting.rs`, `net/packet/config.rs` |
+| Lectern | Writable and signed books, shared page changes, reader windows, book removal, comparator strength and a short redstone pulse. Adventure players can read. | `block/interactive.rs`, `block/structures.rs` |
+| Sponge | Bounded flood fill drains water and waterlogged blocks within six steps, up to 65 cells. Wet sponges dry in the Nether. Furnace drying uses bundled recipes. | `block/structures.rs` |
+| Pointed dripstone | Direction, thickness, support updates, falling stalactite damage, growth and water or lava collection in cauldrons. | `block/structures.rs`, `entity/falling_block.rs` |
+| Beehive and bee nest | Nearby flower detection, nectar return, three occupants, honey production, harvesting with bottles or shears, smoke and anger. Stored bees retain UUID, age and health. | `block/interactive.rs`, `entity/mob/mod.rs` |
+| Copper | Four stages, nearby copper age checks, waxing, axe scraping, state transfer and cleaning by channeling lightning. | `block/structures.rs`, `entity/shots.rs` |
+| Campfire | Four food slots, recipe timers, cooling, cooked drops, splash water extinguishing and food display updates. | `block/interactive.rs`, `net/world_admin.rs`, `entity/potions.rs` |
+| Conduit | Water and frame checks, effects for wet players, mining and breathing support, and damage to eligible submerged hostiles at full strength. | `block/interactive.rs`, `entity/survival.rs`, `entity/player.rs` |
+| Scaffolding | Support distance, bottom state, collapse and fall-distance reset. The client controls climbing and sneaking. | `block/structures.rs`, `entity/survival.rs` |
+| Decorated pot | Single-stack insertion, empty-hand withdrawal, wobble, comparator output and projectile breakage. | `block/interactive.rs`, `entity/shots.rs` |
+| Lodestone | Compass binding stores the dimension and packed block position. | `block/interactive.rs`, `pumpkin-protocol/src/codec/slot.rs` |
+| Painting | Largest fitting placeable variant, wall and space checks, facing, metadata, size-dependent hitbox, persistence and removal on support loss. | `entity/animals.rs`, `entity/persistence.rs` |
+
+### Phase 3 independent review
+
+| Severity | Finding and disposition |
+| --- | --- |
+| High | Separate writes can restore an older inventory or block after an interruption. The server now checkpoints `pumpkin-interactive-v1.json` at periodic player saves and player disconnects as well as shutdown. This reduces the window. Atomic recovery across chunks, players and the sidecar remains open. |
+| Medium | Lectern viewers could disagree about the page or retain an old book. Serialize reader changes, update every reader and close all views on removal. Workstations now support stacking compatible outputs and shift-clicking complete batches. |
+| Medium | Campfire items were absent from client updates. Send visible items on insertion, cooking and chunk load. Painting bounds now use variant dimensions on placement and reload. |
+| Medium | Hive entry used to discard bee identity, age and health. Those fields now survive storage. Silk Touch transfer of occupants into a dropped hive item remains open. |
+| Low | Adventure players can open and page through a lectern while book insertion and removal remain restricted. |
+
+The development check `cargo check --offline -p pumpkin -j 3`, Rust formatting and Git whitespace checks passed. Cargo reported the existing unused `tauri-winres` dependency warning. No automated tests or gameplay sessions were run.
+
+### Remaining limits and manual verification
+
+The sidecar stores fork-specific device data. Importing existing vanilla block entity inventories, full occupant NBT, Silk Touch hive transport, exact bee flight and weather behavior, and general weather lightning remain open. The last item belongs to phase 5. Keep the sidecar with the matching world and player backup.
+
+1. Compare stonecutter outputs with the selected recipe. Try a full inventory, a partial stack, repeated shift-clicks and closing with a preview. Apply six banner layers and confirm the special template survives.
+2. Open one lectern from two clients. Turn pages, monitor a comparator and take the book once. Break the block while a reader is connected.
+3. Cook four foods, extinguish, relight and reload. Check visible food and total drops. Fill and empty a pot, then break it with a projectile. Restart with stored items and compare totals.
+4. Check a smoked and unsmoked hive, partially and fully built conduits, copper door halves, a bound compass, sponge range, dripstone growth, scaffold overhangs and large paintings at wall edges.
 
 ---
 
@@ -118,7 +137,6 @@ The final source passed `cargo check --offline -p pumpkin -j 3`, Rust formatting
 | **Ominous Bottle** (`ominous_bottle`) | Drinkable item granting Bad Omen I–V (`100 minutes`), which converts to Raid Omen near villages or Trial Omen near Trial Spawners. | `pumpkin/src/entity/use_item.rs`, `pumpkin/src/entity/potions.rs` |
 | **Archaeology & Brush** (`brush`, `suspicious_sand`, `suspicious_gravel`) | Holding right-click to brush suspicious blocks through 4 dust stages, revealing and popping out embedded loot (pottery sherds, sniffer eggs, armor trims), and consuming brush durability. | `pumpkin/src/entity/use_item.rs` |
 | **Tipped Arrows** (`tipped_arrow`) | Carrying `minecraft:potion_contents` component on fired arrow entities and applying 1/8th-duration potion effects on hit. | `pumpkin/src/entity/shots.rs`, `pumpkin/src/entity/potions.rs` |
-| **Lectern** | Book placement, reading, page changes, removal and redstone output. Book editing, signing and ordinary reading already exist. | `pumpkin/src/net/menus.rs`, `pumpkin/src/entity/player.rs`, `pumpkin/src/net/packet/play.rs` |
 | **Wolf Armor** (`wolf_armor`, `armadillo_scute`) | Equipping wolf armor on tamed wolves, absorbing incoming damage with crack stages, repairing with armadillo scutes, and removing with shears. | `pumpkin/src/entity/animals.rs` |
 | **Goat Horn** (`goat_horn`) | Playing the horn's `minecraft:instrument` sound across a 256-block range with a 140-tick (7s) cooldown. | `pumpkin/src/entity/use_item.rs` |
 | **Spyglass** (`spyglass`) | Use-item pose/sound broadcast (`ItemSpyglassUse` / `ItemSpyglassStopUsing`) while holding right-click. | `pumpkin/src/entity/use_item.rs` |

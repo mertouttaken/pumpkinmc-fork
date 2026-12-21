@@ -49,10 +49,12 @@ use std::sync::Arc;
 
 pub(crate) mod blocks;
 pub(crate) mod fixtures;
+pub(crate) mod interactive;
 pub mod pumpkin_block;
 pub mod registry;
 pub mod spawner;
 pub(crate) mod storage;
+pub(crate) mod structures;
 
 #[must_use]
 pub fn default_registry() -> Arc<BlockRegistry> {
@@ -93,6 +95,7 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     manager.register(TNTBlock);
     manager.register(FireBlock);
     manager.register(LeverBlock);
+    structures::register(&mut manager);
     manager.register(DirtPathBlock);
     manager.register(blocks::frosted_ice::FrostedIce);
     manager.register(FarmLandBlock);

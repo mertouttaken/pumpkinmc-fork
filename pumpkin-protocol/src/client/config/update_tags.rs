@@ -17,21 +17,21 @@ use crate::{
 #[packet(CONFIG_UPDATE_TAGS)]
 pub struct CUpdateTags<'a> {
     tags: &'a [RegistryKey],
-    enchantment_id: fn(&str) -> Option<usize>,
+    registry_id: fn(&RegistryKey, &str) -> Option<usize>,
 }
 
 impl<'a> CUpdateTags<'a> {
-    pub fn new(tags: &'a [RegistryKey], enchantment_id: fn(&str) -> Option<usize>) -> Self {
-        Self {
-            tags,
-            enchantment_id,
-        }
+    pub fn new(
+        tags: &'a [RegistryKey],
+        registry_id: fn(&RegistryKey, &str) -> Option<usize>,
+    ) -> Self {
+        Self { tags, registry_id }
     }
 }
 
 pub fn write_tags_payload(
     tags: &[RegistryKey],
-    enchantment_id: fn(&str) -> Option<usize>,
+    registry_id: fn(&RegistryKey, &str) -> Option<usize>,
     mut write: impl Write,
 ) -> Result<(), WritingError> {
     write.write_list(tags, |p, registry_key| {
@@ -52,7 +52,9 @@ pub fn write_tags_payload(
                     RegistryKey::EntityType => {
                         pumpkin_data::entity::EntityType::from_name(string_id).map(|e| e.id as i32)
                     }
-                    RegistryKey::Enchantment => (enchantment_id)(string_id).map(|id| id as i32),
+                    RegistryKey::Enchantment | RegistryKey::BannerPattern => {
+                        (registry_id)(registry_key, string_id).map(|id| id as i32)
+                    }
                     _ => None,
                 }
                 .ok_or_else(|| {
@@ -72,6 +74,6 @@ pub fn write_tags_payload(
 
 impl ClientPacket for CUpdateTags<'_> {
     fn write_packet_data(&self, write: impl Write) -> Result<(), WritingError> {
-        write_tags_payload(self.tags, self.enchantment_id, write)
+        write_tags_payload(self.tags, self.registry_id, write)
     }
 }

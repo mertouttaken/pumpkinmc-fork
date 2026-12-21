@@ -141,12 +141,12 @@ impl ClientPacket for CLightUpdate {
 #[packet(PLAY_UPDATE_TAGS)]
 pub struct CPlayUpdateTags<'a> {
     pub tags: &'a [RegistryKey],
-    pub enchantment_id: fn(&str) -> Option<usize>,
+    pub registry_id: fn(&RegistryKey, &str) -> Option<usize>,
 }
 
 impl ClientPacket for CPlayUpdateTags<'_> {
     fn write_packet_data(&self, write: impl Write) -> Result<(), WritingError> {
-        write_tags_payload(self.tags, self.enchantment_id, write)
+        write_tags_payload(self.tags, self.registry_id, write)
     }
 }
 

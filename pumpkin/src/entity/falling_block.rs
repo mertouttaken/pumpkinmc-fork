@@ -89,18 +89,22 @@ impl FallingBlockEntity {
     }
 
     async fn apply_anvil_landing(&self, world: &Arc<World>, land_pos: BlockPos) {
-        if !matches!(self.block_name, "anvil" | "chipped_anvil" | "damaged_anvil") {
-            return;
-        }
-        world
-            .play_block_sound(Sound::BlockAnvilLand, SoundCategory::Blocks, land_pos)
-            .await;
-        if !pumpkin_config::advanced_config()
-            .world_physics
-            .anvil_fall_damage
-        {
-            return;
-        }
+        let kind = match self.block_name {
+            "pointed_dripstone" => DamageType::FALLING_STALACTITE,
+            "anvil" | "chipped_anvil" | "damaged_anvil" => {
+                world
+                    .play_block_sound(Sound::BlockAnvilLand, SoundCategory::Blocks, land_pos)
+                    .await;
+                if !pumpkin_config::advanced_config()
+                    .world_physics
+                    .anvil_fall_damage
+                {
+                    return;
+                }
+                DamageType::FALLING_ANVIL
+            }
+            _ => return,
+        };
         let fall_dist = (self.start_y - f64::from(land_pos.0.y)).max(0.0);
         if fall_dist <= 1.0 {
             return;
@@ -117,7 +121,7 @@ impl FallingBlockEntity {
                 && (p.z - center.z).abs() <= 0.85
                 && (p.y - center.y).abs() <= 1.2
             {
-                player.damage(damage, DamageType::FALLING_ANVIL).await;
+                player.damage(damage, kind).await;
             }
         }
         let entities: Vec<_> = world.entities.read().await.values().cloned().collect();
@@ -131,7 +135,7 @@ impl FallingBlockEntity {
                 && (p.z - center.z).abs() <= 0.85
                 && (p.y - center.y).abs() <= 1.2
             {
-                entity.damage(damage, DamageType::FALLING_ANVIL).await;
+                entity.damage(damage, kind).await;
             }
         }
     }
@@ -180,7 +184,10 @@ impl EntityBase for FallingBlockEntity {
         }
         if let Some(land_pos) = landing {
             self.done.store(true, Relaxed);
-            if let Ok((block, state)) = world.get_block_and_block_state(&land_pos).await
+            if self.block_name == "pointed_dripstone" {
+                self.apply_anvil_landing(&world, land_pos).await;
+                self.drop_as_item(&world, land_pos).await;
+            } else if let Ok((block, state)) = world.get_block_and_block_state(&land_pos).await
                 && can_fall_through(&block, &state)
                 && world
                     .replace_block_state(

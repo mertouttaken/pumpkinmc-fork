@@ -528,6 +528,28 @@ impl EntityBase for Bottle {
             if !solid {
                 pos = next;
             }
+            if self
+                .stack
+                .patch
+                .added
+                .iter()
+                .any(|(kind, bytes)| *kind == 41 && bytes.starts_with(&[1, 0]))
+            {
+                for p in [
+                    at,
+                    at.up(),
+                    at.down(),
+                    BlockPos::floored(pos.x, pos.y, pos.z),
+                ] {
+                    if let Ok((b, s)) = w.get_block_and_block_state(&p).await
+                        && b.name.ends_with("campfire")
+                    {
+                        let next = crate::block::fixtures::state(&b, s.id, &[("lit", "false")]);
+                        w.replace_block_state(&p, s.id, next, crate::world::BlockFlags::NOTIFY_ALL)
+                            .await;
+                    }
+                }
+            }
             self.entity.play_sound(Sound::EntitySplashPotionBreak).await;
             self.entity.remove().await;
             if self.stack.item.id == Item::LINGERING_POTION.id {
