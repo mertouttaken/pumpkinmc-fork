@@ -500,37 +500,43 @@ impl Entity {
             || self.damage_immunities.contains(damage_type)
     }
 
-    fn velocity_multiplier(_pos: Vector3<f64>) -> f32 {
-        // let world = self.world.read().await;
-        // TODO: handle when player is outside world
-        // let block = world.get_block(&self.block_pos.load()).await;
-        // block.velocity_multiplier
-        0.0
-        // if velo_multiplier == 1.0 {
-        //     const VELOCITY_OFFSET: f64 = 0.500001; // Vanilla
-        //     let pos_with_y_offset = BlockPos(Vector3::new(
-        //         pos.x.floor() as i32,
-        //         (pos.y - VELOCITY_OFFSET).floor() as i32,
-        //         pos.z.floor() as i32,
-        //     ));
-        //     let block = world.get_block(&pos_with_y_offset).await.unwrap();
-        //     block.velocity_multiplier
-        // } else {
-        // }
-    }
-
-    fn tick_move(&self) {
-        // Ground mob movement combines knockback and gravity in the collision solver.
+    async fn tick_move(&self) {
+        // Ground movement consumes impulses in the walking solver.
         if self.entity_type == EntityType::SHULKER || mob::walks(self.entity_type) {
             return;
         }
-        let velo = self.velocity.load();
-        let pos = self.pos.load();
-        self.pos
-            .store(Vector3::new(pos.x + velo.x, pos.y + velo.y, pos.z + velo.z));
-        let multiplier = f64::from(Self::velocity_multiplier(pos));
-        self.velocity
-            .store(velo.multiply(multiplier, 1.0, multiplier));
+        let velocity = self.velocity.load();
+        if velocity.x == 0. && velocity.y == 0. && velocity.z == 0. {
+            return;
+        }
+        // Player positions arrive separately in movement packets.
+        let damp = |v: f64| if v.abs() < 0.003 { 0. } else { v * 0.8 };
+        if self.entity_type == EntityType::PLAYER {
+            self.velocity.store(Vector3::new(
+                damp(velocity.x),
+                damp(velocity.y),
+                damp(velocity.z),
+            ));
+            return;
+        }
+        // The navigator may be disabled or idle. Resolve knockback independently,
+        // against loaded chunks only, without allowing a step up onto an obstacle.
+        let world = self.world.read().await.clone();
+        let start = self.pos.load();
+        let motion = Vector3::new(
+            velocity.x.clamp(-1., 1.),
+            velocity.y.clamp(-3.92, 3.92),
+            velocity.z.clamp(-1., 1.),
+        );
+        let Some((pos, _, vy)) = ai::path::resolve_loaded(&world, self, start, motion, false).await
+        else {
+            self.velocity.store(Vector3::new(0., 0., 0.));
+            return;
+        };
+        let next = Vector3::new(damp(pos.x - start.x), damp(vy), damp(pos.z - start.z));
+        self.velocity.store(next);
+        self.sync_motion(pos, next, self.yaw.load(), self.pitch.load())
+            .await;
     }
 }
 
@@ -541,7 +547,7 @@ impl EntityBase for Entity {
     }
 
     async fn tick(&self, _: &Server) {
-        self.tick_move();
+        self.tick_move().await;
     }
 
     fn get_entity(&self) -> &Entity {

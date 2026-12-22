@@ -160,6 +160,58 @@ impl LivingEntity {
         }
     }
 }
+// Keep the location reserved through insertion without holding a lock across awaits.
+struct CrystalPlacement<'a>(&'a World, BlockPos);
+
+impl Drop for CrystalPlacement<'_> {
+    fn drop(&mut self) {
+        self.0
+            .crystal_placements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+async fn crystal_space_clear(w: &World, at: BlockPos) -> bool {
+    use pumpkin_util::math::boundingbox::BoundingBox;
+    let top = at.up();
+    if !w
+        .get_block(&at)
+        .await
+        .is_ok_and(|b| matches!(b.name, "bedrock" | "obsidian"))
+        || !w.get_block_state(&top).await.is_ok_and(|s| s.air)
+        || !w.get_block_state(&top.up()).await.is_ok_and(|s| s.air)
+    {
+        return false;
+    }
+    let bounds = BoundingBox::new(
+        BoundingBox::from_block(&top).min,
+        BoundingBox::from_block(&top.up()).max,
+    );
+    if w.entities
+        .read()
+        .await
+        .values()
+        .any(|v| v.get_entity().bounding_box.load().intersects(&bounds))
+    {
+        return false;
+    }
+    !w.players.read().await.values().any(|v| {
+        v.living_entity
+            .entity
+            .bounding_box
+            .load()
+            .intersects(&bounds)
+    })
+}
+
+fn sniffer_diggable(block: &Block) -> bool {
+    use pumpkin_data::tag::{RegistryKey, get_tag_values};
+    get_tag_values(RegistryKey::Block, "minecraft:sniffer_diggable_block")
+        .is_some_and(|values| values.contains(&block.name))
+}
+
 impl Player {
     pub(crate) async fn place_crystal(&self, at: BlockPos, slot: usize, s: &ItemStack) {
         if !matches!(
@@ -169,38 +221,22 @@ impl Player {
             return;
         }
         let w = self.world().await;
-        let top = at.up();
         if !w
-            .get_block(&at)
-            .await
-            .is_ok_and(|b| matches!(b.name, "bedrock" | "obsidian"))
-            || !w.get_block_state(&top).await.is_ok_and(|s| s.air)
-            || !w.get_block_state(&top.up()).await.is_ok_and(|s| s.air)
+            .crystal_placements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(at)
         {
             return;
         }
-        let bounds =
-            pumpkin_util::math::boundingbox::BoundingBox::from_block_raw(&top).expand(0., 1., 0.);
-        if w.entities
-            .read()
-            .await
-            .values()
-            .any(|v| v.get_entity().bounding_box.load().intersects(&bounds))
-            || w.players.read().await.values().any(|v| {
-                v.living_entity
-                    .entity
-                    .bounding_box
-                    .load()
-                    .intersects(&bounds)
-            })
+        let _reservation = CrystalPlacement(&w, at);
+        if !crystal_space_clear(&w, at).await || !self.consume_one(slot, s, None).await {
+            return;
+        }
+        let crystal = mob::from_type(T::END_CRYSTAL, at.up().to_f64(), &w).await;
+        if (!crystal_space_clear(&w, at).await || !w.spawn_entity(crystal).await)
+            && self.gamemode.load() != GameMode::Creative
         {
-            return;
-        }
-        if !self.consume_one(slot, s, None).await {
-            return;
-        }
-        let crystal = mob::from_type(T::END_CRYSTAL, top.to_f64(), &w).await;
-        if !w.spawn_entity(crystal).await && self.gamemode.load() != GameMode::Creative {
             self.return_stack(ItemStack {
                 item_count: 1,
                 ..s.clone()
@@ -421,18 +457,10 @@ impl MobEntity {
                     .await;
             } else if left == 80 {
                 let floor = e.block_pos.load().down();
-                if w.get_block(&floor).await.is_ok_and(|b| {
-                    matches!(
-                        b.name,
-                        "grass_block"
-                            | "dirt"
-                            | "moss_block"
-                            | "podzol"
-                            | "coarse_dirt"
-                            | "rooted_dirt"
-                            | "mud"
-                    )
-                }) {
+                if w.get_block(&floor)
+                    .await
+                    .is_ok_and(|b| sniffer_diggable(&b))
+                {
                     self.special.variant.store(true, Relaxed);
                     e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(5))])
                         .await;
@@ -441,18 +469,7 @@ impl MobEntity {
                 if self.special.variant.swap(false, Relaxed)
                     && w.get_block(&e.block_pos.load().down())
                         .await
-                        .is_ok_and(|b| {
-                            matches!(
-                                b.name,
-                                "grass_block"
-                                    | "dirt"
-                                    | "moss_block"
-                                    | "podzol"
-                                    | "coarse_dirt"
-                                    | "rooted_dirt"
-                                    | "mud"
-                            )
-                        })
+                        .is_ok_and(|b| sniffer_diggable(&b))
                 {
                     let seed = if rand::random() {
                         Item::TORCHFLOWER_SEEDS

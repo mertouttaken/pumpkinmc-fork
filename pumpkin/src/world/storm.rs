@@ -1,6 +1,6 @@
 use super::{BlockFlags, World};
 use crate::{
-    block::fixtures::{prop, state},
+    block::fixtures::{dir, prop, state},
     entity::{mob, player::Player, shots},
 };
 use pumpkin_data::{block::Block, entity::EntityType};
@@ -115,13 +115,23 @@ impl World {
             .collect::<Vec<_>>();
         let ids = Block::LIGHTNING_ROD.states;
         let range = ids.first()?.id..=ids.last()?.id;
+        // Minimum squared distance to the inclusive block coordinates of a section.
+        // Skip whole chunks and sections outside the sphere before inspecting their blocks.
+        let axis_distance = |point: i32, start: i32| {
+            let delta = point - point.clamp(start, start + 15);
+            delta * delta
+        };
         let mut rods = vec![];
         for (key, chunk) in chunks {
+            let horizontal = axis_distance(at.0.x, key.x * 16) + axis_distance(at.0.z, key.z * 16);
+            if horizontal > 128 * 128 {
+                continue;
+            }
             let chunk = chunk.read().await;
             if let ChunkBlocks::Subchunks(sections) = &chunk.blocks {
                 for (i, section) in sections.iter().enumerate() {
                     let y = i as i32 * 16 - 64;
-                    if y > at.0.y + 128 || y + 15 < at.0.y - 128 {
+                    if horizontal + axis_distance(at.0.y, y) > 128 * 128 {
                         continue;
                     }
                     let SubchunkBlocks::Heterogeneous(blocks) = section else {
@@ -152,7 +162,7 @@ impl World {
         }
         None
     }
-    pub(crate) async fn strike_ground(self: &Arc<Self>, at: BlockPos) {
+    pub(crate) async fn strike_ground(self: &Arc<Self>, at: BlockPos) -> Option<BlockPos> {
         for p in [at, at.down()] {
             let Ok((b, s)) = self.get_block_and_block_state(&p).await else {
                 continue;
@@ -171,7 +181,8 @@ impl World {
                     self.schedule_block_tick(&b, p, 8, TickPriority::Normal)
                         .await;
                 }
-                return;
+                let facing = dir(&prop(&b, s.id, "facing"));
+                return Some(p.offset(facing.opposite().to_offset()));
             }
         }
         if self
@@ -196,5 +207,6 @@ impl World {
             )
             .await;
         }
+        None
     }
 }

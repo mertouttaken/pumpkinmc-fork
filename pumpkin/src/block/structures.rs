@@ -546,8 +546,14 @@ pub(crate) async fn oxidize(w: &Arc<World>, b: &Block, pos: BlockPos) {
         transform(w, pos, b, kind, age + 1, false).await;
     }
 }
-pub(crate) async fn clean_copper(w: &Arc<World>, pos: BlockPos) {
-    for at in [pos, pos.down(), pos.down().down()] {
+pub(crate) async fn clean_copper(w: &Arc<World>, pos: BlockPos, rod_support: Option<BlockPos>) {
+    // A rod directs the strike only into its support, even if that support is not copper.
+    let candidates = [pos, pos.down(), pos.down().down()];
+    let targets = match &rod_support {
+        Some(support) => std::slice::from_ref(support),
+        None => candidates.as_slice(),
+    };
+    for &at in targets {
         if let Ok(b) = w.get_block(&at).await
             && let Some((kind, _, false)) = copper(b.name)
         {

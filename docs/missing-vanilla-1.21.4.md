@@ -220,11 +220,23 @@ For gameplay verification, check shields from the front and rear immediately aft
 - **End crystals and charged creepers** — Crystals placed on obsidian or bedrock heal a nearby dragon and explode on hit. Charged creepers have a larger explosion and can drop at most one eligible victim head per blast when mob loot is enabled.
 - **Allays, piglins and sniffers** — Give an Allay a sample to collect matching drops and deliver them directly to the owner. An amethyst shard near a playing jukebox duplicates an eligible Allay. Piglins collect one dropped gold ingot and barter after 120 ticks. Adult sniffers dig on suitable ground for torchflower seeds or pitcher pods.
 
+### Phase 5 follow-up to 03a4890c6
+
+| Severity | Correction | Manual verification |
+| --- | --- | --- |
+| Medium | Wind Charged impulses decay independently of navigation. Non-walking mobs use the loaded collision solver and update their position, bounds and tracking together. Players keep packet-driven positions. | Disable flying and aquatic AI. Trigger Wind Charged near a flying mob, a fish and a player. Check a low ceiling, chunk crossing and residual velocity. |
+| Medium | A world reserves each crystal base during placement. A competing player cannot consume a crystal there. The placement checks space again after taking payment and refunds a failed survival placement. | Place from two clients at the same time on one obsidian block. Confirm one crystal and one item spent. Repeat with a chunk limit blocking insertion. |
+| Medium | Crystal occupancy now covers the entire two-block column above the base. The old box had zero width and depth. | Put an entity near the middle of the upper cell, then outside the column. Only the occupied column should prevent placement. |
+| Medium | Lightning uses the block opposite the rod's facing as the initial copper target. A non-copper support prevents a fallback to unrelated copper beneath the rod. | Compare wall, floor and ceiling mounts. Check natural strikes and Channeling where the rod is exposed. |
+| Low | Sniffer digging and reward checks use the same bundled `minecraft:sniffer_diggable_block` tag. | Check pale moss and muddy mangrove roots. Replace the ground with stone during a dig and confirm no reward. |
+
+The rod search skips chunks and sections entirely outside the 128-block sphere. This reduces the search space. Runtime impact has not been measured.
+
 ### Phase 5 limits and verification
 
 - Strike selection does not check biome precipitation. Conversions create replacement mobs without transferring every original property. Check rod attraction near chunk boundaries, redstone reset, copper, fire and conversions.
 - Phantom spawn frequency, guardian damage, dig timing and item delivery are approximations. Verify interrupted beams, multiple crystals, mob movement, cooldowns and save/reload during bartering. Allays deliver directly instead of throwing items.
-- Check competing player, hopper and mob pickups, lethal damage with a totem, simultaneous effects and charged explosions with multiple victims. Grouped review and gameplay checks remain pending.
+- Check competing player, hopper and mob pickups, lethal damage with a totem, simultaneous effects and charged explosions with multiple victims. Source review is complete for the findings above. Gameplay checks remain pending.
 
 ---
 

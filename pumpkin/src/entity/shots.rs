@@ -537,8 +537,8 @@ impl ProjectileEffects {
 }
 pub(crate) async fn strike(w: &Arc<crate::world::World>, pos: Vector3<f64>, natural: bool) {
     let at = BlockPos::floored(pos.x, pos.y, pos.z);
-    w.strike_ground(at).await;
-    crate::block::structures::clean_copper(w, at).await;
+    let rod_support = w.strike_ground(at).await;
+    crate::block::structures::clean_copper(w, at, rod_support).await;
     let bolt = w.create_entity(pos, EntityType::LIGHTNING_BOLT);
     w.broadcast_packet_all(&bolt.create_spawn_packet()).await;
     w.play_sound(

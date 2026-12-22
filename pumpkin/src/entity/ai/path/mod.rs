@@ -374,41 +374,11 @@ impl Navigator {
         }
         motion.x = motion.x.clamp(-1., 1.);
         motion.z = motion.z.clamp(-1., 1.);
-        let size = entity.bounding_box_size.load();
-        let radius = f64::from(size.width) * 0.5;
-        let end = start + motion;
-        let mut shapes = Vec::new();
-        // Include tall shapes below the feet and headroom for a one-block step.
-        let bottom = (start.y.min(end.y).floor() as i32 - 1).max(-64);
-        let top = ((start.y + 1. + f64::from(size.height)).floor() as i32).min(319);
-        for x in (start.x.min(end.x) - radius).floor() as i32
-            ..=(start.x.max(end.x) + radius).floor() as i32
-        {
-            for z in (start.z.min(end.z) - radius).floor() as i32
-                ..=(start.z.max(end.z) + radius).floor() as i32
-            {
-                let (key, relative) = BlockPos::new(x, 0, z).chunk_and_chunk_relative_position();
-                let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
-                    return;
-                };
-                let chunk = chunk.read().await;
-                for y in bottom..=top {
-                    let at = ChunkRelativeBlockCoordinates::from(Vector3::new(
-                        relative.x, y, relative.z,
-                    ));
-                    if let Some(state) = chunk.blocks.get_block(at) {
-                        if state == 0 {
-                            continue;
-                        }
-                        let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
-                        for shape in get_block_collision_shapes(state).unwrap_or_default() {
-                            shapes.push(base.offset(BoundingBox::new_array(shape.min, shape.max)));
-                        }
-                    }
-                }
-            }
-        }
-        let (pos, grounded, vy) = resolve(start, motion, &size, &shapes, can_step);
+        let Some((pos, grounded, vy)) =
+            resolve_loaded(&world, entity, start, motion, can_step).await
+        else {
+            return;
+        };
         if steering_active && grounded && (pos.x - start.x).hypot(pos.z - start.z) < 0.005 {
             self.side = if self.detour > 0 {
                 -self.side
@@ -472,6 +442,49 @@ impl Navigator {
             )
             .await;
     }
+}
+
+pub(crate) async fn resolve_loaded(
+    world: &crate::world::World,
+    entity: &Entity,
+    start: Vector3<f64>,
+    motion: Vector3<f64>,
+    can_step: bool,
+) -> Option<(Vector3<f64>, bool, f64)> {
+    let size = entity.bounding_box_size.load();
+    let radius = f64::from(size.width) * 0.5;
+    let end = start + motion;
+    let mut shapes = Vec::new();
+    // Include tall shapes below the feet and headroom for a one-block step.
+    let bottom = (start.y.min(end.y).floor() as i32 - 1).max(-64);
+    let top = (((start.y + 1.).max(end.y) + f64::from(size.height)).floor() as i32).min(319);
+    for x in
+        (start.x.min(end.x) - radius).floor() as i32..=(start.x.max(end.x) + radius).floor() as i32
+    {
+        for z in (start.z.min(end.z) - radius).floor() as i32
+            ..=(start.z.max(end.z) + radius).floor() as i32
+        {
+            let (key, relative) = BlockPos::new(x, 0, z).chunk_and_chunk_relative_position();
+            let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+                return None;
+            };
+            let chunk = chunk.read().await;
+            for y in bottom..=top {
+                let at =
+                    ChunkRelativeBlockCoordinates::from(Vector3::new(relative.x, y, relative.z));
+                if let Some(state) = chunk.blocks.get_block(at) {
+                    if state == 0 {
+                        continue;
+                    }
+                    let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
+                    for shape in get_block_collision_shapes(state).unwrap_or_default() {
+                        shapes.push(base.offset(BoundingBox::new_array(shape.min, shape.max)));
+                    }
+                }
+            }
+        }
+    }
+    Some(resolve(start, motion, &size, &shapes, can_step))
 }
 
 fn resolve(

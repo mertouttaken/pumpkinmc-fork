@@ -148,6 +148,7 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: Arc<RwLock<HashMap<uuid::Uuid, Arc<dyn EntityBase>>>>,
+    pub(crate) crystal_placements: std::sync::Mutex<std::collections::HashSet<BlockPos>>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: Mutex<Scoreboard>,
     /// Optional TAB list header and footer for players in this world.
@@ -244,6 +245,7 @@ impl World {
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
+            crystal_placements: Default::default(),
             scoreboard: Mutex::new(scoreboard),
             tab_list: RwLock::new(None),
             difficulty: std::sync::atomic::AtomicU8::new(saved_difficulty),
