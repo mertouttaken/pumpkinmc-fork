@@ -328,13 +328,21 @@ async fn drip(w: &Arc<World>, b: &Block, pos: BlockPos) {
     if Block::from_state_id(id).is_none_or(|x| x.id != b.id)
         || prop(b, id, "vertical_direction") != "down"
         || prop(b, id, "thickness") != "tip"
+        // A submerged tip cannot drip or propagate its waterlogged state into air.
+        || prop(b, id, "waterlogged") == "true"
     {
         return;
     }
     let mut base = pos.up();
     for _ in 0..10 {
-        if !w.get_block(&base).await.is_ok_and(|a| a.id == b.id) {
+        let Ok((segment, state)) = w.get_block_and_block_state(&base).await else {
+            return;
+        };
+        if segment.id != b.id {
             break;
+        }
+        if prop(b, state.id, "vertical_direction") != "down" {
+            return;
         }
         base = base.up();
     }

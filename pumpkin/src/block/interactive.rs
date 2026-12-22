@@ -1,6 +1,6 @@
 use super::{
     drop_stack,
-    fixtures::{prop, state},
+    fixtures::{contains_water, dir, prop, state},
 };
 use crate::{
     entity::player::Player,
@@ -90,8 +90,21 @@ impl Contents {
                     drop_stack(w, &pos, s).await;
                 }
             }
-            for bee in self.bees {
-                release(w, pos, bee).await;
+            if !self.bees.is_empty() {
+                // A removed hive cannot retry. Prefer its vacated space, then a free neighbor.
+                let mut exit = pos;
+                for candidate in std::iter::once(pos).chain(
+                    pumpkin_world::block::BlockDirection::all()
+                        .map(|side| pos.offset(side.to_offset())),
+                ) {
+                    if clear_exit(w, candidate).await {
+                        exit = candidate;
+                        break;
+                    }
+                }
+                for bee in self.bees {
+                    release(w, exit, bee).await;
+                }
             }
         })
     }
@@ -253,6 +266,28 @@ fn pages(stack: &ItemStack) -> u16 {
     }
     input.get_var_int().map_or(1, |v| v.0.clamp(1, 100) as u16)
 }
+async fn clear_exit(w: &World, pos: BlockPos) -> bool {
+    let (key, relative) = pos.chunk_and_chunk_relative_position();
+    let Some(chunk) = w
+        .level
+        .try_get_chunk(key)
+        .map(|entry| entry.value().clone())
+    else {
+        return false;
+    };
+    let chunk = chunk.read().await;
+    chunk
+        .blocks
+        .get_block(ChunkRelativeBlockCoordinates::from(relative))
+        .and_then(|id| w.get_state_by_id(id).ok())
+        .is_some_and(|s| s.collision_shapes.is_empty())
+}
+
+async fn hive_exit(w: &World, pos: BlockPos, b: &Block, id: u16) -> Option<BlockPos> {
+    let front = pos.offset(dir(&prop(b, id, "facing")).to_offset());
+    clear_exit(w, front).await.then_some(front)
+}
+
 async fn release(w: &Arc<World>, pos: BlockPos, stored: Occupant) {
     let _transfer = w.devices.transfer.lock().await;
     let Ok(uuid) = uuid::Uuid::parse_str(&stored.uuid) else {
@@ -264,7 +299,7 @@ async fn release(w: &Arc<World>, pos: BlockPos, stored: Occupant) {
     let entity = crate::entity::Entity::new(
         uuid,
         w.clone(),
-        pos.to_f64().add_raw(0., 1., 0.),
+        pos.to_f64().add_raw(0., 0.2, 0.),
         EntityType::BEE,
         false,
     );
@@ -731,12 +766,18 @@ impl Player {
                 }
             }
         }
-        let occupants = w
-            .edit_device(pos, b.name, |s, _| std::mem::take(&mut s.bees))
-            .await
-            .unwrap_or_default();
-        for bee in occupants {
-            release(w, pos, bee).await;
+        if let Some(exit) = hive_exit(w, pos, b, id).await {
+            let occupants = w
+                .edit_device(pos, b.name, |s, current| {
+                    (prop(b, current, "facing") == prop(b, id, "facing"))
+                        .then(|| std::mem::take(&mut s.bees))
+                })
+                .await
+                .flatten()
+                .unwrap_or_default();
+            for bee in occupants {
+                release(w, exit, bee).await;
+            }
         }
         let bees: Vec<_> = w
             .entities
@@ -763,12 +804,27 @@ impl Player {
 }
 impl World {
     async fn hive_tick(self: &Arc<Self>, pos: BlockPos, b: &Block) {
-        let Some(ready) = self
-            .edit_device(pos, b.name, |s, _| {
-                let mut ready = vec![];
+        let Some(id) = self
+            .edit_device(pos, b.name, |s, id| {
                 for bee in &mut s.bees {
                     bee.remaining = bee.remaining.saturating_sub(20);
                     bee.age -= bee.age.clamp(-20, 20);
+                }
+                s.bees.iter().any(|bee| bee.remaining == 0).then_some(id)
+            })
+            .await
+            .flatten()
+        else {
+            return;
+        };
+        let Some(exit) = hive_exit(self, pos, b, id).await else {
+            return;
+        };
+        let Some(ready) = self
+            .edit_device(pos, b.name, |s, current| {
+                let mut ready = vec![];
+                if current != id {
+                    return ready;
                 }
                 for i in (0..s.bees.len()).rev() {
                     if s.bees[i].remaining == 0 {
@@ -791,7 +847,7 @@ impl World {
                 self.replace_block_state(&pos, old.id, next, BlockFlags::NOTIFY_ALL)
                     .await;
             }
-            release(self, pos, bee).await;
+            release(self, exit, bee).await;
         }
     }
     async fn conduit_tick(self: &Arc<Self>, pos: BlockPos) {
@@ -805,7 +861,7 @@ impl World {
                         let Ok((b, s)) = self.get_block_and_block_state(&p).await else {
                             return;
                         };
-                        if b.name != "water" && prop(&b, s.id, "waterlogged") != "true" {
+                        if !contains_water(&b, s.id) {
                             return;
                         }
                     } else if (x == 0 || y == 0 || z == 0)
@@ -836,9 +892,9 @@ impl World {
         {
             let at = p.living_entity.entity.block_pos.load();
             if self
-                .get_block(&at)
+                .get_block_and_block_state(&at)
                 .await
-                .is_ok_and(|b| matches!(b.name, "water" | "bubble_column"))
+                .is_ok_and(|(b, s)| contains_water(&b, s.id))
                 || (rain
                     && self
                         .get_top_block(pumpkin_util::math::vector2::Vector2::new(at.0.x, at.0.z))
@@ -855,6 +911,9 @@ impl World {
                 .await
                 .values()
                 .filter(|e| {
+                    if !e.get_living_entity().is_some_and(|l| l.health.load() > 0.) {
+                        return false;
+                    }
                     let e = e.get_entity();
                     e.pos.load().squared_distance_to_vec(center) <= 64.
                         && crate::entity::ai::goal::target_goal::TargetGoal::range_for(
@@ -866,9 +925,9 @@ impl World {
                 .collect();
             for target in targets {
                 if self
-                    .get_block(&target.get_entity().block_pos.load())
+                    .get_block_and_block_state(&target.get_entity().block_pos.load())
                     .await
-                    .is_ok_and(|b| b.name == "water")
+                    .is_ok_and(|(b, s)| contains_water(&b, s.id))
                 {
                     target
                         .damage(4., pumpkin_data::damage::DamageType::MAGIC)

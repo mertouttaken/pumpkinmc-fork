@@ -144,6 +144,15 @@ The source review confirmed three reported issues and found two more in combat a
 
 The development check `cargo check --offline -p pumpkin -j 3`, Rust formatting and Git whitespace checks passed. Cargo reported the existing unused `tauri-winres` dependency warning. No automated tests or gameplay sessions were run.
 
+### Phase 3 follow-up to 8b3ec530a
+
+| Severity | Correction | Manual check |
+| --- | --- | --- |
+| Medium | Normal hive exits use the facing side. A blocked or unloaded exit keeps the occupant and delays honey production. Removing the hive uses its vacated space or a free neighbor. | Cover the roof, block the front, wait for a ready bee and reopen the front. Verify one release per occupant. |
+| Medium | Conduit frames, players and targets share a water check covering bubble columns, aquatic plants and waterlogged blocks. Dead targets no longer consume the attack. | Replace an inner water cell with a bubble column, then air. Compare the player effect and full-frame targeting. |
+| Low | Stonecutter and loom quick moves fill compatible stacks and preserve the excess in the source slot. | Shift-click 40 stone into 32. Expect 64 in the cutter and 8 in the original slot. Repeat with matching and different banner components. |
+| Medium | Waterlogged dripstone tips no longer copy water into air during growth or fill cauldrons. The support search rejects oppositely facing segments. | Compare a submerged tip and a dry tip with the same water supply. Check both growth directions and the cauldron below. |
+
 ### Remaining limits and manual verification
 
 The sidecar stores fork-specific device data. Importing existing vanilla block entity inventories, full occupant NBT, Silk Touch hive transport, exact bee flight and weather behavior, and general weather lightning remain open. The last item belongs to phase 5. Keep the sidecar with the matching world and player backup.

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use crate::{
-    block::{DropContext, drop_with_context},
+    block::{DropContext, drop_with_context, fixtures::contains_water},
     server::Server,
 };
 
@@ -15,14 +15,6 @@ use crate::entity::{
 };
 use pumpkin_data::{damage::DamageType, entity::EntityType};
 use pumpkin_util::GameMode;
-
-fn contains_water(block: &pumpkin_data::block::Block, id: u16) -> bool {
-    matches!(
-        block.name,
-        "water" | "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass"
-    ) || (!matches!(block.name, "air" | "void_air" | "cave_air")
-        && crate::block::fixtures::prop(block, id, "waterlogged") == "true")
-}
 
 pub struct Explosion {
     power: f32,

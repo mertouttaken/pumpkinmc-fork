@@ -81,6 +81,14 @@ impl Board {
         )
     }
 }
+pub(crate) fn contains_water(block: &Block, id: u16) -> bool {
+    matches!(
+        block.name,
+        "water" | "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass"
+    ) || (!matches!(block.name, "air" | "void_air" | "cave_air")
+        && prop(block, id, "waterlogged") == "true")
+}
+
 pub fn prop(b: &Block, id: u16, key: &str) -> String {
     b.properties(id)
         .and_then(|v| v.to_props().into_iter().find(|(k, _)| k == key))

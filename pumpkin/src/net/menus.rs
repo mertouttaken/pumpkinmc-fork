@@ -815,12 +815,15 @@ impl Player {
                         let mut inserted = false;
                         if cutting {
                             let slots = menu.all_slots();
-                            if let Some(i) = (0..result_index).find(|&i| {
-                                slots[i].is_none() && super::cutting::accepts(kind, i, &stack)
-                            }) {
-                                *slots[i] = Some(stack.clone());
-                                stack.item_count = 0;
-                                inserted = true;
+                            for (i, slot) in slots.into_iter().take(result_index).enumerate() {
+                                if !super::cutting::accepts(kind, i, &stack) {
+                                    continue;
+                                }
+                                // Each input type has one destination. Leave any excess at the source.
+                                let before = stack.item_count;
+                                super::recipes::move_into(std::slice::from_mut(slot), &mut stack);
+                                inserted = stack.item_count < before;
+                                break;
                             }
                         } else if matches!(kind, W::Anvil | W::Grindstone) {
                             let slots = menu.all_slots();
