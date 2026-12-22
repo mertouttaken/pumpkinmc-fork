@@ -43,6 +43,21 @@ Saving now snapshots timers and slots together. The existing shutdown sequence a
 
 The phase passed `cargo check --offline -p pumpkin -j 3`, Rust formatting and Git whitespace checks. No tests or server sessions were run. The remaining manifest warning concerns the existing unused `tauri-winres` dependency.
 
+### Phase 1 follow-up to 8b0afff85
+
+The second review identified one high and seven medium severity issues. The following changes still need in-game verification.
+
+| Severity | Change | Check in game |
+| --- | --- | --- |
+| High | All explosion sources pass through one cancellable event before blast effects. | Cancel TNT, creeper, crystal, fireball and wither skull explosions. Check one event per blast and no area damage, impulse or block loss. Direct projectile hits remain separate. |
+| Medium | Hopper approvals cover the actual transfer and both inventories are rechecked after callbacks. | Leave room for a bucket only. Cancel the bucket transfer or change the destination in the callback. |
+| Medium | Hopper reads use loaded chunks only and both endpoints must be watched. | Unload a neighboring island and check that the hopper neither transfers nor reloads it. |
+| Medium | Breaking a furnace respects tile drops and skipped drops for banked XP. | Break a hopper-drained furnace with tile drops disabled. Check manual collection separately. |
+| Medium | Block breaks apply the returned loot and XP decisions independently after a successful write. | Disable ordinary loot and set a custom XP amount. Repeat with the break cancelled. |
+| Medium | Wet blocks use the higher blast resistance and retain water if destroyed. | Compare dry and waterlogged stairs with a block behind them. |
+| Medium | Blasts damage existing dropped stacks and push survivors. | Compare ordinary items, nether stars and newly generated blast loot. |
+| Medium | Tall grass and large ferns remove matching halves together and roll loot once. | Shear either half, cancel a break and check an unrelated adjacent plant. |
+
 ### Manual verification for the server owner
 
 1. Smelt ore, smoke food and blast ore. Swap the input mid-cycle, block the output and restart with fuel remaining. Check two viewers and the comparator. Break the furnace while another player takes the output and confirm the total item count.

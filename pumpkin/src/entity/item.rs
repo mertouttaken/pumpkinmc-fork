@@ -20,6 +20,7 @@ pub struct ItemEntity {
     item: Item,
     patch: pumpkin_world::item::ComponentPatch,
     item_age: AtomicU32,
+    health: std::sync::atomic::AtomicU8,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_count: Mutex<u32>,
@@ -27,6 +28,32 @@ pub struct ItemEntity {
 }
 
 impl ItemEntity {
+    /// Returns true if there is no surviving stack to knock back.
+    pub(crate) async fn blast(&self, amount: f32) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.item.id == Item::NETHER_STAR.id || amount <= 0.0 {
+            return false;
+        }
+        {
+            // Serialize destruction with merges, hoppers, players and mob pickup.
+            let mut count = self.item_count.lock().await;
+            if *count == 0 {
+                return true;
+            }
+            let health = self
+                .health
+                .load(Relaxed)
+                .saturating_sub(amount.ceil() as u8);
+            self.health.store(health, Relaxed);
+            if health > 0 {
+                return false;
+            }
+            *count = 0;
+        }
+        self.entity.remove().await;
+        true
+    }
+
     pub(super) fn matches_sample(&self, s: &ItemStack) -> bool {
         self.item.id == s.item.id && self.patch == s.patch
     }
@@ -91,6 +118,7 @@ impl ItemEntity {
             patch: Default::default(),
             item: Item::from_id(item_id).expect("We passed a bad item id into ItemEntity"),
             item_age: AtomicU32::new(0),
+            health: std::sync::atomic::AtomicU8::new(5),
             item_count: Mutex::new(count),
             pickup_delay: Mutex::new(10), // Vanilla pickup delay is 10 ticks
         }
@@ -238,8 +266,17 @@ impl EntityBase for ItemEntity {
             self.entity.remove().await;
         }
     }
-    async fn damage(&self, _amount: f32, _damage_type: DamageType) -> bool {
-        false
+    async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
+        if damage_type != DamageType::EXPLOSION
+            || !amount.is_finite()
+            || amount <= 0.
+            || self.item.id == Item::NETHER_STAR.id
+            || self.entity.is_invulnerable_to(&damage_type)
+        {
+            return false;
+        }
+        self.blast(amount).await;
+        true
     }
 
     async fn on_player_collision(&self, player: Arc<Player>) {

@@ -1361,33 +1361,37 @@ impl World {
     }
 
     pub async fn explode(self: &Arc<Self>, server: &Server, position: Vector3<f64>, power: f32) {
-        self.apply_explosion(server, position, power, true, false, false)
+        self.entity_explosion(server, -1, position, power, None, false)
             .await;
     }
 
-    pub(crate) async fn mob_explosion(
+    /// A mob source carries its block-griefing decision. The public, source-less
+    /// API uses -1 so listeners never confuse it with a live entity.
+    pub(crate) async fn entity_explosion(
         self: &Arc<Self>,
         server: &Server,
+        entity_id: i32,
         position: Vector3<f64>,
         power: f32,
-        grief: bool,
-    ) {
-        self.apply_explosion(server, position, power, grief, true, false)
-            .await;
-    }
-
-    pub(crate) async fn apply_explosion(
-        self: &Arc<Self>,
-        server: &Server,
-        position: Vector3<f64>,
-        power: f32,
-        break_blocks: bool,
-        mob_source: bool,
+        mob_griefing: Option<bool>,
         charged: bool,
-    ) {
+    ) -> bool {
         if !power.is_finite() || power <= 0.0 {
-            return;
+            return false;
         }
+        if crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
+            entity_id,
+            position,
+            power,
+            cancelled: false,
+        })
+        .await
+        .cancelled
+        {
+            return false;
+        }
+        let mob_source = mob_griefing.is_some();
+        let break_blocks = mob_griefing.unwrap_or(true);
         let explosion = Explosion::new(power, position);
         // Cover must be sampled before the explosion removes any blocks.
         explosion.damage_entities(self, mob_source, charged).await;
@@ -1414,6 +1418,7 @@ impl World {
                 ))
                 .await;
         }
+        true
     }
 
     pub async fn respawn_player(&self, player: &Arc<Player>, alive: bool) {
@@ -1934,10 +1939,10 @@ impl World {
         block_state_id: u16,
         flags: BlockFlags,
         expected: Option<u16>,
-    ) -> (u16, bool) {
+    ) -> (u16, bool, bool) {
         let Ok(chunk) = self.get_chunk(position).await else {
             // No backing chunk was loaded. Never create a replacement on a write.
-            return (block_state_id, false);
+            return (block_state_id, false, false);
         };
         let (chunk_pos, relative) = position.chunk_and_chunk_relative_position();
         let relative = ChunkRelativeBlockCoordinates::from(relative);
@@ -1947,11 +1952,11 @@ impl World {
             .get_block(relative)
             .unwrap_or(Block::AIR.default_state_id);
         if expected.is_some_and(|id| id != replaced_block_state_id) {
-            return (replaced_block_state_id, false);
+            return (replaced_block_state_id, false, false);
         }
         let block_state_id = bubbles::resolve(&chunk.blocks, relative, block_state_id);
         if replaced_block_state_id == block_state_id {
-            return (block_state_id, false);
+            return (block_state_id, false, false);
         }
         chunk.dirty = true;
         self.invalidate_chunk_cache(chunk_pos);
@@ -1962,9 +1967,44 @@ impl World {
             .as_ref()
             .zip(new_block.as_ref())
             .and_then(|(old, new)| self.devices.replace(*position, old, new));
+        // Both halves share the same column and chunk lock. A concurrent break
+        // of the second half must fail its expected-state check, even across sections.
+        let paired = old_block
+            .as_ref()
+            .filter(|old| {
+                matches!(old.name, "tall_grass" | "large_fern")
+                    && new_block.as_ref().is_some_and(|new| new.id != old.id)
+            })
+            .and_then(|old| {
+                let lower =
+                    crate::block::fixtures::prop(old, replaced_block_state_id, "half") == "lower";
+                let other = if lower {
+                    position.up()
+                } else {
+                    position.down()
+                };
+                if !(-64..320).contains(&other.0.y) {
+                    return None;
+                }
+                let rel = ChunkRelativeBlockCoordinates::from(
+                    other.chunk_and_chunk_relative_position().1,
+                );
+                let other_id = chunk.blocks.get_block(rel)?;
+                if Block::from_state_id(other_id)?.id != old.id
+                    || crate::block::fixtures::prop(old, other_id, "half")
+                        != if lower { "upper" } else { "lower" }
+                {
+                    return None;
+                }
+                chunk.blocks.set_block(rel, Block::AIR.default_state_id);
+                Some(other)
+            });
         chunk.blocks.set_block(relative, block_state_id);
         let mut changes = self.unsent_block_changes.lock().await;
         changes.insert(*position, block_state_id);
+        if let Some(other) = paired {
+            changes.insert(other, Block::AIR.default_state_id);
+        }
         let mut above = *position;
         bubbles::propagate(
             &mut chunk.blocks,
@@ -1980,10 +2020,10 @@ impl World {
         drop(chunk);
 
         let Some(old_block) = old_block else {
-            return (replaced_block_state_id, true);
+            return (replaced_block_state_id, true, paired.is_some());
         };
         let Some(new_block) = new_block else {
-            return (replaced_block_state_id, true);
+            return (replaced_block_state_id, true, paired.is_some());
         };
 
         let old_light_props =
@@ -1994,6 +2034,11 @@ impl World {
             self.unsent_light_chunks.lock().await.insert(chunk_pos);
         }
 
+        if let Some(other) = paired
+            && flags.contains(BlockFlags::NOTIFY_NEIGHBORS)
+        {
+            self.update_neighbors(&other, None).await;
+        }
         if let Some(contents) = released {
             contents.spill(self, *position).await;
         }
@@ -2060,7 +2105,7 @@ impl World {
         }
 
         let Ok(block_state) = self.get_block_state(position).await else {
-            return (replaced_block_state_id, true);
+            return (replaced_block_state_id, true, paired.is_some());
         };
 
         // WorldChunk.java line 318
@@ -2119,7 +2164,7 @@ impl World {
             }
         }
 
-        (replaced_block_state_id, true)
+        (replaced_block_state_id, true, paired.is_some())
     }
 
     pub async fn schedule_block_tick(
@@ -2202,24 +2247,35 @@ impl World {
             }
             _ => None,
         };
-        let event = BlockBreakEvent::new(cause.clone(), block.clone(), 0, false);
+        let mut context = block::DropContext {
+            tool,
+            player: cause.is_some(),
+            ..Default::default()
+        };
+        let allowed = !flags.contains(BlockFlags::SKIP_DROPS)
+            && self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_tile_drops;
+        let xp = if allowed { context.block_xp(&block) } else { 0 };
+        let event = BlockBreakEvent::new(cause.clone(), block.clone(), xp, allowed);
 
-        let event = PLUGIN_MANAGER
-            .lock()
-            .await
-            .fire::<BlockBreakEvent>(event)
-            .await;
+        let event = crate::plugin::emit(event).await;
 
         let replacement = if matches!(block.name, "kelp" | "kelp_plant") {
             Block::WATER.default_state_id
         } else {
             Block::AIR.default_state_id
         };
-        if !event.cancelled
-            && self
-                .replace_block_state(position, state.id, replacement, flags)
-                .await
-        {
+        if event.cancelled {
+            return false;
+        }
+        let (_, changed, paired) = self
+            .write_block_state(position, replacement, flags, Some(state.id))
+            .await;
+        if changed {
+            context.matching_half = Some(paired);
             let broken_block_state_id = state.id;
 
             let particles_packet = CWorldEvent::new(
@@ -2234,20 +2290,26 @@ impl World {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .do_tile_drops;
-            if !flags.contains(BlockFlags::SKIP_DROPS) && do_tile_drops {
-                block::drop_with_context(
-                    self,
-                    &block,
-                    position,
-                    true,
-                    broken_block_state_id,
-                    block::DropContext {
-                        tool,
-                        player: cause.is_some(),
-                        explosion_radius: None,
-                    },
-                )
-                .await;
+            if allowed && do_tile_drops {
+                if event.drop {
+                    block::drop_with_context(
+                        self,
+                        &block,
+                        position,
+                        false,
+                        broken_block_state_id,
+                        context,
+                    )
+                    .await;
+                }
+                if event.exp > 0 {
+                    crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                        self,
+                        position.to_f64(),
+                        event.exp,
+                    )
+                    .await;
+                }
             }
 
             match cause {
@@ -2266,6 +2328,12 @@ impl World {
         let (coord, _) = position.chunk_and_chunk_relative_position();
         if let Some(chunk) = self.level.try_get_chunk(coord) {
             return Ok(chunk.clone());
+        }
+        if crate::block::storage::HOPPER_READ
+            .try_with(|active| *active)
+            .unwrap_or(false)
+        {
+            return Err(GetBlockError::ChunkUnavailable);
         }
         Ok(self.receive_chunk(coord).await?.0)
     }

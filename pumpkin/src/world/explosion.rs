@@ -16,6 +16,14 @@ use crate::entity::{
 use pumpkin_data::{damage::DamageType, entity::EntityType};
 use pumpkin_util::GameMode;
 
+fn contains_water(block: &pumpkin_data::block::Block, id: u16) -> bool {
+    matches!(
+        block.name,
+        "water" | "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass"
+    ) || (!matches!(block.name, "air" | "void_air" | "cave_air")
+        && crate::block::fixtures::prop(block, id, "waterlogged") == "true")
+}
+
 pub struct Explosion {
     power: f32,
     pos: Vector3<f64>,
@@ -41,7 +49,7 @@ impl Explosion {
             .filter(|target| {
                 let entity = target.get_entity();
                 entity.entity_type != EntityType::PLAYER
-                    && target.get_living_entity().is_some()
+                    && (target.get_living_entity().is_some() || target.dropped_item().is_some())
                     && entity.pos.load().squared_distance_to_vec(self.pos) <= radius * radius
             })
             .cloned()
@@ -99,7 +107,7 @@ impl Explosion {
         if entity.is_invulnerable_to(&DamageType::EXPLOSION)
             || target
                 .get_living_entity()
-                .is_none_or(|living| living.health.load() <= 0.)
+                .is_some_and(|living| living.health.load() <= 0.)
         {
             return;
         }
@@ -148,7 +156,11 @@ impl Explosion {
             .sub(&self.pos);
         // Hurt cooldown can reject damage after a direct projectile hit.
         // The blast still imparts its own impulse.
-        if let Some(player) = world.get_player_by_id(entity.entity_id).await {
+        if let Some(item) = target.dropped_item() {
+            if item.blast(amount).await {
+                return;
+            }
+        } else if let Some(player) = world.get_player_by_id(entity.entity_id).await {
             player
                 .take_hit(amount, DamageType::EXPLOSION, false, Some(self.pos))
                 .await;
@@ -165,6 +177,7 @@ impl Explosion {
 
     async fn get_blocks_to_destroy(&self, world: &World) -> Vec<BlockPos> {
         let mut set = HashSet::new();
+        let mut resistances = std::collections::HashMap::new();
         for x in 0..16 {
             for y in 0..16 {
                 'block2: for z in 0..16 {
@@ -188,19 +201,22 @@ impl Explosion {
                     let mut h = self.power * (0.7 + rand::random::<f32>() * 0.6);
                     while h > 0.0 {
                         let block_pos = BlockPos::floored(pos_x, pos_y, pos_z);
-                        let Ok(block) = world.get_block(&block_pos).await else {
+                        let Ok((block, state)) = world.get_block_and_block_state(&block_pos).await
+                        else {
                             continue 'block2;
                         };
 
-                        // if !world.is_in_build_limit(&block_pos) {
-                        //     // Pass by reference
-                        //     continue 'block2;
-                        // }
-
-                        // TODO: This should only check air & fluid
-                        // AIR has blast_resistance of 0
-                        if block.blast_resistance > 0.0 {
-                            h -= (block.blast_resistance + 0.3) * 0.3;
+                        let resistance = *resistances.entry(state.id).or_insert_with(|| {
+                            if contains_water(&block, state.id) {
+                                block
+                                    .blast_resistance
+                                    .max(pumpkin_data::block::Block::WATER.blast_resistance)
+                            } else {
+                                block.blast_resistance
+                            }
+                        });
+                        if resistance > 0.0 {
+                            h -= (resistance + 0.3) * 0.3;
                         }
                         if h > 0.0 {
                             set.insert(block_pos);
@@ -242,10 +258,20 @@ impl Explosion {
 
             let pumpkin_block = server.block_registry.get_pumpkin_block(&block);
 
-            if !world
-                .replace_block_state(&pos, block_state.id, 0, BlockFlags::NOTIFY_ALL)
-                .await
-            {
+            let replacement = if contains_water(&block, block_state.id) {
+                pumpkin_data::block::Block::WATER.default_state_id
+            } else {
+                pumpkin_data::block::Block::AIR.default_state_id
+            };
+            let (_, changed, paired) = world
+                .write_block_state(
+                    &pos,
+                    replacement,
+                    BlockFlags::NOTIFY_ALL,
+                    Some(block_state.id),
+                )
+                .await;
+            if !changed {
                 continue;
             }
 
@@ -258,6 +284,7 @@ impl Explosion {
                     block_state.id,
                     DropContext {
                         explosion_radius: decay.then_some(self.power),
+                        matching_half: Some(paired),
                         ..Default::default()
                     },
                 )

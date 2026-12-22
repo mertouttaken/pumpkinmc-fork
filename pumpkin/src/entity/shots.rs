@@ -894,9 +894,13 @@ impl EntityBase for Shot {
                     .unwrap_or_else(|e| e.into_inner())
                     .mob_griefing;
             if self.entity.entity_type == EntityType::FIREBALL && age <= 160 {
-                w.mob_explosion(server, pos, 1.0, grief).await;
-            } else if self.entity.entity_type == EntityType::WITHER_SKULL && age <= 160 {
-                w.mob_explosion(server, pos, 1.0, grief).await;
+                w.entity_explosion(server, self.entity.entity_id, pos, 1.0, Some(grief), false)
+                    .await;
+            } else if self.entity.entity_type == EntityType::WITHER_SKULL
+                && age <= 160
+                && w.entity_explosion(server, self.entity.entity_id, pos, 1.0, Some(grief), false)
+                    .await
+            {
                 for p in w.get_nearby_players(pos, 3.0).await.into_values() {
                     p.receive_effect(pumpkin_data::entity::EffectType::Wither, 200, 1, 1.0)
                         .await;

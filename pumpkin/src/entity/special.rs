@@ -255,7 +255,8 @@ impl MobEntity {
         if self.living_entity.health.load() <= 0. {
             if !self.special.variant.swap(true, Relaxed) {
                 e.remove().await;
-                w.explode(server, e.pos.load(), 6.).await;
+                w.entity_explosion(server, e.entity_id, e.pos.load(), 6., None, false)
+                    .await;
             }
             return;
         }

@@ -156,6 +156,8 @@ pub(crate) struct DropContext {
     pub tool: Option<ItemStack>,
     pub player: bool,
     pub explosion_radius: Option<f32>,
+    // Captured by the block write before either half disappears.
+    pub matching_half: Option<bool>,
 }
 
 pub(crate) async fn drop_with_context(
@@ -174,7 +176,9 @@ pub(crate) async fn drop_with_context(
             Block::properties(block, state_id).map_or_else(Vec::new, |props| props.to_props());
         // The bundled location checks only require the matching half of a
         // two-block plant. An orphaned half must not roll a second drop.
-        let matching_half = if matches!(block.name, "large_fern" | "tall_grass") {
+        let matching_half = if let Some(matched) = context.matching_half {
+            matched
+        } else if matches!(block.name, "large_fern" | "tall_grass") {
             let lower = fixtures::prop(block, state_id, "half") == "lower";
             let other = pos.offset(Vector3::new(0, if lower { 1 } else { -1 }, 0));
             world
@@ -227,12 +231,10 @@ pub(crate) async fn drop_with_context(
         }
     }
 
-    if experience && context.enchantment("silk_touch") == 0 {
-        if let Some(experience) = &block.experience {
-            let amount = experience.experience.get();
-            if amount > 0 {
-                ExperienceOrbEntity::spawn(world, pos.to_f64(), amount as u32).await;
-            }
+    if experience {
+        let amount = context.block_xp(block);
+        if amount > 0 {
+            ExperienceOrbEntity::spawn(world, pos.to_f64(), amount).await;
         }
     }
 }
@@ -269,6 +271,16 @@ pub async fn calc_block_breaking(player: &Player, state: &BlockState, block_name
 }
 
 impl DropContext {
+    pub(crate) fn block_xp(&self, block: &Block) -> u32 {
+        if self.enchantment("silk_touch") > 0 {
+            return 0;
+        }
+        block
+            .experience
+            .as_ref()
+            .map_or(0, |xp| xp.experience.get().max(0) as u32)
+    }
+
     fn enchantment(&self, name: &str) -> u8 {
         self.tool
             .as_ref()

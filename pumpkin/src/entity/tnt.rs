@@ -64,22 +64,16 @@ impl EntityBase for TNTEntity {
         }
         if remaining == 1 {
             self.entity.remove().await;
-            if crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
-                entity_id: self.entity.entity_id,
-                position: self.entity.pos.load(),
-                power: self.power,
-                cancelled: false,
-            })
-            .await
-            .cancelled
-            {
-                return;
-            }
-            self.entity
-                .world
-                .read()
-                .await
-                .explode(server, self.entity.pos.load(), self.power)
+            let world = self.entity.world.read().await.clone();
+            world
+                .entity_explosion(
+                    server,
+                    self.entity.entity_id,
+                    self.entity.pos.load(),
+                    self.power,
+                    None,
+                    false,
+                )
                 .await;
         }
     }

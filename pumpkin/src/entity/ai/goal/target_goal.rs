@@ -898,12 +898,12 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
     let charged = mob.special.variant.load(Relaxed);
     mob.living_entity.death_effects().await;
     world
-        .apply_explosion(
+        .entity_explosion(
             server,
+            e.entity_id,
             pos,
             if charged { 6. } else { 3. },
-            grief,
-            true,
+            Some(grief),
             charged,
         )
         .await;

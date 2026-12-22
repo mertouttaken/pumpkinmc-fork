@@ -24,80 +24,118 @@ fn filled<C: Container + Default>(items: Vec<Option<ItemStack>>) -> C {
     }
     out
 }
-fn first_extractable(menu: &dyn Container) -> Option<&ItemStack> {
-    let slots = menu.all_slots_ref();
-    if menu.furnace_state().is_some() {
-        return slots[2].or_else(|| {
-            slots[1].filter(|s| matches!(s.item.registry_key, "bucket" | "water_bucket"))
-        });
-    }
-    slots.into_vec().into_iter().flatten().next()
+// Redstone, comparator and double-chest lookups can cross chunk borders.
+// Suppress implicit loads for those nested reads, never for plugin callbacks.
+tokio::task_local! { pub(crate) static HOPPER_READ: bool; }
+
+#[derive(PartialEq)]
+struct Transfer {
+    source: usize,
+    destination: usize,
+    stack: ItemStack,
+    // ItemStack equality intentionally excludes counts.
+    source_count: u8,
+    destination_count: u8,
+    amount: u8,
 }
 
-fn transfer(src: &mut dyn Container, dst: &mut dyn Container, from_top: bool) -> bool {
-    let from_furnace = src.furnace_state().is_some();
+fn plan_transfer(
+    src: &dyn Container,
+    dst: &dyn Container,
+    from_top: bool,
+    limit: usize,
+) -> Option<Transfer> {
+    let furnace = src.furnace_state().is_some();
     let to_furnace = dst.furnace_state().is_some();
-    let dst_limit = if *dst.window_type() == WindowType::Crafter3x3 {
-        9
-    } else {
-        usize::MAX
-    };
-    let src_limit = if *src.window_type() == WindowType::Crafter3x3 {
-        9
-    } else {
-        usize::MAX
-    };
+    let sources = src.all_slots_ref();
+    let targets = dst.all_slots_ref();
     let disabled = dst.disabled_slots();
-    let mut targets = dst.all_slots();
-    let mut sources = src.all_slots();
-    if from_furnace {
-        // The bottom face exposes the output before any bucket remainder.
-        sources.swap(0, 2);
-    }
-    for (source_index, s) in sources.iter_mut().take(src_limit).enumerate() {
-        let Some(item) = s.as_mut() else {
+    let len = if furnace {
+        2
+    } else if *src.window_type() == WindowType::Crafter3x3 {
+        9
+    } else {
+        sources.len()
+    };
+    let end = if *dst.window_type() == WindowType::Crafter3x3 {
+        9
+    } else {
+        targets.len()
+    };
+    for i in 0..len {
+        let source = if furnace { 2 - i } else { i };
+        let Some(item) = sources[source] else {
             continue;
         };
         if item.item_count == 0
-            || (from_furnace
-                && (source_index == 2
-                    || (source_index == 1
-                        && !matches!(item.item.registry_key, "bucket" | "water_bucket"))))
+            || (furnace
+                && source == 1
+                && !matches!(item.item.registry_key, "bucket" | "water_bucket"))
         {
             continue;
         }
-        for (index, t) in targets.iter_mut().take(dst_limit).enumerate() {
-            if to_furnace {
-                if from_top {
-                    if index != 0 {
-                        continue;
-                    }
-                } else if index != 1 || !super::blocks::furnace::accepts_side(item, t.is_none()) {
-                    continue;
-                }
-            }
-            if index < 9 && disabled & (1 << index) != 0 {
+        for (destination, target) in targets.iter().copied().take(end).enumerate() {
+            if destination < 9 && disabled & (1 << destination) != 0 {
                 continue;
             }
-            if let Some(d) = t.as_mut() {
-                if d != item || d.item_count >= d.item.components.max_stack_size {
-                    continue;
-                }
-                d.item_count += 1;
+            if to_furnace
+                && (if from_top {
+                    destination != 0
+                } else {
+                    destination != 1
+                        || !super::blocks::furnace::accepts_side(item, target.is_none())
+                })
+            {
+                continue;
+            }
+            if target.is_some_and(|d| d != item) {
+                continue;
+            }
+            let destination_count = target.map_or(0, |s| s.item_count);
+            let max = if to_furnace && destination == 1 && item.item.registry_key == "bucket" {
+                1
             } else {
-                let mut one = item.clone();
-                one.item_count = 1;
-                **t = Some(one);
+                item.item.components.max_stack_size
+            };
+            let amount = usize::from(item.item_count.min(max.saturating_sub(destination_count)))
+                .min(limit) as u8;
+            if amount > 0 {
+                return Some(Transfer {
+                    source,
+                    destination,
+                    stack: item.clone(),
+                    source_count: item.item_count,
+                    destination_count,
+                    amount,
+                });
             }
-            item.item_count -= 1;
-            if item.item_count == 0 {
-                **s = None;
-            }
-            return true;
         }
     }
-    false
+    None
 }
+
+impl Transfer {
+    // Called only while both menus remain locked after validating the plan.
+    fn apply(self, src: &mut dyn Container, dst: &mut dyn Container, amount: u8) {
+        let mut sources = src.all_slots();
+        let targets = dst.all_slots();
+        let slot = &mut sources[self.source];
+        let Some(stack) = slot.as_mut() else { return };
+        stack.item_count -= amount;
+        if stack.item_count == 0 {
+            **slot = None;
+        }
+        if let Some(existing) = targets[self.destination].as_mut() {
+            existing.item_count += amount;
+        } else {
+            *targets[self.destination] = Some(ItemStack {
+                item_count: amount,
+                ..self.stack
+            });
+        }
+    }
+}
+
 impl World {
     pub async fn ensure_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) -> Option<u64> {
         let mut all = self.open_containers.write().await;
@@ -334,6 +372,11 @@ impl World {
         if let Some(state) = cooking
             && let Some(kind) = super::blocks::furnace::recipe_kind(b.name)
             && !flags.contains(BlockFlags::SKIP_DROPS)
+            && self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_tile_drops
         {
             let xp = super::blocks::furnace::earned_xp(kind, &state);
             if xp > 0 {
@@ -346,6 +389,19 @@ impl World {
         }
     }
     pub async fn tick_hoppers(self: &Arc<Self>, limit: usize) {
+        HOPPER_READ
+            .scope(true, self.tick_loaded_hoppers(limit))
+            .await;
+    }
+
+    fn hopper_active(&self, pos: BlockPos) -> bool {
+        let key = pos.chunk_and_chunk_relative_position().0;
+        self.level.is_chunk_watched(&key) && self.level.try_get_chunk(key).is_some()
+    }
+
+    async fn tick_loaded_hoppers(self: &Arc<Self>, limit: usize) {
+        let notify = !pumpkin_config::advanced_config().hopper.disable_move_event
+            && crate::plugin::listening::<crate::plugin::gameplay::InventoryMoveItemEvent>().await;
         let mut edges = std::collections::HashSet::new();
         let positions: Vec<_> = self
             .open_containers
@@ -356,6 +412,9 @@ impl World {
             .filter_map(OpenContainer::get_location)
             .collect();
         for pos in positions {
+            if !self.hopper_active(pos) {
+                continue;
+            }
             let Ok((block, s)) = self.get_block_and_block_state(&pos).await else {
                 continue;
             };
@@ -364,6 +423,9 @@ impl World {
             }
             let output = pos.offset(dir(&prop(&block, s.id, "facing")).to_offset());
             for p in [output, pos.up()] {
+                if !self.hopper_active(p) {
+                    continue;
+                }
                 if let Ok(target) = self.get_block(&p).await
                     && matches!(
                         target.name,
@@ -383,6 +445,9 @@ impl World {
                 }
             }
             for (from, to) in [(pos, output), (pos.up(), pos)] {
+                if !self.hopper_active(from) || !self.hopper_active(to) {
+                    continue;
+                }
                 let all = self.open_containers.read().await;
                 let find = |p| {
                     all.iter().find(|(_, c)| {
@@ -412,69 +477,75 @@ impl World {
                 }
                 let left = src.contents();
                 let right = dst.contents();
-                let mut count = limit;
-                if !pumpkin_config::advanced_config().hopper.disable_move_event
-                    && crate::plugin::listening::<crate::plugin::gameplay::InventoryMoveItemEvent>()
-                        .await
-                {
-                    let first = left
-                        .try_lock()
-                        .ok()
-                        .and_then(|menu| first_extractable(&**menu).cloned());
-                    let Some(item) = first else {
-                        continue;
+                drop(all);
+                let mut remaining = limit;
+                let mut updates = None;
+                while remaining > 0 {
+                    let Some(plan) = ({
+                        let (Ok(source), Ok(destination)) = (left.try_lock(), right.try_lock())
+                        else {
+                            break;
+                        };
+                        plan_transfer(&**source, &**destination, from == to.up(), remaining)
+                    }) else {
+                        break;
                     };
-                    drop(all);
-                    let ev = crate::plugin::emit(crate::plugin::gameplay::InventoryMoveItemEvent {
-                        source: from,
-                        destination: to,
-                        item: item.clone(),
-                        amount: limit.min(usize::from(item.item_count)),
-                        pushing: from == pos,
-                        cancelled: false,
-                    })
-                    .await;
-                    if ev.cancelled {
-                        continue;
+                    let mut amount = plan.amount;
+                    if notify {
+                        let ev = HOPPER_READ
+                            .scope(
+                                false,
+                                crate::plugin::emit(
+                                    crate::plugin::gameplay::InventoryMoveItemEvent {
+                                        source: from,
+                                        destination: to,
+                                        item: plan.stack.clone(),
+                                        amount: usize::from(amount),
+                                        pushing: from == pos,
+                                        cancelled: false,
+                                    },
+                                ),
+                            )
+                            .await;
+                        if ev.cancelled || ev.amount == 0 || ev.item != plan.stack {
+                            break;
+                        }
+                        amount = ev.amount.min(usize::from(amount)) as u8;
                     }
-                    count = ev.amount.min(limit).min(usize::from(item.item_count));
-                    let Some(guard) = left.try_lock().ok() else {
-                        continue;
+                    let all = self.open_containers.read().await;
+                    let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
+                        break;
                     };
-                    if first_extractable(&**guard) != Some(&item) {
-                        continue;
-                    }
-                } else {
-                    drop(all);
-                }
-                let all = self.open_containers.read().await;
-                let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
-                    continue;
-                };
-                if !Arc::ptr_eq(&src.contents(), &left) || !Arc::ptr_eq(&dst.contents(), &right) {
-                    continue;
-                }
-                let (Ok(mut source), Ok(mut destination)) = (left.try_lock(), right.try_lock())
-                else {
-                    continue;
-                };
-                let mut moved = false;
-                for _ in 0..count {
-                    if !transfer(&mut **source, &mut **destination, from == to.up()) {
+                    if !Arc::ptr_eq(&src.contents(), &left)
+                        || !Arc::ptr_eq(&dst.contents(), &right)
+                        || !self.hopper_active(from)
+                        || !self.hopper_active(to)
+                    {
                         break;
                     }
-                    moved = true;
+                    let (Ok(mut source), Ok(mut destination)) = (left.try_lock(), right.try_lock())
+                    else {
+                        break;
+                    };
+                    if plan_transfer(&**source, &**destination, from == to.up(), remaining).as_ref()
+                        != Some(&plan)
+                    {
+                        break;
+                    }
+                    let reduced = amount < plan.amount;
+                    plan.apply(&mut **source, &mut **destination, amount);
+                    updates = Some([
+                        (a, src.all_player_ids(), left.clone()),
+                        (b, dst.all_player_ids(), right.clone()),
+                    ]);
+                    remaining -= usize::from(amount);
+                    if reduced {
+                        break;
+                    }
                 }
-                if !moved {
+                let Some(updates) = updates else {
                     continue;
-                }
-                let updates = [
-                    (a, src.all_player_ids(), left.clone()),
-                    (b, dst.all_player_ids(), right.clone()),
-                ];
-                drop(source);
-                drop(destination);
-                drop(all);
+                };
                 for (key, ids, menu) in updates {
                     for id in ids {
                         if let Some(p) = self.get_player_by_id(id).await
