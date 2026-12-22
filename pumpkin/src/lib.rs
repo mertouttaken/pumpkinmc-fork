@@ -5,9 +5,7 @@ use crate::net::{Client, lan_broadcast, query, rcon::RCONServer};
 use crate::server::{Server, ticker::Ticker};
 use log::{Level, LevelFilter, Log};
 use plugin::PluginManager;
-use plugin::server::server_command::ServerCommandEvent;
 use pumpkin_config::{BASIC_CONFIG, advanced_config};
-use pumpkin_macros::send_cancellable;
 use pumpkin_util::text::TextComponent;
 use rustyline_async::{Readline, ReadlineEvent};
 use std::str::FromStr;
@@ -397,18 +395,18 @@ fn setup_console(rl: Readline, server: Arc<Server>) {
 
             match result {
                 Ok(ReadlineEvent::Line(line)) => {
-                    send_cancellable! {{
-                        ServerCommandEvent::new(line.clone());
-
-                        'after: {
-                            let dispatcher = server.command_dispatcher.read().await;
-
-                            dispatcher
-                                .handle_command(&mut command::CommandSender::Console, &server, &line)
-                                .await;
-                            let _ = rl.add_history_entry(line);
-                        }
-                    }}
+                    let mut sender = command::CommandSender::Console;
+                    if let Some(cmd) =
+                        command::dispatcher::CommandDispatcher::prepare(&sender, line.clone()).await
+                    {
+                        server
+                            .command_dispatcher
+                            .read()
+                            .await
+                            .execute_prepared(&mut sender, &server, cmd)
+                            .await;
+                        let _ = rl.add_history_entry(line);
+                    }
                 }
                 Ok(ReadlineEvent::Interrupted) => {
                     stop_server();

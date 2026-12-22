@@ -1139,7 +1139,14 @@ impl Player {
         let position = if let Some(pos) = position {
             pos
         } else {
-            new_world.world_spawn_position().await
+            let Some(spawn) = new_world.safe_world_spawn().await else {
+                self.send_system_message(&TextComponent::text(
+                    "No safe spawn in the destination world.",
+                ))
+                .await;
+                return;
+            };
+            spawn
         };
         let yaw = yaw.unwrap_or_else(|| new_world.spawn_yaw());
         let pitch = pitch.unwrap_or(10.0);
@@ -2479,17 +2486,7 @@ impl Player {
                     .await;
             }
             SChatCommand::PACKET_ID => {
-                let mut msg = SChatCommand::read(payload)?;
-                let ev = emit(PlayerCommandPreprocessEvent {
-                    player: self.clone(),
-                    command: msg.command,
-                    cancelled: false,
-                })
-                .await;
-                if ev.cancelled {
-                    return Ok(());
-                }
-                msg.command = ev.command;
+                let msg = SChatCommand::read(payload)?;
                 self.handle_chat_command(server, &msg).await;
             }
             SChatMessage::PACKET_ID => {

@@ -63,14 +63,75 @@ pub struct CommandDispatcher {
     pub(crate) console_only: HashSet<String>,
 }
 
+/// Created only after all applicable command events have accepted the text.
+pub(crate) struct PreparedCommand(String);
+
 /// Stores registered [`CommandTree`]s and dispatches commands to them.
 impl CommandDispatcher {
+    // Network and console entry points run callbacks before taking the dispatcher lock.
+    pub(crate) async fn prepare(
+        sender: &CommandSender,
+        command: String,
+    ) -> Option<PreparedCommand> {
+        use crate::plugin::{
+            emit,
+            gameplay::PlayerCommandPreprocessEvent,
+            player::player_command_send::PlayerCommandSendEvent,
+            server::server_command::{ServerCommandEvent, ServerCommandSource},
+        };
+        match sender {
+            CommandSender::Player(player) => {
+                let first = emit(PlayerCommandPreprocessEvent {
+                    player: player.clone(),
+                    command,
+                    cancelled: false,
+                })
+                .await;
+                if first.cancelled {
+                    return None;
+                }
+                let event = emit(PlayerCommandSendEvent::new(player.clone(), first.command)).await;
+                if event.cancelled {
+                    return None;
+                }
+                if pumpkin_config::advanced_config().commands.log_console {
+                    log::info!(
+                        "Player ({}): executed command /{}",
+                        player.gameprofile.name,
+                        event.command
+                    );
+                }
+                Some(PreparedCommand(event.command))
+            }
+            CommandSender::Console | CommandSender::Rcon(_) => {
+                let mut event = ServerCommandEvent::new(command);
+                if matches!(sender, CommandSender::Rcon(_)) {
+                    event.source = ServerCommandSource::Rcon;
+                }
+                let event = emit(event).await;
+                (!event.cancelled).then_some(PreparedCommand(event.command))
+            }
+        }
+    }
+
     pub async fn handle_command<'a>(
         &'a self,
         sender: &mut CommandSender,
         server: &'a Server,
         cmd: &'a str,
     ) {
+        if let Some(prepared) = Self::prepare(sender, cmd.to_owned()).await {
+            self.execute_prepared(sender, server, prepared).await;
+        }
+    }
+
+    pub(crate) async fn execute_prepared(
+        &self,
+        sender: &mut CommandSender,
+        server: &Server,
+        prepared: PreparedCommand,
+    ) {
+        let cmd = prepared.0.as_str();
         if let Err(e) = self.dispatch(sender, server, cmd).await {
             match e.into_string_or_pumpkin_error(cmd) {
                 Ok(err) => {
@@ -159,7 +220,7 @@ impl CommandDispatcher {
     }
 
     /// Execute a command using its corresponding [`CommandTree`].
-    pub(crate) async fn dispatch<'a>(
+    async fn dispatch<'a>(
         &'a self,
         src: &mut CommandSender,
         server: &'a Server,

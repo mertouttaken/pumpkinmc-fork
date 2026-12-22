@@ -336,9 +336,7 @@ impl Player {
     pub async fn personal_spawn(&self, w: &World) -> Option<(Vector3<f64>, f32)> {
         let (head, yaw) = self.respawn.load()?;
         if let Some(yaw) = yaw {
-            return (w.get_block_state(&head).await.ok()?.air
-                && w.get_block_state(&head.up()).await.ok()?.air)
-                .then(|| (head.to_f64(), yaw));
+            return w.safe_spawn_at(head).await.then(|| (head.to_f64(), yaw));
         }
         if !w.get_block(&head).await.ok()?.name.ends_with("_bed") {
             return None;
@@ -347,10 +345,7 @@ impl Player {
             for x in -1..=1 {
                 for z in -1..=1 {
                     let at = BlockPos::new(head.0.x + x, head.0.y + dy, head.0.z + z);
-                    if w.get_block_state(&at).await.ok()?.air
-                        && w.get_block_state(&at.up()).await.ok()?.air
-                        && w.get_block_state(&at.down()).await.ok()?.is_solid
-                    {
+                    if w.safe_spawn_at(at).await {
                         return Some((at.to_f64(), w.spawn_yaw()));
                     }
                 }

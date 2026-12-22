@@ -20,7 +20,11 @@ impl RCONServer {
 
         let password = Arc::new(config.password.clone());
 
-        let mut connections = 0;
+        let connections = (config.max_connections != 0).then(|| {
+            Arc::new(tokio::sync::Semaphore::new(
+                (config.max_connections as usize).min(tokio::sync::Semaphore::MAX_PERMITS),
+            ))
+        });
         while !SHOULD_STOP.load(std::sync::atomic::Ordering::Relaxed) {
             let await_new_client = || async {
                 let t1 = listener.accept();
@@ -38,18 +42,22 @@ impl RCONServer {
             };
             let (connection, address) = result?;
 
-            if config.max_connections != 0 && connections >= config.max_connections {
-                continue;
-            }
-
-            connections += 1;
+            let permit = match &connections {
+                Some(limit) => match limit.clone().try_acquire_owned() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => continue,
+                },
+                None => None,
+            };
             let mut client = RCONClient::new(connection, address);
 
             let password = password.clone();
             let server = server.clone();
-            tokio::spawn(async move { while !client.handle(&server, &password).await {} });
-            log::debug!("closed RCON connection");
-            connections -= 1;
+            tokio::spawn(async move {
+                let _permit = permit;
+                while !client.handle(&server, &password).await {}
+                log::debug!("closed RCON connection");
+            });
         }
         Ok(())
     }
@@ -88,18 +96,31 @@ impl RCONClient {
                 }
             }
             // If we get a close here, we might have a reply, which we still want to write.
-            let _ = self.poll(server, password).await.map_err(|e| {
-                log::error!("RCON error: {e}");
-                self.closed = true;
-            });
+            while !self.closed {
+                match self.receive_packet().await {
+                    Ok(Some(packet)) => {
+                        if let Err(e) = self.poll(server, password, packet).await {
+                            log::error!("RCON error: {e}");
+                            self.closed = true;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        log::error!("RCON error: {e}");
+                        self.closed = true;
+                    }
+                }
+            }
         }
         self.closed
     }
 
-    async fn poll(&mut self, server: &Arc<Server>, password: &str) -> Result<(), PacketError> {
-        let Some(packet) = self.receive_packet().await? else {
-            return Ok(());
-        };
+    async fn poll(
+        &mut self,
+        server: &Arc<Server>,
+        password: &str,
+        packet: Packet,
+    ) -> Result<(), PacketError> {
         let config = &advanced_config().networking.rcon;
         match packet.get_type() {
             ServerboundPacket::Auth => {
@@ -122,22 +143,26 @@ impl RCONClient {
                 if self.logged_in {
                     let output = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
 
-                    let server_clone = server.clone();
-                    let output_clone = output.clone();
-                    let packet_body = packet.get_body().to_owned();
-                    tokio::spawn(async move {
-                        let dispatcher = server_clone.command_dispatcher.read().await;
-                        dispatcher
-                            .handle_command(
-                                &mut crate::command::CommandSender::Rcon(output_clone),
-                                &server_clone,
-                                &packet_body,
-                            )
+                    let mut sender = crate::command::CommandSender::Rcon(output.clone());
+                    if let Some(cmd) = crate::command::dispatcher::CommandDispatcher::prepare(
+                        &sender,
+                        packet.get_body().to_owned(),
+                    )
+                    .await
+                    {
+                        server
+                            .command_dispatcher
+                            .read()
+                            .await
+                            .execute_prepared(&mut sender, server, cmd)
                             .await;
-                    });
-
-                    let output = output.lock().await;
-                    for line in output.iter() {
+                    }
+                    let lines = std::mem::take(&mut *output.lock().await);
+                    if lines.is_empty() {
+                        self.send(ClientboundPacket::Output, packet.get_id(), "")
+                            .await?;
+                    }
+                    for line in &lines {
                         if config.logging.commands {
                             log::info!("RCON ({}): {}", self.address, line);
                         }
@@ -168,7 +193,7 @@ impl RCONClient {
     ) -> Result<(), PacketError> {
         let buf = packet.write_buf(id, body);
         self.connection
-            .write(&buf)
+            .write_all(&buf)
             .await
             .map_err(PacketError::FailedSend)?;
         Ok(())

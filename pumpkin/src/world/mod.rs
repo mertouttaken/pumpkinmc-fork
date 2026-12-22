@@ -887,8 +887,7 @@ impl World {
         }
     }
 
-    /// Honor an explicit spawn height when the player fits. New worlds use
-    /// a placeholder spawn high above terrain, so resolve that to the surface.
+    /// Compass anchor. A temporary safe landing must not move the configured spawn.
     pub async fn world_spawn_position(&self) -> Vector3<f64> {
         if let Some((pos, _)) = self.custom_spawn.load() {
             return pos.to_f64();
@@ -914,6 +913,78 @@ impl World {
             self.get_top_block(Vector2::new(x, z)).await + 1
         };
         Vector3::new(f64::from(x), f64::from(height), f64::from(z))
+    }
+
+    pub(crate) async fn safe_spawn_at(&self, pos: BlockPos) -> bool {
+        if !(-63..319).contains(&pos.0.y) || !self.worldborder.lock().await.contains_block(&pos) {
+            return false;
+        }
+        // Use one chunk snapshot for the floor, feet and head.
+        let Ok(chunk) = self.get_chunk(&pos).await else {
+            return false;
+        };
+        let chunk = chunk.read().await;
+        let at = |p: BlockPos| {
+            let (_, relative) = p.chunk_and_chunk_relative_position();
+            chunk
+                .blocks
+                .get_block(ChunkRelativeBlockCoordinates::from(relative))
+                .and_then(get_block_and_state_by_state_id)
+        };
+        let Some((floor, state)) = at(pos.down()) else {
+            return false;
+        };
+        let shapes = pumpkin_world::block::registry::get_block_collision_shapes(state.id)
+            .unwrap_or_default();
+        // Reject walls extending into the player's feet and shapes with a hollow center.
+        state.is_solid
+            && shapes.iter().all(|shape| shape.max[1] <= 1.0)
+            && shapes.iter().any(|shape| {
+                shape.min[0] <= 0.5
+                    && shape.max[0] >= 0.5
+                    && shape.min[2] <= 0.5
+                    && shape.max[2] >= 0.5
+            })
+            && !matches!(
+                floor.name,
+                "magma_block"
+                    | "cactus"
+                    | "campfire"
+                    | "soul_campfire"
+                    | "powder_snow"
+                    | "pointed_dripstone"
+            )
+            && at(pos).is_some_and(|(_, s)| s.air)
+            && at(pos.up()).is_some_and(|(_, s)| s.air)
+    }
+
+    pub(crate) async fn safe_world_spawn(&self) -> Option<Vector3<f64>> {
+        let anchor = self.world_spawn_position().await;
+        let origin = BlockPos::floored(anchor.x, anchor.y, anchor.z);
+        if self.safe_spawn_at(origin).await {
+            return Some(origin.to_f64());
+        }
+        // Prefer the original island and elevation. Do not change the saved anchor.
+        for radius in 1i32..=4 {
+            for dy in [0i32, 1, -1, 2, -2, 3, -3, 4, -4] {
+                for dx in -radius..=radius {
+                    for dz in -radius..=radius {
+                        if dx.abs().max(dz.abs()).max(dy.abs()) != radius {
+                            continue;
+                        }
+                        let at = BlockPos(origin.0.add_raw(dx, dy, dz));
+                        if self.safe_spawn_at(at).await {
+                            log::warn!("Unsafe world spawn {origin:?}, using nearby {at:?}");
+                            return Some(at.to_f64());
+                        }
+                    }
+                }
+            }
+        }
+        log::error!(
+            "No safe landing near world spawn {origin:?}. Set a supported spawn with /setworldspawn."
+        );
+        None
     }
 
     pub(crate) fn spawn_yaw(&self) -> f32 {
@@ -1007,7 +1078,15 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let position = self.world_spawn_position().await;
+            let Some(position) = self.safe_world_spawn().await else {
+                player
+                    .client
+                    .kick(TextComponent::text(
+                        "No safe world spawn. Please contact the server administrator.",
+                    ))
+                    .await;
+                return;
+            };
             let yaw = self.spawn_yaw();
             let pitch = 0.0;
 
@@ -1422,6 +1501,20 @@ impl World {
     }
 
     pub async fn respawn_player(&self, player: &Arc<Player>, alive: bool) {
+        let (position, yaw) = match player.personal_spawn(self).await {
+            Some(pair) => pair,
+            None => {
+                let Some(position) = self.safe_world_spawn().await else {
+                    player
+                        .send_system_message(&TextComponent::text(
+                            "No safe world spawn. Please contact the server administrator.",
+                        ))
+                        .await;
+                    return;
+                };
+                (position, self.spawn_yaw())
+            }
+        };
         let last_pos = player.position();
         let death_dimension = player.world().await.dimension_type.name();
         let death_location = BlockPos(Vector3::new(
@@ -1457,10 +1550,6 @@ impl World {
         player.send_permission_lvl_update().await;
 
         // Teleport
-        let (position, yaw) = match player.personal_spawn(self).await {
-            Some(pair) => pair,
-            None => (self.world_spawn_position().await, self.spawn_yaw()),
-        };
         let pitch = 0.0;
 
         log::debug!("Sending player teleport to {}", player.gameprofile.name);

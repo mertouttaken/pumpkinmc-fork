@@ -6,7 +6,6 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::mob;
 use crate::net::PlayerConfig;
 use crate::plugin::player::player_chat::PlayerChatEvent;
-use crate::plugin::player::player_command_send::PlayerCommandSendEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
 use crate::world::BlockFlags;
 use crate::{
@@ -417,40 +416,24 @@ impl Player {
         server: &Arc<Server>,
         command: &SChatCommand,
     ) {
-        let player_clone = self.clone();
-        let server_clone = server.clone();
-        send_cancellable! {{
-            PlayerCommandSendEvent {
-                player: self.clone(),
-                command: command.command.clone(),
-                cancelled: false
-            };
-
-            'after: {
-                let command = event.command;
-                let command_clone = command.clone();
-                // Some commands can take a long time to execute. If they do, they block packet processing for the player.
-                // That's why we will spawn a task instead.
-                server.spawn_task(async move {
-                    let dispatcher = server_clone.command_dispatcher.read().await;
-                    dispatcher
-                        .handle_command(
-                            &mut CommandSender::Player(player_clone),
-                            &server_clone,
-                            &command_clone,
-                        )
-                        .await;
-                });
-
-                if advanced_config().commands.log_console {
-                    log::info!(
-                        "Player ({}): executed command /{}",
-                        self.gameprofile.name,
-                        command
-                    );
-                }
-            }
-        }}
+        let mut sender = CommandSender::Player(self.clone());
+        let Some(cmd) = crate::command::dispatcher::CommandDispatcher::prepare(
+            &sender,
+            command.command.clone(),
+        )
+        .await
+        else {
+            return;
+        };
+        let shared = server.clone();
+        server.spawn_task(async move {
+            shared
+                .command_dispatcher
+                .read()
+                .await
+                .execute_prepared(&mut sender, &shared, cmd)
+                .await;
+        });
     }
 
     pub async fn handle_player_ground(&self, ground: &SSetPlayerGround) {

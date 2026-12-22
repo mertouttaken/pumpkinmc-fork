@@ -5,7 +5,6 @@ use crate::{
     entity::player::Player,
     error::PumpkinError,
     net::workstations,
-    plugin::{emit, gameplay::PlayerCommandPreprocessEvent},
     server::Server,
 };
 use pumpkin_protocol::{
@@ -204,21 +203,13 @@ impl Player {
             }
         }
 
-        let event = emit(PlayerCommandPreprocessEvent {
-            player: self.clone(),
-            command: envelope.command,
-            cancelled: false,
-        })
+        self.handle_chat_command(
+            server,
+            &SChatCommand {
+                command: envelope.command,
+            },
+        )
         .await;
-        if !event.cancelled {
-            self.handle_chat_command(
-                server,
-                &SChatCommand {
-                    command: event.command,
-                },
-            )
-            .await;
-        }
         Ok(())
     }
 

@@ -239,7 +239,19 @@ For gameplay verification, check shields from the front and rear immediately aft
 
 Both spawn commands accept relative block coordinates and relative yaw from players. Console callers must provide absolute coordinates and explicit targets for personal spawns. The project supports a single gameplay world.
 
-Player commands can be cancelled by blocking handlers for `PlayerCommandPreprocessEvent` or `PlayerCommandSendEvent`. Local console input uses `ServerCommandEvent`. RCON and direct dispatcher calls bypass those input events. Permission checks still run in the dispatcher.
+### Phase 7 follow-up to 5bb5c88f3
+
+| Severity | Correction | Manual verification |
+| --- | --- | --- |
+| Medium | Signed and unsigned player commands run preprocessing and send events once each unless cancelled earlier. Console and RCON use `ServerCommandEvent` with a `Console` or `Rcon` source. Public `handle_command` follows the same rules. Permission checks use the original sender and final text. | Cancel and rewrite commands from each source. Confirm a rewrite cannot grant a console-only permission. |
+| Medium | RCON awaits command completion before sending output. Empty results still receive a response with the request ID. | Run a command with delayed output and a cancelled command on one connection. |
+| Medium | RCON buffers partial frames, consumes all complete requests in order, validates frame boundaries and writes complete replies. | Split a request between writes and send two requests together. Check response IDs and order. |
+| Medium | A configured RCON connection limit now counts live sessions. Zero remains unlimited. | With a limit of one, keep one client open, try another and reconnect after closing the first. |
+| Medium | Actual landings require a supported floor, two air blocks and a location inside the world border. An unusable personal point falls back to the world spawn. | Remove the floor, block headroom or place a fence. Verify that the saved spawn and compass anchor remain unchanged. |
+
+No separate lobby is configured. When the world spawn is unsafe, the server searches up to four blocks along each axis. If no candidate fits, it declines the first login or stops the respawn or default world transfer. Restore the platform or set a safe spawn from the console. Existing saved logout positions are unaffected.
+
+Plugin authors constructing `ServerCommandEvent` directly must provide `source`. The existing constructor defaults to the local console. Rebuild native plugins against the updated event definition.
 
 Pending verification covers item synchronization, mixed targets, bed replacement, blocked personal spawns, compass updates, restart persistence, whitelist reload after invalid edits, and plugin cancellation before side effects.
 

@@ -11,18 +11,18 @@ use tokio::io::AsyncReadExt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerboundPacket {
     /// Typically, the first packet sent by the client, which is used to authenticate the connection with the server.
-    Auth = 2,
+    Auth = 3,
     /// This packet type represents a command issued by a client to the server. This can be a `ConCommand` such as /kill <player> or /weather clear.
     /// The response will vary depending on the command issued.
-    ExecCommand = 3,
+    ExecCommand = 2,
 }
 
 impl ServerboundPacket {
-    pub const fn from_i32(n: i32) -> Self {
+    pub const fn from_i32(n: i32) -> Option<Self> {
         match n {
-            //  3 => Self::Auth,
-            2 => Self::ExecCommand,
-            _ => Self::Auth,
+            3 => Some(Self::Auth),
+            2 => Some(Self::ExecCommand),
+            _ => None,
         }
     }
 }
@@ -55,6 +55,8 @@ impl ClientboundPacket {
 
 #[derive(Error, Debug)]
 pub enum PacketError {
+    #[error("Invalid RCON packet type")]
+    InvalidType,
     #[error("Invalid length")]
     InvalidLength,
     #[error("Failed to read packet")]
@@ -78,11 +80,15 @@ impl Packet {
         if incoming.len() < 4 {
             return Ok(None);
         }
-        let mut buf = Cursor::new(&incoming);
-        let len = buf.read_i32_le().await.map_err(PacketError::FailedRead)? + 4;
-        if !(0..=1460).contains(&len) {
+        let size = i32::from_le_bytes(incoming[..4].try_into().unwrap());
+        if !(10..=1456).contains(&size) {
             return Err(PacketError::InvalidLength);
         }
+        let len = size as usize + 4;
+        if incoming.len() < len {
+            return Ok(None);
+        }
+        let mut buf = Cursor::new(&incoming[4..len]);
         let id = buf.read_i32_le().await.map_err(PacketError::FailedRead)?;
         let ty = buf.read_i32_le().await.map_err(PacketError::FailedRead)?;
         let mut payload = vec![];
@@ -90,15 +96,16 @@ impl Packet {
             .read_until(b'\0', &mut payload)
             .map_err(PacketError::FailedRead)?;
         payload.pop();
-        buf.read_u8().await.map_err(PacketError::FailedRead)?;
-        if buf.position() != len as u64 {
+        if buf.read_u8().await.map_err(PacketError::FailedRead)? != 0
+            || buf.position() != size as u64
+        {
             return Err(PacketError::InvalidLength);
         }
-        incoming.drain(0..len as usize);
+        incoming.drain(0..len);
 
         let packet = Self {
             id,
-            ptype: ServerboundPacket::from_i32(ty),
+            ptype: ServerboundPacket::from_i32(ty).ok_or(PacketError::InvalidType)?,
             body: String::from_utf8(payload).map_err(PacketError::InvalidBody)?,
         };
 
