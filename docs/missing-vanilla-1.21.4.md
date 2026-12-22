@@ -188,14 +188,24 @@ The Skyblock project skips this phase. The table records the deferred features f
 | Goat horn and spyglass | Registered horn sounds use a 256-block range and a 140-tick cooldown. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
 | Chorus fruit | Up to 16 attempts to find clear space on solid ground inside the border in loaded chunks. Includes teleport sounds and a 20-tick cooldown. | `entity/use_item.rs` |
 
+### Phase 4 follow-up to 91a966f20
+
+| Severity | Correction | Manual check |
+| --- | --- | --- |
+| Medium | Timeouts and world exits bypass impact effects and pickup drops. A Loyalty trident can still return to its online owner in the world. | Compare a short-lived arrow in flight with a block hit. Check a Loyalty trident and a pearl leaving the world. |
+| Medium | A crossbow can load a held rocket. Directed rockets check intermediate positions for walls. Bows still use arrows. | Hold a rocket opposite a crossbow, charge, reconnect and fire at a thin wall. Compare one rocket with Multishot. |
+| Medium | The common impact path applies 3 base damage for snowballs hitting Blazes. | Compare a player and dispenser hitting a Blaze, then repeat with an egg and a different mob. |
+| Medium | Firing validates the complete charged list before clearing it. Each shot uses its stored item and components. Wear is one point per arrow or three per rocket before Unbreaking. | Charge three arrows, modify the enchantment on the charged weapon and check that the stored count survives. An invalid payload must leave the charge intact. |
+| Low | Dead mobs and players no longer intercept projectiles during the death animation. | Fire through a dying mob at a living target and repeat with Piercing. |
+
 ### Phase 4 limits and deferred verification
 
 - Archaeology chooses a stable reward from a short sand or gravel list using the world seed and position. Structure-specific loot tables and existing brushable block NBT are still missing. Interrupted brushing resets dust immediately.
-- The raid trigger still uses proximity to a living villager. Pending raid origins are held in memory. The horn component reader supports registry references only. Dispenser fireworks use the existing visual explosion path. Firework damage and exact projectile spread remain open.
+- The raid trigger still uses proximity to a living villager. Pending raid origins are held in memory. The horn component reader supports registry references only. Dispenser and crossbow fireworks use the existing visual explosion path. Firework damage and exact projectile spread remain open.
 - The development check `cargo check --offline -p pumpkin -j 3` passed with the existing unused `tauri-winres` dependency warning.
-- The owner deferred the independent Sol review and testing to a combined pass. No severity assessment has been recorded for this phase.
+- The follow-up used source review only. In-game verification remains with the server owner.
 
-For that pass, check shields from the front and rear immediately after raising and after five ticks. Repeat with Piercing, a shulker bullet and an axe. Compare bow and crossbow ammunition counts with Infinity and Multishot. Fire each dispenser projectile horizontally and vertically and compare a dropper. Reload a damaged wolf, interrupt brushing and finish with two players targeting the same block. Check milk during Raid Omen, horn cooldown, spyglass cancellation and chorus fruit near the world border.
+For gameplay verification, check shields from the front and rear immediately after raising and after five ticks. Repeat with Piercing, a shulker bullet and an axe. Compare bow and crossbow ammunition counts with Infinity and Multishot. Fire each dispenser projectile horizontally and vertically and compare a dropper. Reload a damaged wolf, interrupt brushing and finish with two players targeting the same block. Check milk during Raid Omen, horn cooldown, spyglass cancellation and chorus fruit near the world border.
 
 ---
 

@@ -355,6 +355,12 @@ pub(super) async fn spawn_rocket(
         .entity
         .send_meta_data(&[Metadata::new(8, MetaDataType::ItemStack, Slot::from(stack))])
         .await;
+    if directed {
+        rocket
+            .entity
+            .send_meta_data(&[Metadata::new(10, MetaDataType::Boolean, true)])
+            .await;
+    }
     if let Some(owner) = owner {
         rocket
             .entity
@@ -405,22 +411,33 @@ impl EntityBase for Rocket {
             }
         } else if self.directed {
             let v = self.entity.velocity.load();
-            let next = self.entity.pos.load().add(&v);
-            let at = BlockPos::floored(next.x, next.y, next.z);
-            if world
-                .get_block_state(&at)
-                .await
-                .is_ok_and(|s| s.collision_shapes.is_empty())
-            {
-                self.entity
-                    .sync_motion(next, v, self.entity.yaw.load(), self.entity.pitch.load())
-                    .await;
-            } else {
-                world
-                    .send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
-                    .await;
-                self.entity.remove().await;
+            // Crossbow rockets can travel more than a block in a single tick.
+            let steps = (v.length() * 5.).ceil().max(1.) as usize;
+            let scale = 1. / steps as f64;
+            let step = v.multiply(scale, scale, scale);
+            let mut pos = self.entity.pos.load();
+            for _ in 0..steps {
+                let next = pos.add(&step);
+                let at = BlockPos::floored(next.x, next.y, next.z);
+                let Ok(state) = world.get_block_state(&at).await else {
+                    self.entity.remove().await;
+                    return;
+                };
+                if !state.collision_shapes.is_empty() {
+                    self.entity
+                        .sync_motion(pos, v, self.entity.yaw.load(), self.entity.pitch.load())
+                        .await;
+                    world
+                        .send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
+                        .await;
+                    self.entity.remove().await;
+                    return;
+                }
+                pos = next;
             }
+            self.entity
+                .sync_motion(pos, v, self.entity.yaw.load(), self.entity.pitch.load())
+                .await;
         } else {
             let pos = self
                 .entity

@@ -13,17 +13,28 @@ fn arrow(stack: &ItemStack) -> bool {
         "arrow" | "spectral_arrow" | "tipped_arrow"
     )
 }
-fn loaded(stack: &ItemStack) -> Option<ItemStack> {
+fn crossbow_ammo(stack: &ItemStack) -> bool {
+    arrow(stack) || stack.item.id == Item::FIREWORK_ROCKET.id
+}
+
+fn loaded(stack: &ItemStack) -> Option<Vec<ItemStack>> {
     let bytes = &stack.patch.added.iter().find(|x| x.0 == 39)?.1;
-    if !matches!(bytes.first(), Some(1..=3)) {
+    let (&count, mut payload) = bytes.split_first()?;
+    if !(1..=3).contains(&count) {
         return None;
     }
-    let mut ammo = Slot::deserialize(&mut Deserializer::new(&bytes[1..]))
-        .ok()?
-        .to_stack()
-        .ok()??;
-    ammo.item_count = 1;
-    arrow(&ammo).then_some(ammo)
+    let mut shots = Vec::with_capacity(count.into());
+    for _ in 0..count {
+        let ammo = Slot::deserialize(&mut Deserializer::new(&mut payload))
+            .ok()?
+            .to_stack()
+            .ok()??;
+        if ammo.item_count != 1 || !crossbow_ammo(&ammo) {
+            return None;
+        }
+        shots.push(ammo);
+    }
+    payload.is_empty().then_some(shots)
 }
 
 use pumpkin_data::{damage::DamageType, entity::EntityType, item::Item, sound::Sound};
@@ -53,12 +64,20 @@ impl Player {
         if inv.get_slot(slot).ok()?.as_ref() != Some(weapon) {
             return None;
         }
-        let off = pumpkin_inventory::player::SLOT_OFFHAND;
-        let index = if inv.get_slot(off).ok()?.as_ref().is_some_and(arrow) {
-            Some(off)
-        } else {
-            inv.get_slot_filtered(&|s| s.is_some_and(arrow))
-        };
+        let crossbow = weapon.item.id == Item::CROSSBOW.id;
+        // Only held rockets qualify. Searching the rest of the inventory is arrow-only.
+        let index = [
+            pumpkin_inventory::player::SLOT_OFFHAND,
+            inv.get_selected_slot(),
+        ]
+        .into_iter()
+        .find(|&i| {
+            inv.get_slot(i)
+                .ok()
+                .and_then(|s| s.as_ref())
+                .is_some_and(|s| if crossbow { crossbow_ammo(s) } else { arrow(s) })
+        })
+        .or_else(|| inv.get_slot_filtered(&|s| s.is_some_and(arrow)));
         let mut ammo = if let Some(i) = index {
             inv.get_slot(i).ok()?.clone().filter(|s| s.item_count > 0)?
         } else if creative {
@@ -70,7 +89,6 @@ impl Player {
         if !consume {
             return Some(ammo);
         }
-        let crossbow = weapon.item.id == Item::CROSSBOW.id;
         if crossbow {
             let mut stack = weapon.clone();
             let count = if level(weapon, "multishot") > 0 { 3 } else { 1 };
@@ -118,8 +136,16 @@ impl Player {
             stack.patch.added.retain(|v| v.0 != 39);
             self.update_single_slot(&mut inv, slot, stack.clone()).await;
             drop(inv);
-            self.shoot(stack.clone(), 1., Some(ammo)).await;
-            let wear = if level(&stack, "multishot") > 0 { 3 } else { 1 };
+            let mut wear = 0;
+            for (projectile, angle) in ammo.into_iter().zip([0., -10., 10.]) {
+                wear += if projectile.item.id == Item::FIREWORK_ROCKET.id {
+                    3
+                } else {
+                    1
+                };
+                self.launch(stack.clone(), 1., angle, Some(projectile))
+                    .await;
+            }
             self.damage_matching_slot(slot, wear, false, Some(&stack))
                 .await;
             return;
@@ -200,7 +226,7 @@ impl Player {
                 {
                     super::survival::set_item_damage(&mut stack, damage + 1);
                 }
-                self.shoot(stack, 1., None).await;
+                self.launch(stack, 1., 0., None).await;
             }
             _ => {
                 let t = ticks as f64 / 20.;
@@ -211,7 +237,7 @@ impl Player {
                 let Some(ammo) = self.ammo(&stack, slot, true).await else {
                     return;
                 };
-                self.shoot(stack.clone(), power, Some(ammo)).await;
+                self.launch(stack.clone(), power, 0., Some(ammo)).await;
                 self.wear(slot, &stack).await;
             }
         }
@@ -283,15 +309,6 @@ impl Player {
         })
         .await;
     }
-    async fn shoot(&self, stack: ItemStack, power: f64, ammo: Option<ItemStack>) {
-        let multi = stack.item.id == Item::CROSSBOW.id && level(&stack, "multishot") > 0;
-        if multi {
-            for angle in [-10., 10.] {
-                self.launch(stack.clone(), power, angle, ammo.clone()).await;
-            }
-        }
-        self.launch(stack, power, 0., ammo).await;
-    }
     async fn launch(&self, stack: ItemStack, power: f64, angle: f64, ammo: Option<ItemStack>) {
         let world = self.world().await;
         let e = &self.living_entity.entity;
@@ -299,7 +316,13 @@ impl Player {
         let crossbow = stack.item.id == Item::CROSSBOW.id;
         let pitch = f64::from(e.pitch.load()).to_radians();
         let yaw = (f64::from(e.yaw.load()) + angle).to_radians();
-        let speed = if trident {
+        let rocket = crossbow
+            && ammo
+                .as_ref()
+                .is_some_and(|s| s.item.id == Item::FIREWORK_ROCKET.id);
+        let speed = if rocket {
+            1.6
+        } else if trident {
             2.5
         } else if crossbow {
             3.15
@@ -313,7 +336,9 @@ impl Player {
         );
         let entity = world.create_entity(
             self.position().add_raw(0., 1.5, 0.),
-            if trident {
+            if rocket {
+                EntityType::FIREWORK_ROCKET
+            } else if trident {
                 EntityType::TRIDENT
             } else if ammo
                 .as_ref()
@@ -328,6 +353,11 @@ impl Player {
         let (yaw, pitch) = angles(v);
         entity.set_rotation(yaw, pitch);
         entity.velocity.store(v);
+        if rocket && let Some(projectile) = &ammo {
+            super::use_item::spawn_rocket(&world, entity, projectile, None, true).await;
+            e.play_sound(Sound::ItemCrossbowShoot).await;
+            return;
+        }
         let bonus = level(&stack, "power");
         let damage = if trident {
             8.
@@ -574,6 +604,20 @@ pub(super) struct Shot {
     pub(super) damage: f32,
     pub(super) age: AtomicU32,
 }
+impl Shot {
+    // Expiration and leaving the world are not impacts. Only Loyalty returns an item.
+    async fn despawn(&self, world: &crate::world::World) {
+        self.entity.remove().await;
+        if let Some(stack) = &self.pickup
+            && stack.item.id == Item::TRIDENT.id
+            && level(stack, "loyalty") > 0
+            && let Some(owner) = world.get_player_by_id(self.owner).await
+        {
+            owner.return_stack(stack.clone()).await;
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl EntityBase for Shot {
     fn get_entity(&self) -> &Entity {
@@ -590,6 +634,24 @@ impl EntityBase for Shot {
         let mut pos = self.entity.pos.load();
         let v = self.entity.velocity.load();
         let age = self.age.fetch_add(1, Relaxed);
+        let expired = if matches!(
+            self.entity.entity_type,
+            EntityType::ARROW | EntityType::SPECTRAL_ARROW
+        ) {
+            age >= pumpkin_config::advanced_config()
+                .performance
+                .arrow_despawn_rate
+        } else if self.entity.entity_type == EntityType::TRIDENT {
+            age >= pumpkin_config::advanced_config()
+                .performance
+                .trident_despawn_rate
+        } else {
+            age > 160
+        };
+        if expired {
+            self.despawn(&w).await;
+            return;
+        }
         let mobs: Vec<_> = w
             .entities
             .read()
@@ -597,7 +659,8 @@ impl EntityBase for Shot {
             .values()
             .filter(|e| {
                 e.get_entity().entity_id != self.owner
-                    && e.get_living_entity().is_some()
+                    && e.get_living_entity()
+                        .is_some_and(|living| living.health.load() > 0.)
                     && e.get_entity().pos.load().squared_distance_to_vec(pos) < 64.
             })
             .cloned()
@@ -629,21 +692,7 @@ impl EntityBase for Shot {
         let steps = (v.length() * 5.).ceil().max(1.) as usize;
         let d = 1. / steps as f64;
         let mut hit = false;
-        let mut outside = false;
-        let mut stop = if matches!(
-            self.entity.entity_type,
-            EntityType::ARROW | EntityType::SPECTRAL_ARROW
-        ) {
-            age >= pumpkin_config::advanced_config()
-                .performance
-                .arrow_despawn_rate
-        } else if self.entity.entity_type == EntityType::TRIDENT {
-            age >= pumpkin_config::advanced_config()
-                .performance
-                .trident_despawn_rate
-        } else {
-            age > 160
-        };
+        let mut stop = false;
         let player_owned = self.player_owned;
         let can_hit_players = if player_owned {
             pumpkin_config::advanced_config().pvp.enabled
@@ -657,10 +706,8 @@ impl EntityBase for Shot {
                 .get_block_state(&BlockPos::floored(next.x, next.y, next.z))
                 .await
             else {
-                outside = true;
-                // Leaving the world is not an impact (in particular, never teleport a pearl owner).
-                stop = true;
-                break;
+                self.despawn(&w).await;
+                return;
             };
             if !state.collision_shapes.is_empty() {
                 if pumpkin_data::block::Block::from_state_id(state.id)
@@ -720,7 +767,14 @@ impl EntityBase for Shot {
                     e.entity_type.resource_name,
                     self.effects.impaling,
                 );
-                if target.damage(self.damage + bonus, kind).await {
+                let damage = if self.entity.entity_type == EntityType::SNOWBALL
+                    && e.entity_type == EntityType::BLAZE
+                {
+                    3.
+                } else {
+                    self.damage + bonus
+                };
+                if target.damage(damage, kind).await {
                     if let Some(l) = target.get_living_entity() {
                         if let Some(ammo) = &self.effects.ammo {
                             super::potions::arrow_mob(ammo, target.as_ref(), l).await;
@@ -751,6 +805,7 @@ impl EntityBase for Shot {
             if can_hit_players
                 && let Some(target) = players.values().find(|p| {
                     p.entity_id() != self.owner
+                        && p.living_entity.health.load() > 0.
                         && self.effects.fresh(p.entity_id())
                         && matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
                         && p.living_entity
@@ -793,12 +848,8 @@ impl EntityBase for Shot {
                 break;
             }
         }
-        if outside && self.pickup.is_none() {
-            self.entity.remove().await;
-            return;
-        }
         if hit || stop {
-            if self.entity.entity_type == EntityType::WIND_CHARGE && age <= 160 {
+            if self.entity.entity_type == EntityType::WIND_CHARGE {
                 w.play_sound(
                     Sound::EntityWindChargeWindBurst,
                     pumpkin_data::sound::SoundCategory::Neutral,
@@ -840,7 +891,7 @@ impl EntityBase for Shot {
                         .await;
                     }
                 }
-            } else if self.entity.entity_type == EntityType::ENDER_PEARL && age <= 160 {
+            } else if self.entity.entity_type == EntityType::ENDER_PEARL {
                 if let Some(owner) = w.get_player_by_id(self.owner).await
                     && owner.living_entity.health.load() > 0.0
                 {
@@ -870,7 +921,7 @@ impl EntityBase for Shot {
                     pumpkin_data::entity::EntityStatus::PlayDeathSoundOrAddProjectileHitParticles,
                 )
                 .await;
-                if age <= 160 && rand::random::<u8>() % 8 == 0 {
+                if rand::random::<u8>() % 8 == 0 {
                     for _ in 0..if rand::random::<u8>() % 32 == 0 { 4 } else { 1 } {
                         let chicken = super::mob::from_type(EntityType::CHICKEN, pos, &w).await;
                         if let Some(m) = chicken.mob() {
@@ -891,11 +942,10 @@ impl EntityBase for Shot {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .mob_griefing;
-            if self.entity.entity_type == EntityType::FIREBALL && age <= 160 {
+            if self.entity.entity_type == EntityType::FIREBALL {
                 w.entity_explosion(server, self.entity.entity_id, pos, 1.0, Some(grief), false)
                     .await;
             } else if self.entity.entity_type == EntityType::WITHER_SKULL
-                && age <= 160
                 && w.entity_explosion(server, self.entity.entity_id, pos, 1.0, Some(grief), false)
                     .await
             {
@@ -903,14 +953,13 @@ impl EntityBase for Shot {
                     p.receive_effect(pumpkin_data::entity::EffectType::Wither, 200, 1, 1.0)
                         .await;
                 }
-            } else if self.entity.entity_type == EntityType::DRAGON_FIREBALL && age <= 160 {
+            } else if self.entity.entity_type == EntityType::DRAGON_FIREBALL {
                 for p in w.get_nearby_players(pos, 4.0).await.into_values() {
                     p.damage(6.0, DamageType::DRAGON_BREATH).await;
                 }
             }
             if self.entity.entity_type == EntityType::SMALL_FIREBALL
                 && !hit
-                && age <= 160
                 && (self.owner == -1
                     || w.get_player_by_id(self.owner).await.is_some_and(|p| {
                         matches!(p.gamemode.load(), GameMode::Survival | GameMode::Creative)
