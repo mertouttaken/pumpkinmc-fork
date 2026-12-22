@@ -59,7 +59,22 @@ pub fn manage(action: Action, target: Option<String>) -> Result<String, String> 
     let mut list = toml::from_str::<AdvancedConfiguration>(&raw)
         .map_err(|_| "Invalid features.toml, whitelist unchanged")?
         .whitelist;
-    if !matches!(action, Action::Reload) {
+    let mut doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "Invalid features.toml, whitelist unchanged")?;
+    if matches!(action, Action::Reload) {
+        // Startup defaults must never turn a missing access policy into a live opt-out.
+        if doc
+            .get("whitelist")
+            .and_then(|table| table.get("enabled"))
+            .and_then(toml_edit::Item::as_bool)
+            .is_none()
+        {
+            return Err(
+                "Missing boolean whitelist.enabled in features.toml, whitelist unchanged".into(),
+            );
+        }
+    } else {
         if current != list {
             return Err("Whitelist changed on disk. Run /whitelist reload first".into());
         }
@@ -86,16 +101,13 @@ pub fn manage(action: Action, target: Option<String>) -> Result<String, String> 
             }
             _ => unreachable!(),
         }
-        let mut doc = raw
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|_| "Invalid features.toml")?;
         if !doc.contains_key("whitelist") {
             doc["whitelist"] = toml_edit::Item::Table(toml_edit::Table::new());
         }
         let table = doc["whitelist"]
             .as_table_like_mut()
             .ok_or("Invalid whitelist table")?;
-        if current.enabled != list.enabled {
+        if current.enabled != list.enabled || !table.contains_key("enabled") {
             table.insert("enabled", toml_edit::value(list.enabled));
         }
         if current.players != list.players {

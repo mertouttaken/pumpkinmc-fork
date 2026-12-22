@@ -216,7 +216,7 @@ For that pass, check shields from the front and rear immediately after raising a
 | `/enchant <targets> <enchantment> [level]` | 2 | Apply a compatible enchantment to selected online players' main-hand items. The default level is 1. Reject invalid levels, duplicate enchantments and conflicts. Accept names with or without the `minecraft:` prefix. |
 | `/spawnpoint [targets] [x y z] [angle]` | 2 | Default to the sender and their position. Persist forced coordinates and yaw in player NBT. A later bed interaction replaces the forced spawn. Blocked personal spawn points fall back to world spawn. |
 | `/setworldspawn [x y z] [angle]` | 2 | Update the main world's spawn, notify connected clients and persist it with level data on shutdown. Select an open, supported location on the island. The command does not create a platform. |
-| `/whitelist on\|off\|list\|reload\|add <entry>\|remove <entry>` | 3 | Manage names and UUIDs in the whitelist section of `config/features.toml`. Changes affect subsequent logins. Reload only refreshes the whitelist. Existing sessions stay connected. |
+| `/whitelist on\|off\|list\|reload\|add <entry>\|remove <entry>` | 3 | Manage names and UUIDs in the whitelist section of `config/features.toml`. Changes affect subsequent logins. Reload only refreshes the whitelist. It requires an explicit boolean `whitelist.enabled`. A missing section, missing flag or invalid configuration leaves the live policy unchanged. Existing sessions stay connected. |
 
 Both spawn commands accept relative block coordinates and relative yaw from players. Console callers must provide absolute coordinates and explicit targets for personal spawns. The project supports a single gameplay world.
 
