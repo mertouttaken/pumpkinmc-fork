@@ -87,6 +87,18 @@ The local Gemini report lists 22 missing effects and partial Frost Walker suppor
 
 The final source passed `cargo check --offline -p pumpkin -j 3`, Rust formatting and Git whitespace checks. The existing `tauri-winres` manifest warning remains. No tests or server sessions were run.
 
+### Phase 2 follow-up to 94ad1e699
+
+The source review confirmed three reported issues and found two more in combat and equipment drops. Gameplay verification remains open.
+
+| Severity | Correction | Manual check |
+| --- | --- | --- |
+| High | The grindstone preserves both identical non-damageable inputs when the result can stack. Otherwise it refuses the pair. The menu checks result components and count again before payment. | Use two identical non-cursed enchanted books. Expect two plain books on normal and shift clicks. With only one free space in a book stack and no free slot, neither input should be consumed. |
+| Medium | Anvil rename-only operations ignore unused compatible right inputs, including their prior work cost. Only actual repair or enchantment work increases the penalty. | Rename a fully repaired tool with a matching plain tool or spare material on the right. Compare the price with an empty right slot, including the 39-level cap. |
+| Low | Fishing treasure eligibility checks four 5×5 layers around the hook at retrieval. Flowing water, obstructions and mixed layers fail the check. | Compare source water and flowing water in the same pool. Inspect eligibility before the random roll. |
+| Medium | Riptide keeps the launching trident's Impaling level and shares the thrown trident's target check. Dead targets no longer consume the spin. | Compare a guardian and a zombie with and without Impaling. Switch slots before impact. |
+| Medium | Mob equipment drops honor Curse of Vanishing. | Compare cursed and ordinary equipment when the wearer dies and when gear is removed manually. |
+
 ### Remaining limits
 
 - Looting modifies the existing mob reward tables. Equipment drop tables and cooked meat conversion still need separate coverage. Bane slows navigation directly. Frosted ice uses a timed thaw without the light and neighbor aging model.

@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub struct SurvivalState {
-    pub spin: AtomicU8,
+    spin: AtomicU16,
     movement: AtomicU16,
     last_step: std::sync::Mutex<Option<(BlockPos, f64, f64)>>,
     pub(super) fast_moving: AtomicBool,
@@ -39,7 +39,7 @@ pub struct SurvivalState {
 impl Default for SurvivalState {
     fn default() -> Self {
         Self {
-            spin: AtomicU8::new(0),
+            spin: AtomicU16::new(0),
             movement: AtomicU16::new(u16::MAX),
             last_step: Default::default(),
             fast_moving: AtomicBool::new(false),
@@ -58,6 +58,27 @@ impl Default for SurvivalState {
 }
 
 impl SurvivalState {
+    // Keep duration and the launching trident's enchantment together across slot changes.
+    pub(super) fn start_spin(&self, impaling: u8) {
+        self.spin.store(u16::from_le_bytes([20, impaling]), Relaxed);
+    }
+
+    fn tick_spin(&self) -> Option<u8> {
+        let previous = self
+            .spin
+            .try_update(Relaxed, Relaxed, |value| {
+                let [ticks, level] = value.to_le_bytes();
+                let remaining = ticks.checked_sub(1)?;
+                Some(if remaining == 0 {
+                    0
+                } else {
+                    u16::from_le_bytes([remaining, level])
+                })
+            })
+            .ok()?;
+        Some(previous.to_le_bytes()[1])
+    }
+
     pub fn reset(&self) {
         self.spin.store(0, Relaxed);
         self.movement.store(u16::MAX, Relaxed);
@@ -1084,19 +1105,15 @@ impl Player {
                 })
                 .await;
         }
-        if self
-            .survival
-            .spin
-            .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
-            .is_ok()
-        {
+        if let Some(impaling) = self.survival.tick_spin() {
             let mut target = world
                 .entities
                 .read()
                 .await
                 .values()
                 .find(|t| {
-                    t.get_living_entity().is_some()
+                    t.get_living_entity()
+                        .is_some_and(|living| living.health.load() > 0.)
                         && t.get_entity().bounding_box.load().squared_magnitude(pos) < 1.5
                 })
                 .cloned();
@@ -1115,6 +1132,7 @@ impl Player {
                         .into_values()
                         .find(|p| {
                             p.entity_id() != self.entity_id()
+                                && p.living_entity.health.load() > 0.
                                 && matches!(
                                     p.gamemode.load(),
                                     GameMode::Adventure | GameMode::Survival
@@ -1134,7 +1152,11 @@ impl Player {
                         player.thorns(self).await;
                     }
                 } else {
-                    target.damage(8., DamageType::PLAYER_ATTACK).await;
+                    let bonus = super::enchanting::impaling_bonus(
+                        target.get_entity().entity_type.resource_name,
+                        impaling,
+                    );
+                    target.damage(8. + bonus, DamageType::PLAYER_ATTACK).await;
                 }
             }
         }

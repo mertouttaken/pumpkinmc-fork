@@ -178,7 +178,7 @@ impl Player {
                     let yaw = f64::from(e.yaw.load()).to_radians();
                     let pitch = f64::from(e.pitch.load()).to_radians();
                     let speed = 0.75 * (1. + f64::from(riptide));
-                    self.survival.spin.store(20, Relaxed);
+                    self.survival.start_spin(level(&stack, "impaling"));
                     e.set_velocity(Vector3::new(
                         -yaw.sin() * pitch.cos() * speed,
                         -pitch.sin() * speed + if e.on_ground.load(Relaxed) { 0.6 } else { 0. },
@@ -716,12 +716,10 @@ impl EntityBase for Shot {
                     && e.get_entity().bounding_box.load().squared_magnitude(pos) < 0.04
             }) {
                 let e = target.get_entity();
-                let bonus = if super::enchanting::sensitive(e.entity_type.resource_name, "impaling")
-                {
-                    2.5 * f32::from(self.effects.impaling)
-                } else {
-                    0.
-                };
+                let bonus = super::enchanting::impaling_bonus(
+                    e.entity_type.resource_name,
+                    self.effects.impaling,
+                );
                 if target.damage(self.damage + bonus, kind).await {
                     if let Some(l) = target.get_living_entity() {
                         if let Some(ammo) = &self.effects.ammo {

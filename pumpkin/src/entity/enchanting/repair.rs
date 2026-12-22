@@ -197,18 +197,25 @@ pub(crate) fn repair(
         if book {
             item.item = Item::BOOK;
         }
+        // Only a durability repair merges two inputs into one item.
+        if other.is_some() && max == 0 {
+            if item.item.components.max_stack_size < 2 {
+                return None;
+            }
+            item.item_count = 2;
+        }
     } else {
-        let mut greatest = base;
         if let Some(rhs) = other {
-            base = base.saturating_add(penalty(rhs));
-            greatest = greatest.max(penalty(rhs));
+            if rhs.item_count == 0 {
+                return None;
+            }
             if max > 0
                 && MATERIALS
                     .get(item.item.registry_key)
                     .is_some_and(|tag| tagged("item", tag, rhs.item.registry_key))
             {
                 let mut damage = get_item_damage(&item);
-                if damage == 0 || max < 4 {
+                if max < 4 {
                     return None;
                 }
                 while damage > 0 && consume < rhs.item_count {
@@ -216,7 +223,9 @@ pub(crate) fn repair(
                     consume += 1;
                     work += 1;
                 }
-                set_item_damage(&mut item, damage);
+                if consume > 0 {
+                    set_item_damage(&mut item, damage);
+                }
             } else {
                 let book = kind(rhs) == 33;
                 if !book {
@@ -277,11 +286,16 @@ pub(crate) fn repair(
                     put(&mut item, levels);
                 }
             }
-            if work == 0 {
-                return None;
+            if work > 0 {
+                let right_cost = penalty(rhs);
+                prior(&mut item, increase(base.max(right_cost)));
+                base = base.saturating_add(right_cost);
+            } else {
+                // A rename alone must neither charge for nor consume the second input.
+                consume = 0;
             }
-            prior(&mut item, increase(greatest));
         }
+        let rename_only = work == 0;
         if let Some(bytes) = rename
             && data(&item, 5) != bytes
         {
@@ -293,7 +307,7 @@ pub(crate) fn repair(
         }
         work = work
             .saturating_add(base)
-            .min(if other.is_none() { 39 } else { 32767 });
+            .min(if rename_only { 39 } else { 32767 });
     }
     Some(Repair {
         item,

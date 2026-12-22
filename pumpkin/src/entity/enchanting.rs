@@ -51,6 +51,14 @@ pub fn sensitive(entity: &str, enchant: &str) -> bool {
     )
 }
 
+pub(super) fn impaling_bonus(entity: &str, level: u8) -> f32 {
+    if level > 0 && sensitive(entity, "impaling") {
+        2.5 * f32::from(level)
+    } else {
+        0.
+    }
+}
+
 fn conflict(a: &str, b: &str) -> bool {
     RULES[a]["exclusive_set"]
         .as_str()

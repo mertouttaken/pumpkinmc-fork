@@ -1018,6 +1018,10 @@ impl Player {
             ) else {
                 return true;
             };
+            // The reserved destination must still match the recomputed output, including count.
+            if plan.item != result || plan.item.item_count != result.item_count {
+                return true;
+            }
             if !creative && plan.levels > 0 {
                 if plan.levels >= 40 || self.experience_level.load(Relaxed) < i32::from(plan.levels)
                 {

@@ -59,6 +59,46 @@ fn catch(luck: u8, open: bool) -> Item {
         _ => Item::TROPICAL_FISH,
     }
 }
+// Each 5x5 layer must be uniform. Air (including lily pads) may only follow water.
+async fn open_water(world: &crate::world::World, center: BlockPos) -> bool {
+    let mut above_water = false;
+    for y in -1..=2 {
+        let mut layer = None;
+        for x in -2..=2 {
+            for z in -2..=2 {
+                let at = BlockPos::new(center.0.x + x, center.0.y + y, center.0.z + z);
+                let Ok((block, state)) = world.get_block_and_block_state(&at).await else {
+                    return false;
+                };
+                let air = state.air || block.name == "lily_pad";
+                if layer.is_some_and(|previous| previous != air) {
+                    return false;
+                }
+                layer = Some(air);
+                if air {
+                    if y <= 0 {
+                        return false;
+                    }
+                    above_water = true;
+                    continue;
+                }
+                if above_water || !state.collision_shapes.is_empty() {
+                    return false;
+                }
+                let source = match block.name {
+                    "water" => state.id == pumpkin_data::block::Block::WATER.default_state_id,
+                    "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => true,
+                    _ => crate::block::fixtures::prop(&block, state.id, "waterlogged") == "true",
+                };
+                if !source {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 impl Player {
     pub async fn fish(&self, slot: usize, rod: &ItemStack) {
         let world = self.world().await;
@@ -72,22 +112,7 @@ impl Player {
                 .await;
             if h.bite > 0 && self.position().squared_distance_to_vec(h.entity.pos.load()) <= 1024. {
                 let p = h.entity.block_pos.load();
-                let mut open = true;
-                'outer: for x in -2..=2 {
-                    for z in -2..=2 {
-                        let at = BlockPos::new(p.0.x + x, p.0.y, p.0.z + z);
-                        if !world.get_block(&at).await.is_ok_and(|b| b.name == "water")
-                            || !world
-                                .get_block(&at.down())
-                                .await
-                                .is_ok_and(|b| b.name == "water")
-                            || !world.get_block_state(&at.up()).await.is_ok_and(|s| s.air)
-                        {
-                            open = false;
-                            break 'outer;
-                        }
-                    }
-                }
+                let open = open_water(&world, p).await;
                 let item = catch(level(rod, "luck_of_the_sea"), open);
                 self.return_stack(super::enchanting::fishing_loot(ItemStack::new(
                     if item.id == Item::INK_SAC.id { 10 } else { 1 },

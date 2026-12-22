@@ -174,7 +174,9 @@ impl EntityBase for MobEntity {
                 let world = living.entity.world.read().await.clone();
                 let pos = living.entity.block_pos.load();
                 for stack in a.gear.iter_mut().filter_map(Option::take) {
-                    crate::block::drop_stack(&world, &pos, stack).await;
+                    if super::enchanting::level(&stack, "vanishing_curse") == 0 {
+                        crate::block::drop_stack(&world, &pos, stack).await;
+                    }
                 }
                 if a.age < 0 {
                     return;
