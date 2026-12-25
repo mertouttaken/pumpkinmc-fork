@@ -26,6 +26,7 @@
 ## Highlights
 
 - **Full Protocol 769 Coverage:** All **234/234** Java 1.21.4 packet paths wired across Handshake, Status, Login, Configuration, and Play ([protocol-1.21.4.md](docs/protocol-1.21.4.md), [packet-phases.md](docs/packet-phases.md)).
+- **Networking, Security & Plugins:** AES-128-CFB8 encryption, Zlib packet compression, Mojang RSA signed chat & command verification, BungeeCord & Velocity proxy forwarding, Query & RCON, Config/Play resource packs, cookies, server links, and a native Rust plugin event bus (`SessionEvent` / `SessionAction` + gameplay hooks).
 - **Chunk & Cross-Chunk Lighting Engine:** Real `Single`/`Indirect`/`Direct` block-state palettes, zero-allocation `SubchunkRef`, packed O(1) `STATE_LIGHT_PROPS` (opacity + luminance), configurable `chunk_packet_cache`, and 15-level bucketed 3D BFS sky & block light propagation with **cross-chunk border light bleed** across loaded cardinal neighbors (deadlock-free sorted `(x, z)` chunk locks, zero-BFS fast path for empty void chunks, batched per-tick `CLightUpdate`).
 - **High-TPS Hot-Path Optimizations:**
   - Fixed tick deadlines with no catch-up bursts and bounded tick budgets (`chunk_tasks_per_tick`, `hopper`, `chunk_gc`, `entity_activation_range`, `wake_up_inactive`).
@@ -88,14 +89,15 @@ The following Vanilla systems are **intentionally out of scope** for this Skyblo
 On first launch, Pumpkin generates two TOML configuration files in `config/` (all fields use `#[serde(default)]` and range validation):
 
 - **`config/configuration.toml`** — server address/port, seed, view/simulation distance, difficulty, default gamemode, online mode & encryption, MOTD, favicon, target TPS, level name.
-- **`config/features.toml`** — runtime tuning and Paper/Purpur-style gameplay toggles:
+- **`config/features.toml`** — runtime tuning and Paper/Purpur-style gameplay toggles (including top-level `minecart_improvements`):
   - **`[gameplay]`** — `anvil_max_level_cap`, `anvil_break_chance`, `silk_touch_spawners`, `spawner_break_xp_enabled`, `furnace_cook_speed_multiplier`, `furnace_fuel_duration_multiplier`, `xp_drop_multiplier`, `mending_xp_to_durability_ratio`, `ender_pearl_damage`, `chorus_fruit_teleport_radius`, `lightning_fire_enabled`, `villager_restock_enabled`, `villager_demand_pricing`, `iron_golem_natural_spawning`, `tnt_block_damage`
   - **`[blocks]`** — `creeper_block_damage`, `end_crystal_block_damage`, `copper_oxidation_enabled`, `frosted_ice_melt_enabled`, `sponge_absorption_limit`, `sponge_absorption_radius`, `campfire_cook_time_ticks`, `beehive_max_occupants`, `tnt_fuse_ticks`
   - **`[entities]`** — `mob_natural_equipment_enabled`, `mob_equipment_drop_chance`, `looting_max_level`, `iron_golem_poppy_drop`, `spawner_ignore_light_level`, `spawner_mob_xp_enabled`, `sniffer_dig_cooldown_ticks`, `allay_duplication_cooldown_ticks`, `fishing_min_wait_ticks`, `fishing_max_wait_ticks`
   - **`[combat]`** — `hurt_invulnerability_ticks`, `critical_hit_multiplier`, `shield_disable_ticks`, `sweep_attack_enabled`, `firework_rocket_damage_enabled`, `explosion_knockback_multiplier`
   - **`[limits]`** — `max_entities_per_chunk`, `max_items_per_chunk`, `explosion_max_power`, `chunk_packet_cache_max_entries`
   - **`[survival]`** — hazards, shield blocking, totem rescue, vanilla armor formula, `skyblock_heavy_core_breeze_chance`
-  - **`[performance]`**, **`[hopper]`**, **`[spawner]`**, **`[chunk_mob_limits]`**, **`[auto_piston]`**, **`[mob_ai]`**, **`[redstone]`**, **`[world_physics]`**, **`[entity_tracking_range]`**, **`[entity_activation_range]`**, **`[wake_up_inactive]`**, **`[merge_radius]`**, **`[chunk_gc]`**, **`[networking]`** (Mojang auth, Query, RCON, BungeeCord, Velocity, packet compression, LAN broadcast), **`[pvp]`**, **`[whitelist]`**, **`[player_data]`**, **`[resource_pack]`**, **`[server_links]`**
+  - **`[performance]`**, **`[spawn_limits]`**, **`[ticks_per]`**, **`[hopper]`**, **`[spawner]`**, **`[chunk_mob_limits]`**, **`[auto_piston]`**, **`[mob_ai]`**, **`[redstone]`**, **`[world_physics]`**, **`[entity_tracking_range]`**, **`[entity_activation_range]`**, **`[wake_up_inactive]`**, **`[merge_radius]`**, **`[chunk_gc]`**, **`[chunk]`** (Anvil/Linear & LZ4/ZLib/GZip compression), **`[networking]`** (Mojang auth, Query, RCON, BungeeCord, Velocity, packet compression, LAN broadcast), **`[commands]`**, **`[messages]`**, **`[logging]`**, **`[pvp]`**, **`[whitelist]`**, **`[player_data]`**, **`[resource_pack]`**, **`[server_links]`**
+- **Additional runtime files:** `config/ops.json` (operator list) and `timings/` (exported `/timings save` reports).
 
 See [settings-1.21.4.md](docs/settings-1.21.4.md) and [features-example.toml](docs/features-example.toml) for reference.
 
