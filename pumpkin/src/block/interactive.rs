@@ -29,6 +29,9 @@ use std::{
 #[derive(Clone, Serialize, Deserialize)]
 struct Stack(String, u8, ComponentPatch);
 impl Stack {
+    fn full(s: &ItemStack) -> Self {
+        Self(s.item.registry_key.into(), s.item_count, s.patch.clone())
+    }
     fn single(s: &ItemStack) -> Self {
         Self(s.item.registry_key.into(), 1, s.patch.clone())
     }
@@ -55,6 +58,9 @@ struct Occupant {
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(crate) struct Contents {
     items: Vec<(Stack, u16)>,
+    // Published with the block. Whichever actor creates the inventory consumes it once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    initial_slots: Vec<Option<Stack>>,
     page: u16,
     bees: Vec<Occupant>,
     #[serde(default)]
@@ -65,6 +71,10 @@ pub(crate) struct Contents {
     pulse: u8,
 }
 impl Contents {
+    pub(crate) fn stage_slots(&mut self, items: Vec<Option<ItemStack>>) {
+        self.initial_slots = items.iter().map(|s| s.as_ref().map(Stack::full)).collect();
+    }
+
     fn campfire_nbt(&self) -> pumpkin_nbt::compound::NbtCompound {
         use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
         let mut tag = NbtCompound::new();
@@ -93,6 +103,12 @@ impl Contents {
         pos: BlockPos,
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
+            // Removal may win the race with inventory creation.
+            for stack in self.initial_slots.into_iter().flatten() {
+                if let Some(item) = stack.get() {
+                    drop_stack(w, &pos, item).await;
+                }
+            }
             for (stack, _) in self.items {
                 if let Some(s) = stack.get() {
                     drop_stack(w, &pos, s).await;
@@ -300,6 +316,20 @@ impl Devices {
             entries.insert(pos, (new.name.into(), Contents::default()));
         }
         previous.filter(|(k, _)| k == old.name).map(|(_, v)| v)
+    }
+    pub(crate) fn take_initial_slots(&self, pos: BlockPos, name: &str) -> Vec<Option<ItemStack>> {
+        let mut records = self.entries.lock().unwrap();
+        let Some((stored, contents)) = records.get_mut(&pos) else {
+            return Vec::new();
+        };
+        if stored != name || contents.initial_slots.is_empty() {
+            return Vec::new();
+        }
+        let slots = std::mem::take(&mut contents.initial_slots);
+        if !contents.has_data() && contents.items.is_empty() {
+            records.remove(&pos);
+        }
+        slots.into_iter().map(|s| s.and_then(|s| s.get())).collect()
     }
     pub(crate) fn checkpoint(&self) {
         if let Err(e) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {

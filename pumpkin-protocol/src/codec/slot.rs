@@ -215,7 +215,8 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
             }
         }
         64 => {
-            for _ in 0..var!(3) {
+            // The configured admission limit may be lower than a saved hive's population.
+            for _ in 0..var!(16) {
                 let start = bytes.len();
                 text_nbt(seq, &mut bytes)?;
                 if bytes.get(start) != Some(&10) {

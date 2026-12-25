@@ -2190,6 +2190,67 @@ impl World {
     }
 
     /// Adds an entity to the world.
+    // A cure replaces a zombie in the same chunk. Only the total cap gets a credit.
+    pub(crate) fn can_admit(
+        entities: &std::collections::HashMap<uuid::Uuid, Arc<dyn EntityBase>>,
+        entity: &dyn EntityBase,
+        replacing: Option<i32>,
+    ) -> bool {
+        let base = entity.get_entity();
+        let cfg = pumpkin_config::advanced_config();
+        let chunk = base.chunk_pos.load();
+        if cfg.limits.max_entities_per_chunk > 0
+            && entities
+                .values()
+                .filter(|other| {
+                    Some(other.get_entity().entity_id) != replacing
+                        && other.get_entity().chunk_pos.load() == chunk
+                })
+                .take(cfg.limits.max_entities_per_chunk)
+                .count()
+                >= cfg.limits.max_entities_per_chunk
+        {
+            return false;
+        }
+        if cfg.limits.max_items_per_chunk > 0
+            && entity.dropped_item().is_some()
+            && entities
+                .values()
+                .filter(|other| {
+                    other.dropped_item().is_some() && other.get_entity().chunk_pos.load() == chunk
+                })
+                .take(cfg.limits.max_items_per_chunk)
+                .count()
+                >= cfg.limits.max_items_per_chunk
+        {
+            return false;
+        }
+        if entity.mob().is_some() {
+            let name = base.entity_type.resource_name;
+            if let Some((_, limit)) = cfg
+                .chunk_mob_limits
+                .0
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            {
+                if *limit == 0
+                    || entities
+                        .values()
+                        .filter(|other| {
+                            let e = other.get_entity();
+                            e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
+                        })
+                        .take(*limit)
+                        .count()
+                        >= *limit
+                {
+                    return false;
+                }
+            }
+        }
+
+        true
+    }
     pub async fn spawn_entity(&self, entity: Arc<dyn EntityBase>) -> bool {
         self.insert_entity(entity, false).await
     }
@@ -2204,56 +2265,8 @@ impl World {
         }
         {
             let mut entities = self.entities.write().await;
-            if !restoring {
-                let cfg = pumpkin_config::advanced_config();
-                let chunk = base.chunk_pos.load();
-                if cfg.limits.max_entities_per_chunk > 0
-                    && entities
-                        .values()
-                        .filter(|other| other.get_entity().chunk_pos.load() == chunk)
-                        .take(cfg.limits.max_entities_per_chunk)
-                        .count()
-                        >= cfg.limits.max_entities_per_chunk
-                {
-                    return false;
-                }
-                if cfg.limits.max_items_per_chunk > 0
-                    && entity.dropped_item().is_some()
-                    && entities
-                        .values()
-                        .filter(|other| {
-                            other.dropped_item().is_some()
-                                && other.get_entity().chunk_pos.load() == chunk
-                        })
-                        .take(cfg.limits.max_items_per_chunk)
-                        .count()
-                        >= cfg.limits.max_items_per_chunk
-                {
-                    return false;
-                }
-                if entity.mob().is_some() {
-                    let name = base.entity_type.resource_name;
-                    if let Some((_, limit)) = cfg
-                        .chunk_mob_limits
-                        .0
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                    {
-                        if *limit == 0
-                            || entities
-                                .values()
-                                .filter(|other| {
-                                    let e = other.get_entity();
-                                    e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
-                                })
-                                .take(*limit)
-                                .count()
-                                >= *limit
-                        {
-                            return false;
-                        }
-                    }
-                }
+            if !restoring && !Self::can_admit(&entities, entity.as_ref(), None) {
+                return false;
             }
             if entities.insert(base.entity_uuid, entity.clone()).is_none()
                 && base.entity_type.resource_name == "hopper_minecart"
@@ -2262,11 +2275,14 @@ impl World {
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        self.publish_spawn(entity.as_ref()).await;
+        true
+    }
+    pub(crate) async fn publish_spawn(&self, entity: &dyn EntityBase) {
         let players: Vec<_> = self.players.read().await.values().cloned().collect();
         for p in players {
-            crate::entity::tracker::watch(entity.as_ref(), &p, false).await;
+            crate::entity::tracker::watch(entity, &p, false).await;
         }
-        true
     }
     pub async fn remove_entity(&self, entity: &Entity) {
         if self

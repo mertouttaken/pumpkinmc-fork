@@ -133,7 +133,7 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 - **Hives and bees:** `pumpkin/src/block/interactive/hive.rs`, `interactive.rs`, `entity/animals.rs`, `entity/persistence.rs` and `pumpkin-protocol/src/codec/slot.rs` preserve raw occupant NBT (`entity_data`, `ticks_in_hive`, `min_ticks_in_hive`, `InLove`, `HivePos`, `FlowerPos`, `Health`, `Age`, `HasNectar`). Silk Touch breaks capture bees (component `64`) and `honey_level` (component `63`) under the block write lock (`write_block_state`) and clear released bees only after encoding succeeds; placement restores them atomically via `place_with_contents`. Bees seek shelter at night or in rain, hover over flowers for pollination, remember home hives and gate flower/hive lookups on `loaded_state` to avoid loading unwatched chunks.
 - **Block loot, components and decorated pots:** `pumpkin-data/build/block.rs`, `pumpkin-util/src/loot_table.rs` and `pumpkin/src/block/mod.rs` wire `CopyState`, `CopyComponents` and `Dynamic("minecraft:sherds")` end-to-end. Component storage on placement is restricted to blocks that actually copy components so named ordinary blocks, slabs and spawners do not pollute `pumpkin-interactive-v1.json`. Decorated pots broadcast `CBlockEntityData` sherds on placement and chunk load, shatter into sherds on projectiles or `#minecraft:breaks_decorated_pots` tools without Silk Touch, and preserve `pot_decorations` otherwise.
 - **Archaeology and gradual brushing:** `pumpkin/src/block/interactive/archaeology.rs` and `entity/use_item.rs` store shared `Brush` progress in `World::devices`, parse `block_entity_data` (component `49`) and Java 1.21.4 `vanilla_import` block entities (`brushable_block`, `beehive`, `decorated_pot`) for `LootTable`, `LootTableSeed` and `item`, and evaluate weighted vanilla 1.21.4 structure tables (`desert_well`, `desert_pyramid`, `ocean_ruin_cold`, `ocean_ruin_warm`, `trail_ruins_common`, `trail_ruins_rare`) with biome fallback. Interrupted brushing retains progress for 40 ticks before decaying by 2 strokes every 4 ticks in `tick_devices`.
-- **Verification & limits:** `cargo check --offline -p pumpkin -j 3` (only pre-existing `tauri-winres` manifest warning), `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check Silk Touch hive transport with 1–3 bees, night/rain shelter, decorated pot sherd visuals and breaking, concurrent two-player brushing, gradual dust decay after interruption and Java NBT import of brushable blocks.
+- **Verification & limits:** `cargo check --offline -p pumpkin -j 3` (only pre-existing `tauri-winres` manifest warning), `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check Silk Touch hive transport with 1, 3, 4 and 16 bees, night/rain shelter, decorated pot sherd visuals and breaking, concurrent two-player brushing, gradual dust decay after interruption and Java NBT import of brushable blocks.
 
 #### Phase 12 — Weather and special mobs
 
@@ -165,6 +165,14 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 - **Creative pick-block & round-trip placement:** `pumpkin/src/net/packet/play.rs` (`handle_pick_item_from_block` with `include_data == true` in Creative) copies container contents (component `62`, slicing only the clicked half of double chests), hive bees (component `64`, non-destructively) + `honey_level` (component `63`), brushable block NBT (component `49`) and `world.devices` copied components (`pot_decorations`, `banner_patterns`, names, etc.). `run_is_block_place` reserves and unpacks component `62` for all container blocks (writing only the newly placed half's slot range on double-chest joins) and refreshes neighbor comparators.
 - **World transfer & Heavy Core:** `pumpkin/src/entity/player.rs` (`teleport_world`) now uses `BlockPos::floored`, `current_world.dimension_type.name()`, `biome::hash_seed` and `new_world.sea_level`. `pumpkin-config/src/lib.rs` and `pumpkin/src/entity/mob/drops.rs` add `survival.skyblock_heavy_core_breeze_chance` (default `0.075`, scales `+0.01 * looting`, set `0.0` to disable) so Skyblock players can craft the Mace without Trial Chambers.
 - **Verification & limits:** `cargo check --offline -p pumpkin -j 3`, `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check torches and roof overhangs across chunk seams, Creative Ctrl+Pick + placement of full chests (including next to an existing single chest), hives, decorated pots, suspicious sand, Breeze Heavy Core drops and world transfer at negative coordinates.
+
+### Follow-up review of phases 11–13
+
+| Severity | Changes | Pending in-game checks |
+| --- | --- | --- |
+| High | Fixed hive transport above three bees, failed Allay deliveries, failed zombie villager conversions and hopper access during packed container placement. | Lower the hive limit before placement. Fill the item cap before delivery and the villager cap before curing. Place a loaded box against an active hopper and compare total item counts. |
+| Medium | Persisted Sniffer and Allay cooldowns. Preserved imported brushable stack counts and original item NBT. Shared the stroke interval across players. | Restart during cooldowns. Copy a brushable block containing a named stack, then brush it with two players. |
+| Low | Updated outdated hive and archaeology notes. | Earlier saves cannot recover item counts or component data already discarded. |
 
 ### Phase 1 implementation and verification scope
 
@@ -265,7 +273,7 @@ The source review confirmed three reported issues and found two more in combat a
 | Lectern | Writable and signed books, shared page changes, reader windows, book removal, comparator strength and a short redstone pulse. Adventure players can read. | `block/interactive.rs`, `block/structures.rs` |
 | Sponge | Bounded flood fill drains water and waterlogged blocks within six steps, up to 65 cells. Wet sponges dry in the Nether. Furnace drying uses bundled recipes. | `block/structures.rs` |
 | Pointed dripstone | Direction, thickness, support updates, falling stalactite damage, growth and water or lava collection in cauldrons. | `block/structures.rs`, `entity/falling_block.rs` |
-| Beehive and bee nest | Nearby flower detection, nectar return, three occupants, honey production, harvesting with bottles or shears, smoke and anger. Stored bees retain UUID, age and health. | `block/interactive.rs`, `entity/mob/mod.rs` |
+| Beehive and bee nest | Nearby flower detection, nectar return, three occupants by default (configurable from 1 to 16), honey production, harvesting with bottles or shears, smoke and anger. Stored bees retain UUID, age and health. | `block/interactive.rs`, `entity/mob/mod.rs` |
 | Copper | Four stages, nearby copper age checks, waxing, axe scraping, state transfer and cleaning by channeling lightning. | `block/structures.rs`, `entity/shots.rs` |
 | Campfire | Four food slots, recipe timers, cooling, cooked drops, splash water extinguishing and food display updates. | `block/interactive.rs`, `net/world_admin.rs`, `entity/potions.rs` |
 | Conduit | Water and frame checks, effects for wet players, mining and breathing support, and damage to eligible submerged hostiles at full strength. | `block/interactive.rs`, `entity/survival.rs`, `entity/player.rs` |
@@ -281,7 +289,7 @@ The source review confirmed three reported issues and found two more in combat a
 | High | Separate writes can restore an older inventory or block after an interruption. The server now checkpoints `pumpkin-interactive-v1.json` at periodic player saves and player disconnects as well as shutdown. This reduces the window. Atomic recovery across chunks, players and the sidecar remains open. |
 | Medium | Lectern viewers could disagree about the page or retain an old book. Serialize reader changes, update every reader and close all views on removal. Workstations now support stacking compatible outputs and shift-clicking complete batches. |
 | Medium | Campfire items were absent from client updates. Send visible items on insertion, cooking and chunk load. Painting bounds now use variant dimensions on placement and reload. |
-| Medium | Hive entry used to discard bee identity, age and health. Those fields now survive storage. Silk Touch transfer of occupants into a dropped hive item remains open. |
+| Medium | Stored bees retain identity, age and health. Silk Touch carries occupant NBT in the bees component. Placement assigns fresh UUIDs. The configured limit applies to new entries, while transport preserves up to 16 occupants. |
 | Low | Adventure players can open and page through a lectern while book insertion and removal remain restricted. |
 
 The development check `cargo check --offline -p pumpkin -j 3`, Rust formatting and Git whitespace checks passed. Cargo reported the existing unused `tauri-winres` dependency warning. No automated tests or gameplay sessions were run.
@@ -297,7 +305,7 @@ The development check `cargo check --offline -p pumpkin -j 3`, Rust formatting a
 
 ### Remaining limits and manual verification
 
-The sidecar stores fork-specific device data. Phase 8 covers Java inventory migration. Full occupant NBT, Silk Touch hive transport and exact bee flight and weather behavior remain open. Phase 12 tracks lightning refinements. Keep the sidecar with the matching world and player backup.
+The sidecar stores fork-specific device data. Keep it with the matching world and player backup. Phase 8 covers Java inventory migration. Bee flight and weather behavior still differ from vanilla.
 
 1. Compare stonecutter outputs with the selected recipe. Try a full inventory, a partial stack, repeated shift-clicks and closing with a preview. Apply six banner layers and confirm the special template survives.
 2. Open one lectern from two clients. Turn pages, monitor a comparator and take the book once. Break the block while a reader is connected.
@@ -325,7 +333,7 @@ The Skyblock project skips this phase. The table records the deferred features f
 | Arrows | Bows and crossbows select normal, spectral or tipped ammunition. Charged crossbows and recovered arrows retain components. Infinity only saves ordinary bow ammunition. Timed tipped effects use one eighth of their duration. | `entity/shots.rs`, `entity/potions.rs` |
 | Dispensers | Launch arrows, eggs, snowballs, wind and fire charges, splash and lingering potions, experience bottles and fireworks along the facing direction. Droppers retain ordinary item transfer and ejection. | `block/blocks/redstone/dispenser.rs`, `entity/shots.rs`, `entity/use_item.rs` |
 | Wolf armor | The owner can equip a tamed adult wolf, repair damaged armor on a sitting wolf with armadillo scutes, or remove armor with shears. Damage uses the wolf armor bypass tag. Equipment and wear persist with the wolf. | `entity/animals.rs`, `entity/mob/mod.rs`, `entity/persistence.rs` |
-| Brush | Ten strokes over 100 ticks update dust and show the reward. Completion replaces suspicious sand or gravel, drops one item and wears the brush. Aim, reach, tool and block state are checked during use. | `entity/use_item.rs` |
+| Brush | Ten strokes over 100 ticks update dust and show the reward. Completion replaces suspicious sand or gravel, drops the stored stack and wears the brush. Aim, reach, tool and block state are checked during use. | `entity/use_item.rs` |
 | Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. Milk clears it. Village raids are excluded and Trial Omen belongs to skipped phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
 | Goat horn and spyglass | Horn range and cooldown come from the instrument definition. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
 | Chorus fruit | Up to 16 attempts to find clear space on solid ground inside the border in loaded chunks. Includes teleport sounds and a 20-tick cooldown. | `entity/use_item.rs` |
@@ -342,7 +350,7 @@ The Skyblock project skips this phase. The table records the deferred features f
 
 ### Phase 4 limits and deferred verification
 
-- Archaeology chooses a stable reward from a short sand or gravel list using the world seed and position. Structure-specific loot tables and existing brushable block NBT are still missing. Interrupted brushing resets dust immediately.
+- Archaeology supports six weighted loot tables, optional loot seeds, biome fallback and imported brushable item NBT. Players share one stroke per block every ten ticks. After 40 idle ticks, progress drops by two and continues decaying every four ticks.
 - Phase 10 adds inline horn instruments, star-dependent firework damage and dispenser spread. Gameplay comparisons are pending.
 - The development check `cargo check --offline -p pumpkin -j 3` passed with the existing unused `tauri-winres` dependency warning.
 - The follow-up used source review only. In-game verification remains with the server owner.

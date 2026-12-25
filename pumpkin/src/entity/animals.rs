@@ -165,19 +165,51 @@ impl Player {
                 .await
                 .is_some()
         {
-            let conversion = m.animal.lock().await;
-            if m.living_entity.health.load() <= 0.0
-                || world.get_entity_by_id(id).await.is_none()
-                || !self.consume_one(slot, stack, None).await
-            {
-                return;
-            }
             let pos = e.pos.load();
-            e.remove().await;
-            drop(conversion);
             let cured = super::mob::from_type(EntityType::VILLAGER, pos, &world).await;
             let cured_uuid = cured.get_entity().entity_uuid;
-            world.spawn_entity(cured).await;
+            // Commit payment and replacement together. No await while both locks are held.
+            let mut inv = self.inventory.lock().await;
+            if slot != pumpkin_inventory::player::SLOT_OFFHAND && slot != inv.get_selected_slot() {
+                return;
+            }
+            let Ok(current) = inv.get_slot(slot) else {
+                return;
+            };
+            let Some(held) = current.as_mut() else { return };
+            if held != stack || held.item_count == 0 {
+                return;
+            }
+            let creative = self.gamemode.load() == GameMode::Creative;
+            {
+                let mut entities = world.entities.write().await;
+                if m.living_entity.health.load() <= 0.
+                    || !entities
+                        .get(&e.entity_uuid)
+                        .is_some_and(|entry| entry.get_entity().entity_id == id)
+                    || entities.contains_key(&cured_uuid)
+                    || e.chunk_pos.load() != cured.get_entity().chunk_pos.load()
+                    || !crate::world::World::can_admit(&entities, cured.as_ref(), Some(id))
+                {
+                    return;
+                }
+                if !creative {
+                    held.item_count -= 1;
+                    if held.item_count == 0 {
+                        *current = None;
+                    }
+                }
+                entities.remove(&e.entity_uuid);
+                entities.insert(cured_uuid, cured.clone());
+            }
+            if !creative {
+                inv.increment_state_id();
+                self.sync_inventory_slot(&mut inv, slot).await;
+            }
+            drop(inv);
+            e.release_leash(None).await;
+            e.forget_all().await;
+            world.publish_spawn(cured.as_ref()).await;
             world
                 .play_sound(
                     Sound::EntityZombieVillagerCure,

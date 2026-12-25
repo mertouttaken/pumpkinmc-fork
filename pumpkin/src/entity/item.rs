@@ -134,9 +134,9 @@ impl ItemEntity {
         from: Vector3<f64>,
         target: Vector3<f64>,
         stack: ItemStack,
-    ) {
+    ) -> bool {
         if stack.item_count == 0 {
-            return;
+            return false;
         }
         let entity = world.create_entity(from, pumpkin_data::entity::EntityType::ITEM);
         let delta = target.sub(&from);
@@ -149,9 +149,11 @@ impl ItemEntity {
         );
         let item = Arc::new(Self::from_stack(entity, stack).await);
         item.entity.set_velocity(velocity).await;
-        if world.spawn_entity(item.clone()).await {
-            item.send_meta_packet().await;
+        if !world.spawn_entity(item.clone()).await {
+            return false;
         }
+        item.send_meta_packet().await;
+        true
     }
     pub async fn send_meta_packet(&self) {
         let mut stack = ItemStack::new(

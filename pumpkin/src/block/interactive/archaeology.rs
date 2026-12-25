@@ -24,6 +24,9 @@ pub(crate) struct Brush {
     pub(crate) loot_seed: Option<i64>,
     #[serde(default)]
     pub(crate) item: Option<Stack>,
+    // Retain the validated Java representation. The internal patch is a wire format.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    item_nbt: Vec<u8>,
     #[serde(default)]
     pub(crate) progress: u8,
     #[serde(default)]
@@ -198,9 +201,13 @@ pub(crate) fn from_nbt(tag: &NbtCompound) -> Option<Brush> {
     let loot_seed = tag
         .get_long("LootTableSeed")
         .or_else(|| tag.get_int("LootTableSeed").map(i64::from));
+    let mut item_nbt = Vec::new();
     let item = if let Some(item_tag) = tag.get_compound("item") {
         let parsed = crate::server::furnaces::import_stack(item_tag)?;
-        Some(Stack::single(&parsed))
+        item_nbt = pumpkin_nbt::Nbt::new(String::new(), item_tag.clone())
+            .write_unnamed()
+            .to_vec();
+        Some(Stack::full(&parsed))
     } else {
         None
     };
@@ -211,6 +218,7 @@ pub(crate) fn from_nbt(tag: &NbtCompound) -> Option<Brush> {
         loot_table,
         loot_seed,
         item,
+        item_nbt,
         progress: 0,
         decay_ticks: 0,
         hit_direction: None,
@@ -218,13 +226,23 @@ pub(crate) fn from_nbt(tag: &NbtCompound) -> Option<Brush> {
 }
 
 impl Brush {
-    pub(crate) fn block_entity_nbt(&self) -> Option<NbtCompound> {
+    fn item_tag(&self) -> Option<NbtCompound> {
+        if !self.item_nbt.is_empty() {
+            return pumpkin_nbt::Nbt::read_unnamed(
+                &mut pumpkin_nbt::deserializer::NbtReadHelper::new(self.item_nbt.as_slice()),
+            )
+            .ok()
+            .map(|n| n.root_tag);
+        }
         let stack = self.item.as_ref()?.get()?;
         let mut item = NbtCompound::new();
         item.put_string("id", format!("minecraft:{}", stack.item.registry_key));
         item.put_int("count", i32::from(stack.item_count.max(1)));
+        Some(item)
+    }
+    pub(crate) fn block_entity_nbt(&self) -> Option<NbtCompound> {
         let mut tag = NbtCompound::new();
-        tag.put("item", NbtTag::Compound(item));
+        tag.put("item", NbtTag::Compound(self.item_tag()?));
         if let Some(face) = self.hit_direction {
             tag.put_int("hit_direction", face);
         }
@@ -249,10 +267,7 @@ impl Brush {
         if let Some(seed) = self.loot_seed {
             tag.put_long("LootTableSeed", seed);
         }
-        if let Some(stack) = self.item.as_ref().and_then(Stack::get) {
-            let mut item = NbtCompound::new();
-            item.put_string("id", format!("minecraft:{}", stack.item.registry_key));
-            item.put_int("count", i32::from(stack.item_count.max(1)));
+        if let Some(item) = self.item_tag() {
             tag.put("item", NbtTag::Compound(item));
         }
         Some(tag)
@@ -332,6 +347,11 @@ impl World {
                     b.item = Some(Stack::single(&rolled));
                 }
                 let item = b.item.as_ref()?.get()?;
+                // The countdown advances once per loaded world tick, independently
+                // of how many players hold a brush on this block.
+                if b.decay_ticks > 30 {
+                    return Some(None);
+                }
                 if b.progress >= 10 {
                     return None;
                 }
@@ -349,12 +369,18 @@ impl World {
                     state(&block, id, &[("dusted", &stage(b.progress).to_string())])
                 };
                 let nbt = (!done).then(|| b.block_entity_nbt()).flatten();
-                Some((id, next, item, done, nbt))
+                Some(Some((id, next, item, done, nbt)))
             })
             .await
             .flatten()?;
 
-        let (old_id, next_id, item, done, nbt) = step;
+        let Some((old_id, next_id, item, done, nbt)) = step else {
+            return Some(StrokeOutcome {
+                done: false,
+                drop_item: None,
+                drop_pos: pos,
+            });
+        };
         if next_id != old_id {
             if !self
                 .replace_block_state(&pos, old_id, next_id, BlockFlags::NOTIFY_ALL)
@@ -363,6 +389,7 @@ impl World {
                 self.edit_device(pos, block.name, |s, _| {
                     if let Some(b) = s.brush.as_mut() {
                         b.progress = b.progress.saturating_sub(1);
+                        b.decay_ticks = if b.progress == 0 { 0 } else { 30 };
                     }
                 })
                 .await;

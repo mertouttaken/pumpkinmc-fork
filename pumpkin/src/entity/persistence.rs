@@ -50,6 +50,8 @@ struct Saved {
     variant: bool,
     #[serde(default)]
     timer: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    special_cooldown: Option<i32>,
     #[serde(default)]
     face: i32,
     #[serde(default)]
@@ -130,6 +132,12 @@ impl World {
                 kind: kind.into(),
                 variant: m.special.variant.load(std::sync::atomic::Ordering::Relaxed),
                 timer: m.special.timer.load(std::sync::atomic::Ordering::Relaxed),
+                special_cooldown: matches!(kind, "sniffer" | "allay").then(|| {
+                    m.special
+                        .beam
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        .max(0)
+                }),
                 face: e.spawn_data.load(std::sync::atomic::Ordering::Relaxed),
                 rotation: a.rotation,
                 pos: [pos.x, pos.y, pos.z],
@@ -213,6 +221,13 @@ impl World {
             m.special
                 .timer
                 .store(s.timer, std::sync::atomic::Ordering::Relaxed);
+            // Guardians use this field for a transient target ID, never persist that ID.
+            if matches!(n, "sniffer" | "allay") {
+                m.special.beam.store(
+                    s.special_cooldown.unwrap_or_default().max(0),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
             let mut a = Animal {
                 owner: s
                     .owner

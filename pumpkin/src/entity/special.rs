@@ -667,18 +667,20 @@ impl MobEntity {
         {
             if pos.squared_distance_to_vec(player.position()) <= 9. {
                 let mut a = self.animal.lock().await;
+                // Keep the cargo reserved until the drop is inserted or merged.
                 if a.owner == owner
-                    && let Some(s) = a.gear[1].take()
-                {
-                    drop(a);
-                    self.special.timer.store(60, Relaxed);
-                    super::item::ItemEntity::throw_stack(
+                    && let Some(s) = a.gear[1].as_ref()
+                    && super::item::ItemEntity::throw_stack(
                         &w,
                         pos.add_raw(0., 0.25, 0.),
                         player.position().add_raw(0., 1., 0.),
-                        s,
+                        s.clone(),
                     )
-                    .await;
+                    .await
+                {
+                    a.gear[1] = None;
+                    drop(a);
+                    self.special.timer.store(60, Relaxed);
                     w.play_sound(Sound::EntityAllayItemThrown, SoundCategory::Neutral, &pos)
                         .await;
                 }

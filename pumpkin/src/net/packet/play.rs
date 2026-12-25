@@ -2481,15 +2481,30 @@ impl Player {
                 .can_place_at(world, &block, &final_block_pos)
                 .await
         {
-            let Some((new_state, contents)) =
+            let Some((new_state, mut contents)) =
                 crate::block::interactive::Contents::placed(block.name, new_state, stack)
             else {
                 return Ok(false);
             };
             let is_shulker = block.name.ends_with("shulker_box");
-            let packed_items = crate::block::storage::container_slot_limit(block.name)
-                .and_then(|limit| crate::net::workstations::unpack(stack, 62, limit));
-            let reserved = if contents.has_data() || is_shulker || packed_items.is_some() {
+            let has_inventory = crate::block::storage::container_slot_limit(block.name).is_some();
+            if let Some(limit) = crate::block::storage::container_slot_limit(block.name)
+                && stack.patch.added.iter().any(|(id, _)| *id == 62)
+            {
+                let Some(items) = crate::net::workstations::unpack(stack, 62, limit) else {
+                    return Ok(false);
+                };
+                if is_shulker
+                    && items
+                        .iter()
+                        .flatten()
+                        .any(|item| item.item.registry_key.ends_with("shulker_box"))
+                {
+                    return Ok(false);
+                }
+                contents.stage_slots(items);
+            }
+            let reserved = if contents.has_data() || is_shulker {
                 let current = world.get_block_state(&final_block_pos).await?;
                 if !current.replaceable || !self.consume_one(slot_id, stack, None).await {
                     return Ok(false);
@@ -2549,32 +2564,13 @@ impl Player {
                     .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
                     .await;
             }
-            if (is_shulker || packed_items.is_some())
-                && let Some(id) = world.ensure_storage(final_block_pos, &block).await
-                && let Some(items) = packed_items
-                && let Some((menu, second_half)) = world
-                    .open_containers
-                    .read()
-                    .await
-                    .get(&id)
-                    .map(|v| (v.contents(), v.second == Some(final_block_pos)))
+            if has_inventory
+                && (reserved || matches!(block.name, "hopper" | "chest" | "trapped_chest"))
             {
-                {
-                    let mut menu = menu.lock().await;
-                    let all_slots = menu.all_slots();
-                    let start = if second_half && all_slots.len() >= 54 {
-                        27
-                    } else {
-                        0
-                    };
-                    for (slot, s) in all_slots.into_iter().skip(start).zip(items) {
-                        *slot = s;
-                    }
-                }
-                world.update_neighbors(&final_block_pos, None).await;
-            }
-            if matches!(block.name, "hopper" | "chest" | "trapped_chest") {
                 world.ensure_storage(final_block_pos, &block).await;
+                if reserved {
+                    world.update_neighbors(&final_block_pos, None).await;
+                }
             }
             self.send_sign_packet(block, final_block_pos, face).await;
             // Already consumed above when reserved; otherwise let handle_use_item_on decrement once.

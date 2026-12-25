@@ -129,10 +129,8 @@ impl Occupant {
     }
 }
 pub(crate) fn bees_from_nbt(tags: &[pumpkin_nbt::tag::NbtTag]) -> Option<Vec<u8>> {
-    let max_bees = pumpkin_config::advanced_config()
-        .blocks
-        .beehive_max_occupants
-        .max(3);
+    // Only new entries use the live capacity. Never invalidate a previously packed hive.
+    let max_bees = 16;
     if tags.len() > max_bees {
         return None;
     }
@@ -153,10 +151,7 @@ pub(crate) fn bees_from_nbt(tags: &[pumpkin_nbt::tag::NbtTag]) -> Option<Vec<u8>
 }
 fn decode(mut data: &[u8]) -> Option<Vec<Occupant>> {
     let count = number(&mut data)?;
-    let max_bees = pumpkin_config::advanced_config()
-        .blocks
-        .beehive_max_occupants
-        .max(3) as u32;
+    let max_bees = 16;
     if count > max_bees {
         return None;
     }
@@ -281,7 +276,10 @@ impl Contents {
         sherds_nbt(&self.copied)
     }
     pub(crate) fn has_data(&self) -> bool {
-        !self.bees.is_empty() || !self.copied.is_empty() || self.brush.is_some()
+        !self.initial_slots.is_empty()
+            || !self.bees.is_empty()
+            || !self.copied.is_empty()
+            || self.brush.is_some()
     }
 
     pub(crate) fn snapshot_for_pick(

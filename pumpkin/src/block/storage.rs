@@ -207,45 +207,55 @@ impl World {
             self.container_id
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         );
+        // Hold the registry write lock until the populated menu is visible.
+        let initial = || self.devices.take_initial_slots(pos, b.name);
         if b.name.ends_with("shulker_box") || b.name == "barrel" {
             all.insert(
                 id,
-                OpenContainer::restored(Chest::default(), pos, b.clone()),
+                OpenContainer::restored(filled::<Chest>(initial()), pos, b.clone()),
             );
             return Some(id);
         }
         if matches!(b.name, "furnace" | "smoker" | "blast_furnace") {
             all.insert(
                 id,
-                OpenContainer::restored(pumpkin_inventory::Furnace::default(), pos, b.clone()),
+                OpenContainer::restored(
+                    filled::<pumpkin_inventory::Furnace>(initial()),
+                    pos,
+                    b.clone(),
+                ),
             );
             return Some(id);
         }
         if b.name == "hopper" {
             all.insert(
                 id,
-                OpenContainer::restored(Hopper::default(), pos, b.clone()),
+                OpenContainer::restored(filled::<Hopper>(initial()), pos, b.clone()),
             );
             return Some(id);
         }
         if matches!(b.name, "dispenser" | "dropper") {
             all.insert(
                 id,
-                OpenContainer::restored(Dispenser::default(), pos, b.clone()),
+                OpenContainer::restored(filled::<Dispenser>(initial()), pos, b.clone()),
             );
             return Some(id);
         }
         if b.name == "crafter" {
             all.insert(
                 id,
-                OpenContainer::restored(Crafter::default(), pos, b.clone()),
+                OpenContainer::restored(filled::<Crafter>(initial()), pos, b.clone()),
             );
             return Some(id);
         }
         if b.name == "brewing_stand" {
             all.insert(
                 id,
-                OpenContainer::restored(pumpkin_inventory::BrewingStand::default(), pos, b.clone()),
+                OpenContainer::restored(
+                    filled::<pumpkin_inventory::BrewingStand>(initial()),
+                    pos,
+                    b.clone(),
+                ),
             );
             return Some(id);
         }
@@ -281,10 +291,13 @@ impl World {
             }
             let old = all.remove(&key).unwrap();
             let mut items = old.snapshot_slots().await;
+            let mut placed = initial();
+            placed.resize(27, None);
             let (first, last) = if side == right {
-                items.splice(0..0, vec![None; 27]);
+                items.splice(0..0, placed);
                 (pos, adjacent)
             } else {
+                items.extend(placed);
                 (adjacent, pos)
             };
             let mut v = OpenContainer::restored(filled::<DoubleChest>(items), first, b.clone());
@@ -308,7 +321,7 @@ impl World {
         } else {
             all.insert(
                 id,
-                OpenContainer::restored(Chest::default(), pos, b.clone()),
+                OpenContainer::restored(filled::<Chest>(initial()), pos, b.clone()),
             );
         }
         Some(id)
