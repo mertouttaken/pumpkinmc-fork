@@ -266,10 +266,12 @@ impl LivingEntity {
         if !amount.is_finite() || amount <= 0.0 || self.health.load() <= 0.0 {
             return None;
         }
-        let recent = self
-            .time_until_regen
-            .load(std::sync::atomic::Ordering::Relaxed)
-            > 10;
+        let invuln = advanced_config().combat.hurt_invulnerability_ticks.max(0);
+        let recent = invuln > 0
+            && self
+                .time_until_regen
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 10;
         let previous = if recent {
             self.last_damage_taken.load()
         } else {
@@ -278,9 +280,9 @@ impl LivingEntity {
         if amount <= previous {
             return None;
         }
-        if !recent {
+        if !recent && invuln > 0 {
             self.time_until_regen
-                .store(20, std::sync::atomic::Ordering::Relaxed);
+                .store(10 + invuln, std::sync::atomic::Ordering::Relaxed);
         }
         self.last_damage_taken.store(amount);
         Some(amount - previous)

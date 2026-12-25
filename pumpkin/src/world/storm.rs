@@ -150,11 +150,14 @@ impl World {
                 return Some(p.offset(facing.opposite().to_offset()));
             }
         }
-        if self
-            .gamerules
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .do_fire_tick
+        if pumpkin_config::advanced_config()
+            .gameplay
+            .lightning_fire_enabled
+            && self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_fire_tick
             && matches!(
                 self.current_difficulty(),
                 Difficulty::Normal | Difficulty::Hard

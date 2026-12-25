@@ -553,7 +553,12 @@ impl Player {
                     rename(name.as_deref()),
                 );
                 let cost = plan.as_ref().map_or(0, |p| p.levels);
-                *slots[2] = plan.filter(|p| creative || p.levels < 40).map(|p| p.item);
+                let cap = pumpkin_config::advanced_config()
+                    .gameplay
+                    .anvil_max_level_cap;
+                *slots[2] = plan
+                    .filter(|p| creative || cap == 0 || p.levels < cap)
+                    .map(|p| p.item);
                 if !grind {
                     self.property(0, cost).await;
                 }
@@ -1034,7 +1039,11 @@ impl Player {
                 return true;
             }
             if !creative && plan.levels > 0 {
-                if plan.levels >= 40 || self.experience_level.load(Relaxed) < i32::from(plan.levels)
+                let cap = pumpkin_config::advanced_config()
+                    .gameplay
+                    .anvil_max_level_cap;
+                if (cap > 0 && plan.levels >= cap)
+                    || self.experience_level.load(Relaxed) < i32::from(plan.levels)
                 {
                     return true;
                 }

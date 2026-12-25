@@ -9,6 +9,12 @@ pub(super) fn equipment(
     entity: &Entity,
     difficulty: Difficulty,
 ) -> Vec<(EquipmentSlot, ItemStack)> {
+    if !pumpkin_config::advanced_config()
+        .entities
+        .mob_natural_equipment_enabled
+    {
+        return Vec::new();
+    }
     use EquipmentSlot::*;
     let mut rng = rand::rngs::StdRng::from_seed({
         let mut bytes = [0; 32];
@@ -84,12 +90,16 @@ fn gear_rewards(
     let mut rng = rand::thread_rng();
     let mut drops = Vec::new();
     let mut xp = 0;
+    let ent_cfg = &pumpkin_config::advanced_config().entities;
+    let max_looting = ent_cfg.looting_max_level;
+    let base_drop = ent_cfg.mob_equipment_drop_chance;
     for (_, stack) in gear {
         let guaranteed = stack.item.id == Item::NAUTILUS_SHELL.id;
         if player && !guaranteed {
             xp += rng.gen_range(1..=3);
         }
-        if !guaranteed && (!player || !rng.gen_bool(0.085 + 0.01 * f64::from(looting.min(3)))) {
+        let drop_chance = (base_drop + 0.01 * f64::from(looting.min(max_looting))).clamp(0.0, 1.0);
+        if !guaranteed && (!player || !rng.gen_bool(drop_chance)) {
             continue;
         }
         if crate::entity::enchanting::level(stack, "vanishing_curse") != 0 {
@@ -132,7 +142,12 @@ fn rewards(name: &str, player: bool, rng: &mut impl Rng) -> (Vec<(u16, u32)>, u3
 }
 fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16, u32)>, u32) {
     let mut items = Vec::new();
-    let bonus = if player { u32::from(looting.min(3)) } else { 0 };
+    let max_looting = pumpkin_config::advanced_config().entities.looting_max_level;
+    let bonus = if player {
+        u32::from(looting.min(max_looting))
+    } else {
+        0
+    };
     let rare = 0.01 * f64::from(bonus);
     let mut add = |item: Item, amount: u32| {
         if amount > 0 {
@@ -248,7 +263,12 @@ fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16,
         }
         "iron_golem" => {
             add(Item::IRON_INGOT, rng.gen_range(3..=5));
-            add(Item::POPPY, rng.gen_range(0..=2));
+            if pumpkin_config::advanced_config()
+                .entities
+                .iron_golem_poppy_drop
+            {
+                add(Item::POPPY, rng.gen_range(0..=2));
+            }
         }
         "rabbit" => {
             add(
@@ -436,6 +456,7 @@ pub(super) async fn spawn(
     looting: u8,
     burning: bool,
     gear: &[(EquipmentSlot, ItemStack)],
+    from_spawner: bool,
 ) {
     if entity.entity_type.max_health.is_none() {
         return;
@@ -473,7 +494,18 @@ pub(super) async fn spawn(
         world.spawn_entity(item.clone()).await;
         item.send_meta_packet().await;
     }
-    ExperienceOrbEntity::spawn(&world, pos, xp + extra_xp).await;
+    let total_xp = if from_spawner
+        && !pumpkin_config::advanced_config()
+            .entities
+            .spawner_mob_xp_enabled
+    {
+        0
+    } else {
+        xp + extra_xp
+    };
+    if total_xp > 0 {
+        ExperienceOrbEntity::spawn(&world, pos, total_xp).await;
+    }
 }
 
 #[cfg(test)]

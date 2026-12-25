@@ -108,6 +108,11 @@ pub struct AdvancedConfiguration {
     pub redstone: RedstoneConfig,
     pub world_physics: WorldPhysicsConfig,
     pub survival: SurvivalConfig,
+    pub gameplay: GameplayConfig,
+    pub blocks: BlocksConfig,
+    pub entities: EntitiesConfig,
+    pub combat: CombatConfig,
+    pub limits: LimitsConfig,
     pub logging: LoggingConfig,
     pub resource_pack: ResourcePackConfig,
     pub chunk: ChunkConfig,
@@ -307,6 +312,62 @@ impl LoadConfiguration for AdvancedConfiguration {
             self.hopper.items_per_second.is_finite()
                 && (0.0..=1280.0).contains(&self.hopper.items_per_second),
             "hopper.items_per_second must be between 0 and 1280"
+        );
+        let g = &self.gameplay;
+        assert!(
+            (0..=32767).contains(&g.anvil_max_level_cap)
+                && g.anvil_break_chance.is_finite()
+                && (0.0..=1.0).contains(&g.anvil_break_chance)
+                && g.furnace_cook_speed_multiplier.is_finite()
+                && (0.1..=20.0).contains(&g.furnace_cook_speed_multiplier)
+                && g.furnace_fuel_duration_multiplier.is_finite()
+                && (0.1..=20.0).contains(&g.furnace_fuel_duration_multiplier)
+                && g.xp_drop_multiplier.is_finite()
+                && (0.0..=100.0).contains(&g.xp_drop_multiplier)
+                && (1..=100).contains(&g.mending_xp_to_durability_ratio)
+                && g.ender_pearl_damage.is_finite()
+                && (0.0..=100.0).contains(&g.ender_pearl_damage)
+                && g.chorus_fruit_teleport_radius.is_finite()
+                && (1.0..=64.0).contains(&g.chorus_fruit_teleport_radius),
+            "Invalid gameplay configuration"
+        );
+        let b = &self.blocks;
+        assert!(
+            (1..=1024).contains(&b.sponge_absorption_limit)
+                && (1..=16).contains(&b.sponge_absorption_radius)
+                && (20..=12000).contains(&b.campfire_cook_time_ticks)
+                && (1..=16).contains(&b.beehive_max_occupants)
+                && (1..=1200).contains(&b.tnt_fuse_ticks),
+            "Invalid blocks configuration"
+        );
+        let e = &self.entities;
+        assert!(
+            e.mob_equipment_drop_chance.is_finite()
+                && (0.0..=1.0).contains(&e.mob_equipment_drop_chance)
+                && e.looting_max_level <= 10
+                && (20..=72000).contains(&e.sniffer_dig_cooldown_ticks)
+                && (20..=72000).contains(&e.allay_duplication_cooldown_ticks)
+                && (20..=2400).contains(&e.fishing_min_wait_ticks)
+                && e.fishing_max_wait_ticks >= e.fishing_min_wait_ticks
+                && e.fishing_max_wait_ticks <= 6000,
+            "Invalid entities configuration"
+        );
+        let c = &self.combat;
+        assert!(
+            (0..=100).contains(&c.hurt_invulnerability_ticks)
+                && c.critical_hit_multiplier.is_finite()
+                && (1.0..=5.0).contains(&c.critical_hit_multiplier)
+                && c.shield_disable_ticks <= 600
+                && c.explosion_knockback_multiplier.is_finite()
+                && (0.0..=5.0).contains(&c.explosion_knockback_multiplier),
+            "Invalid combat configuration"
+        );
+        let l = &self.limits;
+        assert!(
+            l.explosion_max_power.is_finite()
+                && (0.5..=64.0).contains(&l.explosion_max_power)
+                && (64..=65536).contains(&l.chunk_packet_cache_max_entries),
+            "Invalid limits configuration"
         );
         self.resource_pack.validate()
     }
@@ -814,6 +875,198 @@ impl Default for SurvivalConfig {
             totem_of_undying_enabled: true,
             vanilla_armor_formula: true,
             skyblock_heavy_core_breeze_chance: 0.075,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameplayConfig {
+    /// Maximum anvil level cost before "Too Expensive!" (0 = unlimited, vanilla = 40).
+    pub anvil_max_level_cap: i16,
+    /// Chance for an anvil to degrade by one damage stage on each use (0.0 = unbreakable, vanilla = 0.12).
+    pub anvil_break_chance: f64,
+    /// Allow mining mob spawners with Silk Touch to drop the configured spawner item (Purpur-style).
+    pub silk_touch_spawners: bool,
+    /// Drop vanilla experience orbs (15-43 XP) when breaking a mob spawner block.
+    pub spawner_break_xp_enabled: bool,
+    /// Multiplier applied to furnace, smoker, and blast furnace cook speed (0.1-20.0; 2.0 = 2x faster).
+    pub furnace_cook_speed_multiplier: f64,
+    /// Multiplier applied to furnace fuel burn duration (0.1-20.0).
+    pub furnace_fuel_duration_multiplier: f64,
+    /// Global multiplier for spawned XP orb amounts (0.0-100.0; vanilla = 1.0).
+    pub xp_drop_multiplier: f64,
+    /// Durability repaired per 1 XP point by Mending (1-100; vanilla = 2).
+    pub mending_xp_to_durability_ratio: u16,
+    /// Self-damage dealt when an Ender Pearl lands (0.0-100.0; vanilla = 5.0).
+    pub ender_pearl_damage: f32,
+    /// Random teleportation radius in blocks for Chorus Fruit (1.0-64.0; vanilla = 8.0).
+    pub chorus_fruit_teleport_radius: f64,
+    /// Allow natural lightning strikes to ignite fire on solid blocks.
+    pub lightning_fire_enabled: bool,
+    /// Enable vanilla twice-daily Villager trade restocking.
+    pub villager_restock_enabled: bool,
+    /// Enable dynamic Villager trade demand price inflation.
+    pub villager_demand_pricing: bool,
+    /// Enable natural Iron Golem spawning around clustered Villagers.
+    pub iron_golem_natural_spawning: bool,
+    /// Allow primed TNT explosions to destroy blocks.
+    pub tnt_block_damage: bool,
+}
+
+impl Default for GameplayConfig {
+    fn default() -> Self {
+        Self {
+            anvil_max_level_cap: 40,
+            anvil_break_chance: 0.12,
+            silk_touch_spawners: false,
+            spawner_break_xp_enabled: true,
+            furnace_cook_speed_multiplier: 1.0,
+            furnace_fuel_duration_multiplier: 1.0,
+            xp_drop_multiplier: 1.0,
+            mending_xp_to_durability_ratio: 2,
+            ender_pearl_damage: 5.0,
+            chorus_fruit_teleport_radius: 8.0,
+            lightning_fire_enabled: true,
+            villager_restock_enabled: true,
+            villager_demand_pricing: true,
+            iron_golem_natural_spawning: true,
+            tnt_block_damage: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlocksConfig {
+    /// Allow Creeper explosions to destroy blocks (works alongside gamerule mobGriefing).
+    pub creeper_block_damage: bool,
+    /// Allow End Crystal explosions to destroy blocks.
+    pub end_crystal_block_damage: bool,
+    /// Enable natural Copper oxidation over time.
+    pub copper_oxidation_enabled: bool,
+    /// Allow Frost Walker frosted ice to melt over time.
+    pub frosted_ice_melt_enabled: bool,
+    /// Maximum water blocks absorbed by a single Sponge (1-1024; vanilla = 65).
+    pub sponge_absorption_limit: usize,
+    /// Maximum Manhattan BFS depth for Sponge absorption (1-16; vanilla = 6).
+    pub sponge_absorption_radius: u8,
+    /// Default cooking time in ticks for items on Campfires (20-12000; vanilla = 600).
+    pub campfire_cook_time_ticks: u16,
+    /// Maximum number of Bees that can occupy one Beehive or Bee Nest (1-16; vanilla = 3).
+    pub beehive_max_occupants: usize,
+    /// Default TNT fuse duration in ticks (1-1200; vanilla = 80).
+    pub tnt_fuse_ticks: u32,
+}
+
+impl Default for BlocksConfig {
+    fn default() -> Self {
+        Self {
+            creeper_block_damage: true,
+            end_crystal_block_damage: true,
+            copper_oxidation_enabled: true,
+            frosted_ice_melt_enabled: true,
+            sponge_absorption_limit: 65,
+            sponge_absorption_radius: 6,
+            campfire_cook_time_ticks: 600,
+            beehive_max_occupants: 3,
+            tnt_fuse_ticks: 80,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntitiesConfig {
+    /// Generate natural weapons and armor on eligible hostile mobs.
+    pub mob_natural_equipment_enabled: bool,
+    /// Base drop chance for mob natural equipment on player kill (0.0-1.0; vanilla = 0.085).
+    pub mob_equipment_drop_chance: f64,
+    /// Maximum Looting enchantment level applied to mob drop bonuses (0-10; vanilla = 3).
+    pub looting_max_level: u8,
+    /// Allow Iron Golems to drop Poppies on death (disable to reduce iron farm clutter).
+    pub iron_golem_poppy_drop: bool,
+    /// Allow hostile mob spawners to spawn regardless of daylight/sky exposure.
+    pub spawner_ignore_light_level: bool,
+    /// Allow mobs spawned by mob spawners to drop experience orbs on death.
+    pub spawner_mob_xp_enabled: bool,
+    /// Cooldown in ticks between Sniffer digging cycles (20-72000; vanilla = 9600).
+    pub sniffer_dig_cooldown_ticks: i32,
+    /// Cooldown in ticks between Allay amethyst duplications (20-72000; vanilla = 6000).
+    pub allay_duplication_cooldown_ticks: i32,
+    /// Minimum fishing bite wait time in ticks before Lure reduction (20-2400; vanilla = 100).
+    pub fishing_min_wait_ticks: i32,
+    /// Maximum fishing bite wait time in ticks before Lure reduction (min..=6000; vanilla = 600).
+    pub fishing_max_wait_ticks: i32,
+}
+
+impl Default for EntitiesConfig {
+    fn default() -> Self {
+        Self {
+            mob_natural_equipment_enabled: true,
+            mob_equipment_drop_chance: 0.085,
+            looting_max_level: 3,
+            iron_golem_poppy_drop: true,
+            spawner_ignore_light_level: false,
+            spawner_mob_xp_enabled: true,
+            sniffer_dig_cooldown_ticks: 9600,
+            allay_duplication_cooldown_ticks: 6000,
+            fishing_min_wait_ticks: 100,
+            fishing_max_wait_ticks: 600,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct CombatConfig {
+    /// Post-hit hurt invulnerability duration in ticks (0-100; vanilla = 10).
+    pub hurt_invulnerability_ticks: i32,
+    /// Damage multiplier for melee critical hits (1.0-5.0; vanilla = 1.5).
+    pub critical_hit_multiplier: f32,
+    /// Duration in ticks that an Axe hit disables a blocking Shield (0-600; vanilla = 100).
+    pub shield_disable_ticks: u16,
+    /// Enable Java Edition sword sweeping AoE attacks.
+    pub sweep_attack_enabled: bool,
+    /// Allow firework rockets with stars to deal blast damage.
+    pub firework_rocket_damage_enabled: bool,
+    /// Multiplier applied to explosion knockback impulse (0.0-5.0; vanilla = 1.0).
+    pub explosion_knockback_multiplier: f64,
+}
+
+impl Default for CombatConfig {
+    fn default() -> Self {
+        Self {
+            hurt_invulnerability_ticks: 10,
+            critical_hit_multiplier: 1.5,
+            shield_disable_ticks: 100,
+            sweep_attack_enabled: true,
+            firework_rocket_damage_enabled: true,
+            explosion_knockback_multiplier: 1.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct LimitsConfig {
+    /// Hard cap on total non-player entities allowed to spawn in one chunk (0 = unlimited).
+    pub max_entities_per_chunk: usize,
+    /// Hard cap on dropped item entity stacks allowed in one chunk (0 = unlimited).
+    pub max_items_per_chunk: usize,
+    /// Maximum allowed explosion power to prevent lag bombs (0.5-64.0; vanilla TNT = 4.0).
+    pub explosion_max_power: f32,
+    /// Maximum entries kept in the serialized chunk packet cache (64-65536; default = 4096).
+    pub chunk_packet_cache_max_entries: usize,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_entities_per_chunk: 0,
+            max_items_per_chunk: 0,
+            explosion_max_power: 16.0,
+            chunk_packet_cache_max_entries: 4096,
         }
     }
 }

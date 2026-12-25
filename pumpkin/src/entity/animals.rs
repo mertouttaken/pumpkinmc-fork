@@ -243,11 +243,14 @@ impl Player {
                         return;
                     }
                     let child = mob::from_type(EntityType::ALLAY, e.pos.load(), &world).await;
+                    let dup_cooldown = pumpkin_config::advanced_config()
+                        .entities
+                        .allay_duplication_cooldown_ticks;
                     if let Some(other) = child.mob() {
-                        other.special.beam.store(6000, Relaxed);
+                        other.special.beam.store(dup_cooldown, Relaxed);
                     }
                     if world.spawn_entity(child).await {
-                        m.special.beam.store(6000, Relaxed);
+                        m.special.beam.store(dup_cooldown, Relaxed);
                     } else if self.gamemode.load() != GameMode::Creative {
                         self.return_stack(ItemStack {
                             item_count: 1,

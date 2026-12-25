@@ -99,9 +99,9 @@ impl World {
         if all.is_empty() && !path.exists() {
             return Ok(());
         }
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&all.values().collect::<Vec<_>>())?)?;
-        fs::rename(tmp, path)
+        let bytes = serde_json::to_vec(&all.values().collect::<Vec<_>>())?;
+        drop(all);
+        pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
     pub async fn tick_spawners(self: &Arc<Self>) {
         if self.spawners.lock().await.is_empty() {
@@ -239,6 +239,9 @@ impl World {
                     continue;
                 }
                 if hostile
+                    && !pumpkin_config::advanced_config()
+                        .entities
+                        .spawner_ignore_light_level
                     && matches!(
                         name.as_str(),
                         "zombie"
@@ -268,10 +271,12 @@ impl World {
                 if ev.cancelled {
                     continue;
                 }
-                if !self
-                    .spawn_entity(mob::from_type(kind, point, self).await)
-                    .await
-                {
+                let spawned_mob = mob::from_type(kind, point, self).await;
+                if let Some(m) = spawned_mob.mob() {
+                    m.from_spawner
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if !self.spawn_entity(spawned_mob).await {
                     break;
                 }
                 occupied.push(point);

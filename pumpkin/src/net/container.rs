@@ -304,7 +304,10 @@ impl Player {
             drop(opened_container);
             if used
                 && let Some(pos) = position
-                && rand::random::<f32>() < 0.12
+                && rand::random::<f64>()
+                    < pumpkin_config::advanced_config()
+                        .gameplay
+                        .anvil_break_chance
             {
                 use crate::block::fixtures::{prop, state};
                 use pumpkin_data::block::Block;

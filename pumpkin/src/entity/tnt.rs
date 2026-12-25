@@ -65,13 +65,15 @@ impl EntityBase for TNTEntity {
         if remaining == 1 {
             self.entity.remove().await;
             let world = self.entity.world.read().await.clone();
+            let break_blocks = pumpkin_config::advanced_config().gameplay.tnt_block_damage;
             world
                 .entity_explosion(
                     server,
                     self.entity.entity_id,
                     self.entity.pos.load(),
                     self.power,
-                    None,
+                    false,
+                    break_blocks,
                     false,
                 )
                 .await;

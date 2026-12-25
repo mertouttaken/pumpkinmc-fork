@@ -73,6 +73,7 @@ pub struct MobEntity {
     )>,
     pub(crate) special: super::special::Special,
     pub(crate) fuse: std::sync::atomic::AtomicU8,
+    pub(crate) from_spawner: std::sync::atomic::AtomicBool,
     pub shell: super::shulker::Shell,
     pub ride: Mutex<super::riding::Ride>,
     pub animal: Mutex<super::animals::Animal>,
@@ -206,6 +207,7 @@ impl EntityBase for MobEntity {
                     living.looting.load(Relaxed),
                     living.burning.load(Relaxed) > 0,
                     &self.natural_gear,
+                    self.from_spawner.load(Relaxed),
                 )
                 .await;
             }
@@ -478,6 +480,7 @@ pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
         natural_gear: drops::equipment(&entity, difficulty),
         special: Default::default(),
         fuse: Default::default(),
+        from_spawner: std::sync::atomic::AtomicBool::new(false),
         shell: Default::default(),
         ride: Default::default(),
         animal: Default::default(),

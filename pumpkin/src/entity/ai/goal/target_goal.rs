@@ -897,7 +897,10 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
         .gamerules
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .mob_griefing;
+        .mob_griefing
+        && pumpkin_config::advanced_config()
+            .blocks
+            .creeper_block_damage;
     let charged = mob.special.variant.load(Relaxed);
     mob.living_entity.death_effects().await;
     world
@@ -906,7 +909,8 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
             e.entity_id,
             pos,
             if charged { 6. } else { 3. },
-            Some(grief),
+            true,
+            grief,
             charged,
         )
         .await;

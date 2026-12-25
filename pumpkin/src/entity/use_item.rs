@@ -498,7 +498,11 @@ impl Rocket {
         use super::ai::goal::target_goal::visible;
         let pos = self.entity.pos.load();
         let power = 5. + 2. * self.stars as f32;
-        if self.stars > 0
+        let rocket_damage = self.stars > 0
+            && pumpkin_config::advanced_config()
+                .combat
+                .firework_rocket_damage_enabled;
+        if rocket_damage
             && crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
                 entity_id: self.entity.entity_id,
                 position: pos,
@@ -513,7 +517,7 @@ impl Rocket {
         }
         w.send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
             .await;
-        if self.stars > 0 {
+        if rocket_damage {
             for target in self.nearby(w).await {
                 let e = target.get_entity();
                 let feet = e.pos.load();
@@ -748,8 +752,14 @@ impl Player {
         let w = self.world().await;
         let from = self.position();
         let e = &self.living_entity.entity;
+        let radius = pumpkin_config::advanced_config()
+            .gameplay
+            .chorus_fruit_teleport_radius
+            .round()
+            .clamp(1.0, 64.0) as i32;
+        let span = (radius * 2).max(1) as u32;
         for _ in 0..16 {
-            let delta = || i32::from(rand::random::<u8>() % 16) - 8;
+            let delta = || (rand::random::<u32>() % span) as i32 - radius;
             let mut at = BlockPos::floored(from.x, from.y, from.z);
             at = BlockPos(at.0.add_raw(delta(), delta(), delta()));
             if !w.worldborder.lock().await.contains_block(&at)

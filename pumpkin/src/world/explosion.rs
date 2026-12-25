@@ -159,8 +159,12 @@ impl Explosion {
         } else {
             target.damage(amount, DamageType::EXPLOSION).await;
         }
-        if delta.length_squared() > 1e-10 {
-            let impulse = delta.normalize().multiply(impact, impact, impact);
+        let kb_mult = pumpkin_config::advanced_config()
+            .combat
+            .explosion_knockback_multiplier;
+        if kb_mult > 0.0 && delta.length_squared() > 1e-10 {
+            let scaled = impact * kb_mult;
+            let impulse = delta.normalize().multiply(scaled, scaled, scaled);
             entity
                 .set_velocity(entity.velocity.load().add(&impulse))
                 .await;

@@ -622,7 +622,14 @@ impl World {
                                 } else {
                                     *t = t.saturating_sub(2)
                                 }
-                                if *t >= recipe.ticks {
+                                let cook_ticks = if recipe.ticks == 600 {
+                                    pumpkin_config::advanced_config()
+                                        .blocks
+                                        .campfire_cook_time_ticks
+                                } else {
+                                    recipe.ticks
+                                };
+                                if *t >= cook_ticks {
                                     results.push(ItemStack::new(1, recipe.output.clone()));
                                     false
                                 } else {
@@ -1177,7 +1184,10 @@ impl crate::entity::mob::MobEntity {
                 .unwrap()
                 .iter()
                 .filter(|(_, (name, s))| {
-                    matches!(name.as_str(), "beehive" | "bee_nest") && s.bees.len() < 3
+                    let max_bees = pumpkin_config::advanced_config()
+                        .blocks
+                        .beehive_max_occupants;
+                    matches!(name.as_str(), "beehive" | "bee_nest") && s.bees.len() < max_bees
                 })
                 .map(|(p, (name, _))| (*p, name.clone(), p.to_f64().squared_distance_to_vec(pos)))
                 .filter(|x| x.2 < 1024.)
@@ -1237,7 +1247,10 @@ impl crate::entity::mob::MobEntity {
                     let health = self.living_entity.health.load();
                     if health > 0.
                         && w.edit_device(p, &name, |s, _| {
-                            if s.bees.len() >= 3 {
+                            let max_bees = pumpkin_config::advanced_config()
+                                .blocks
+                                .beehive_max_occupants;
+                            if s.bees.len() >= max_bees {
                                 return false;
                             }
                             s.bees.push(Occupant {

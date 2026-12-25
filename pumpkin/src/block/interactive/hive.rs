@@ -129,7 +129,11 @@ impl Occupant {
     }
 }
 pub(crate) fn bees_from_nbt(tags: &[pumpkin_nbt::tag::NbtTag]) -> Option<Vec<u8>> {
-    if tags.len() > 3 {
+    let max_bees = pumpkin_config::advanced_config()
+        .blocks
+        .beehive_max_occupants
+        .max(3);
+    if tags.len() > max_bees {
         return None;
     }
     let mut out = vec![tags.len() as u8];
@@ -149,7 +153,11 @@ pub(crate) fn bees_from_nbt(tags: &[pumpkin_nbt::tag::NbtTag]) -> Option<Vec<u8>
 }
 fn decode(mut data: &[u8]) -> Option<Vec<Occupant>> {
     let count = number(&mut data)?;
-    if count > 3 {
+    let max_bees = pumpkin_config::advanced_config()
+        .blocks
+        .beehive_max_occupants
+        .max(3) as u32;
+    if count > max_bees {
         return None;
     }
     let mut bees = Vec::new();

@@ -928,7 +928,12 @@ impl EntityBase for Shot {
                         owner.gamemode.load(),
                         GameMode::Survival | GameMode::Adventure
                     ) {
-                        owner.damage(5.0, DamageType::ENDER_PEARL).await;
+                        let pearl_dmg = pumpkin_config::advanced_config()
+                            .gameplay
+                            .ender_pearl_damage;
+                        if pearl_dmg > 0.0 {
+                            owner.damage(pearl_dmg, DamageType::ENDER_PEARL).await;
+                        }
                     }
                     if rand::random::<u8>() % 20 == 0 {
                         let mite = super::mob::from_type(EntityType::ENDERMITE, pos, &w).await;
@@ -963,10 +968,10 @@ impl EntityBase for Shot {
                     .unwrap_or_else(|e| e.into_inner())
                     .mob_griefing;
             if self.entity.entity_type == EntityType::FIREBALL {
-                w.entity_explosion(server, self.entity.entity_id, pos, 1.0, Some(grief), false)
+                w.entity_explosion(server, self.entity.entity_id, pos, 1.0, true, grief, false)
                     .await;
             } else if self.entity.entity_type == EntityType::WITHER_SKULL
-                && w.entity_explosion(server, self.entity.entity_id, pos, 1.0, Some(grief), false)
+                && w.entity_explosion(server, self.entity.entity_id, pos, 1.0, true, grief, false)
                     .await
             {
                 for p in w.get_nearby_players(pos, 3.0).await.into_values() {

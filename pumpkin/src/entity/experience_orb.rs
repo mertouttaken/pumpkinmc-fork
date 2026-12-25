@@ -46,7 +46,18 @@ impl ExperienceOrbEntity {
     }
 
     pub async fn spawn(world: &Arc<World>, position: Vector3<f64>, amount: u32) {
-        let mut amount = amount;
+        let mult = pumpkin_config::advanced_config()
+            .gameplay
+            .xp_drop_multiplier;
+        let mut amount = if (mult - 1.0).abs() <= f64::EPSILON {
+            amount
+        } else if mult <= 0.0 || !mult.is_finite() {
+            0
+        } else {
+            ((f64::from(amount) * mult)
+                .round()
+                .clamp(0.0, f64::from(u32::MAX))) as u32
+        };
         while amount > 0 {
             let i = Self::round_to_orb_size(amount);
             amount -= i;

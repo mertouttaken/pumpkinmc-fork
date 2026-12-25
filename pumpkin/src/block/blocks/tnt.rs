@@ -36,7 +36,11 @@ impl TNTBlock {
         }
         let entity = world.create_entity(location.to_f64(), EntityType::TNT);
         let pos = entity.pos.load();
-        let tnt = Arc::new(TNTEntity::new(entity, DEFAULT_POWER, DEFAULT_FUSE));
+        let fuse = pumpkin_config::advanced_config()
+            .blocks
+            .tnt_fuse_ticks
+            .max(1);
+        let tnt = Arc::new(TNTEntity::new(entity, DEFAULT_POWER, fuse));
         world.spawn_entity(tnt.clone()).await;
         tnt.send_meta_packet().await;
         world
@@ -50,7 +54,6 @@ impl TNTBlock {
     }
 }
 
-const DEFAULT_FUSE: u32 = 80;
 const DEFAULT_POWER: f32 = 4.0;
 
 #[async_trait]
@@ -88,7 +91,11 @@ impl PumpkinBlock for TNTBlock {
         entity
             .set_velocity(Vector3::new(-angle.sin() * 0.02, 0.2, -angle.cos() * 0.02))
             .await;
-        let fuse = rand::thread_rng().gen_range(0..DEFAULT_FUSE / 4) + DEFAULT_FUSE / 8;
+        let base_fuse = pumpkin_config::advanced_config()
+            .blocks
+            .tnt_fuse_ticks
+            .max(1);
+        let fuse = (rand::thread_rng().gen_range(0..(base_fuse / 4).max(1)) + base_fuse / 8).max(1);
         let tnt = Arc::new(TNTEntity::new(entity, DEFAULT_POWER, fuse));
         world.spawn_entity(tnt.clone()).await;
         tnt.send_meta_packet().await;

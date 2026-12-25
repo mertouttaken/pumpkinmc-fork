@@ -20,7 +20,10 @@ pub struct Hook {
     lure: u8,
 }
 fn delay(lure: u8) -> i32 {
-    (rand::thread_rng().gen_range(100..=600) - i32::from(lure) * 100).max(20)
+    let cfg = &pumpkin_config::advanced_config().entities;
+    let min = cfg.fishing_min_wait_ticks.max(20);
+    let max = cfg.fishing_max_wait_ticks.max(min);
+    (rand::thread_rng().gen_range(min..=max) - i32::from(lure) * 100).max(20)
 }
 // Java fishing uses adjusted weights, not independent percentage checks.
 fn catch(luck: i32, open: bool, jungle: bool) -> ItemStack {

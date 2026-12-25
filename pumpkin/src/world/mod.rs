@@ -426,7 +426,10 @@ impl World {
             .chunk_packet_cache
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 4096 {
+        let max_entries = pumpkin_config::advanced_config()
+            .limits
+            .chunk_packet_cache_max_entries;
+        if cache.len() >= max_entries {
             cache.clear();
         }
         cache.insert(pos, packet_bytes.clone());
@@ -1544,24 +1547,28 @@ impl World {
     }
 
     pub async fn explode(self: &Arc<Self>, server: &Server, position: Vector3<f64>, power: f32) {
-        self.entity_explosion(server, -1, position, power, None, false)
+        self.entity_explosion(server, -1, position, power, false, true, false)
             .await;
     }
 
     /// A mob source carries its block-griefing decision. The public, source-less
     /// API uses -1 so listeners never confuse it with a live entity.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn entity_explosion(
         self: &Arc<Self>,
         server: &Server,
         entity_id: i32,
         position: Vector3<f64>,
         power: f32,
-        mob_griefing: Option<bool>,
+        mob_source: bool,
+        break_blocks: bool,
         charged: bool,
     ) -> bool {
         if !power.is_finite() || power <= 0.0 {
             return false;
         }
+        let max_power = pumpkin_config::advanced_config().limits.explosion_max_power;
+        let power = power.min(max_power);
         if crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
             entity_id,
             position,
@@ -1573,8 +1580,6 @@ impl World {
         {
             return false;
         }
-        let mob_source = mob_griefing.is_some();
-        let break_blocks = mob_griefing.unwrap_or(true);
         let explosion = Explosion::new(power, position);
         // Cover must be sampled before the explosion removes any blocks.
         explosion.damage_entities(self, mob_source, charged).await;
@@ -2064,27 +2069,54 @@ impl World {
         }
         {
             let mut entities = self.entities.write().await;
-            if !restoring && entity.mob().is_some() {
-                let name = base.entity_type.resource_name;
-                if let Some((_, limit)) = pumpkin_config::advanced_config()
-                    .chunk_mob_limits
-                    .0
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            if !restoring {
+                let cfg = pumpkin_config::advanced_config();
+                let chunk = base.chunk_pos.load();
+                if cfg.limits.max_entities_per_chunk > 0
+                    && entities
+                        .values()
+                        .filter(|other| other.get_entity().chunk_pos.load() == chunk)
+                        .take(cfg.limits.max_entities_per_chunk)
+                        .count()
+                        >= cfg.limits.max_entities_per_chunk
                 {
-                    let chunk = base.chunk_pos.load();
-                    if *limit == 0
-                        || entities
-                            .values()
-                            .filter(|other| {
-                                let e = other.get_entity();
-                                e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
-                            })
-                            .take(*limit)
-                            .count()
-                            >= *limit
+                    return false;
+                }
+                if cfg.limits.max_items_per_chunk > 0
+                    && entity.dropped_item().is_some()
+                    && entities
+                        .values()
+                        .filter(|other| {
+                            other.dropped_item().is_some()
+                                && other.get_entity().chunk_pos.load() == chunk
+                        })
+                        .take(cfg.limits.max_items_per_chunk)
+                        .count()
+                        >= cfg.limits.max_items_per_chunk
+                {
+                    return false;
+                }
+                if entity.mob().is_some() {
+                    let name = base.entity_type.resource_name;
+                    if let Some((_, limit)) = cfg
+                        .chunk_mob_limits
+                        .0
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(name))
                     {
-                        return false;
+                        if *limit == 0
+                            || entities
+                                .values()
+                                .filter(|other| {
+                                    let e = other.get_entity();
+                                    e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
+                                })
+                                .take(*limit)
+                                .count()
+                                >= *limit
+                        {
+                            return false;
+                        }
                     }
                 }
             }
@@ -2533,7 +2565,31 @@ impl World {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .do_tile_drops;
-        let xp = if allowed { context.block_xp(&block) } else { 0 };
+        let silk_spawner = block.name == "spawner"
+            && allowed
+            && pumpkin_config::advanced_config()
+                .gameplay
+                .silk_touch_spawners
+            && context.enchantment("silk_touch") > 0;
+        let spawner_kind = if silk_spawner {
+            self.spawners
+                .lock()
+                .await
+                .get(position)
+                .map(|s| s.kind.clone())
+        } else {
+            None
+        };
+        let suppress_spawner_xp = block.name == "spawner"
+            && (silk_spawner
+                || !pumpkin_config::advanced_config()
+                    .gameplay
+                    .spawner_break_xp_enabled);
+        let xp = if allowed && !suppress_spawner_xp {
+            context.block_xp(&block)
+        } else {
+            0
+        };
         let event = BlockBreakEvent::new(cause.clone(), block.clone(), xp, allowed);
 
         let event = crate::plugin::emit(event).await;
@@ -2574,15 +2630,29 @@ impl World {
                 .do_tile_drops;
             if allowed && do_tile_drops {
                 if event.drop {
-                    block::drop_with_context(
-                        self,
-                        &block,
-                        position,
-                        false,
-                        broken_block_state_id,
-                        context,
-                    )
-                    .await;
+                    if silk_spawner {
+                        let mut stack = pumpkin_world::item::ItemStack::new(
+                            1,
+                            pumpkin_data::item::Item::SPAWNER,
+                        );
+                        if let Some(kind) = spawner_kind {
+                            stack.patch.added.push((
+                                6,
+                                crate::net::menus::plain_text(&format!("{kind} Spawner")),
+                            ));
+                        }
+                        block::drop_stack(self, position, stack).await;
+                    } else {
+                        block::drop_with_context(
+                            self,
+                            &block,
+                            position,
+                            false,
+                            broken_block_state_id,
+                            context,
+                        )
+                        .await;
+                    }
                 }
                 if event.exp > 0 {
                     crate::entity::experience_orb::ExperienceOrbEntity::spawn(

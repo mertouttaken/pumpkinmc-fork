@@ -131,6 +131,12 @@ fn age(id: u16) -> u8 {
 #[async_trait::async_trait]
 impl PumpkinBlock for FrostedIce {
     async fn on_scheduled_tick(&self, w: &Arc<World>, _: &Block, p: &BlockPos) {
+        if !pumpkin_config::advanced_config()
+            .blocks
+            .frosted_ice_melt_enabled
+        {
+            return;
+        }
         let Some(id) = frozen(w, *p).await else {
             return;
         };
@@ -156,7 +162,10 @@ impl PumpkinBlock for FrostedIce {
         source: &Block,
         _: bool,
     ) {
-        if source.id == Block::FROSTED_ICE.id
+        if pumpkin_config::advanced_config()
+            .blocks
+            .frosted_ice_melt_enabled
+            && source.id == Block::FROSTED_ICE.id
             && let Some(id) = frozen(w, *p).await
             && neighbors(w, *p).await.len() < 2
         {

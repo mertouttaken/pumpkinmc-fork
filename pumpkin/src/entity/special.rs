@@ -345,8 +345,19 @@ impl MobEntity {
         if self.living_entity.health.load() <= 0. {
             if !self.special.variant.swap(true, Relaxed) {
                 e.remove().await;
-                w.entity_explosion(server, e.entity_id, e.pos.load(), 6., None, false)
-                    .await;
+                let break_blocks = pumpkin_config::advanced_config()
+                    .blocks
+                    .end_crystal_block_damage;
+                w.entity_explosion(
+                    server,
+                    e.entity_id,
+                    e.pos.load(),
+                    6.,
+                    false,
+                    break_blocks,
+                    false,
+                )
+                .await;
             }
             return;
         }
@@ -569,7 +580,12 @@ impl MobEntity {
                     drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, seed)).await;
                     w.play_sound(Sound::EntitySnifferDropSeed, SoundCategory::Neutral, &pos)
                         .await;
-                    self.special.beam.store(9600, Relaxed);
+                    self.special.beam.store(
+                        pumpkin_config::advanced_config()
+                            .entities
+                            .sniffer_dig_cooldown_ticks,
+                        Relaxed,
+                    );
                 } else {
                     self.special.timer.store(0, Relaxed);
                     self.special.variant.store(false, Relaxed);

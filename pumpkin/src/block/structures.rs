@@ -152,11 +152,14 @@ async fn schedule(w: &World, b: &Block, p: BlockPos) {
     }
 }
 async fn absorb(w: &Arc<World>, pos: BlockPos, id: u16) {
-    let mut queue = VecDeque::from([(pos, 0)]);
+    let blocks_cfg = &pumpkin_config::advanced_config().blocks;
+    let max_depth = blocks_cfg.sponge_absorption_radius;
+    let max_count = blocks_cfg.sponge_absorption_limit;
+    let mut queue = VecDeque::from([(pos, 0u8)]);
     let mut seen = HashSet::from([pos]);
     let mut count = 0;
     while let Some((at, depth)) = queue.pop_front() {
-        if depth >= 6 {
+        if depth >= max_depth {
             continue;
         }
         for d in D::all() {
@@ -191,7 +194,7 @@ async fn absorb(w: &Arc<World>, pos: BlockPos, id: u16) {
                 .await
             {
                 count += 1;
-                if count >= 65 {
+                if count >= max_count {
                     return;
                 }
                 queue.push_back((p, depth + 1));
@@ -514,6 +517,12 @@ pub(super) async fn copper_use(
     true
 }
 pub(crate) async fn oxidize(w: &Arc<World>, b: &Block, pos: BlockPos) {
+    if !pumpkin_config::advanced_config()
+        .blocks
+        .copper_oxidation_enabled
+    {
+        return;
+    }
     let Some((kind, age, false)) = copper(b.name) else {
         return;
     };

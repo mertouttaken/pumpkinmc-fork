@@ -547,10 +547,15 @@ impl Player {
 
         let pos = victim_entity.pos.load();
 
-        let attack_type = AttackType::new(self, attack_cooldown_progress as f32).await;
+        let mut attack_type = AttackType::new(self, attack_cooldown_progress as f32).await;
+        if matches!(attack_type, AttackType::Sweeping)
+            && !advanced_config().combat.sweep_attack_enabled
+        {
+            attack_type = AttackType::Strong;
+        }
 
         if matches!(attack_type, AttackType::Critical) {
-            damage *= 1.5;
+            damage *= f64::from(advanced_config().combat.critical_hit_multiplier);
         }
 
         damage += extra * attack_cooldown_progress;
@@ -594,7 +599,10 @@ impl Player {
                 .load(Ordering::Relaxed)
                 == 0
         {
-            victim_player.disable_shield(100).await;
+            let disable_ticks = advanced_config().combat.shield_disable_ticks;
+            if disable_ticks > 0 {
+                victim_player.disable_shield(disable_ticks).await;
+            }
             return;
         }
 

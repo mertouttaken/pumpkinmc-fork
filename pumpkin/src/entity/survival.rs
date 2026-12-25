@@ -994,9 +994,15 @@ impl Player {
                     continue;
                 };
                 let damage = get_item_damage(stack);
-                let repair = damage.min((xp as u32).saturating_mul(2));
+                let ratio = u32::from(
+                    pumpkin_config::advanced_config()
+                        .gameplay
+                        .mending_xp_to_durability_ratio
+                        .max(1),
+                );
+                let repair = damage.min((xp as u32).saturating_mul(ratio));
                 set_item_damage(stack, damage - repair);
-                xp -= (repair / 2) as i32;
+                xp -= (repair / ratio) as i32;
                 let data = Slot::from(cell.as_ref());
                 inv.increment_state_id();
                 updates.push((slot, inv.state_id as i32, data));

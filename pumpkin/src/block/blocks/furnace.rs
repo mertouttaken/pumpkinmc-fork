@@ -219,7 +219,10 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
         state.total = 0;
         return false;
     };
-    state.total = recipe.ticks;
+    let gameplay = &pumpkin_config::advanced_config().gameplay;
+    let total_ticks =
+        ((f64::from(recipe.ticks) / gameplay.furnace_cook_speed_multiplier).round() as u16).max(1);
+    state.total = total_ticks;
     let result = ItemStack::new(1, recipe.output.clone());
     if output
         .as_ref()
@@ -234,7 +237,10 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
         let name = stack.item.registry_key;
         let ticks = fuel_ticks(name);
         if ticks > 0 {
-            state.duration = if kind == "smelting" { ticks } else { ticks / 2 };
+            let base_ticks = if kind == "smelting" { ticks } else { ticks / 2 };
+            state.duration = ((f64::from(base_ticks) * gameplay.furnace_fuel_duration_multiplier)
+                .round() as u16)
+                .max(1);
             state.burn = state.duration;
             consume(fuel);
             if name == "lava_bucket" && fuel.is_none() {
@@ -248,7 +254,7 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
         return changed;
     }
     state.progress = state.progress.saturating_add(1);
-    if state.progress < recipe.ticks {
+    if state.progress < total_ticks {
         return changed;
     }
     if id == Item::WET_SPONGE.id

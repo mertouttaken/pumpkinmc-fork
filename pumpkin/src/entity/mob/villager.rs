@@ -189,8 +189,17 @@ impl VillagerManager {
         let n = rec.profession.offer_count(level);
         rec.uses.resize(n, 0);
         rec.demand.resize(n, 0);
+        let zero = vec![0; n];
+        let demand = if pumpkin_config::advanced_config()
+            .gameplay
+            .villager_demand_pricing
+        {
+            &rec.demand
+        } else {
+            &zero
+        };
         (
-            rec.profession.offers(level, uuid, &rec.demand),
+            rec.profession.offers(level, uuid, demand),
             level,
             rec.xp,
             rec.uses.clone(),
@@ -231,9 +240,18 @@ impl VillagerManager {
         let before = rec.clone();
         let gain = if let Some((index, snapshot)) = trade {
             // A different viewer may have consumed the last use or changed the price.
-            let offers = rec
-                .profession
-                .offers(Self::level_for_xp(rec.xp), uuid, &rec.demand);
+            let level = Self::level_for_xp(rec.xp);
+            let n = rec.profession.offer_count(level);
+            let zero = vec![0; n];
+            let demand = if pumpkin_config::advanced_config()
+                .gameplay
+                .villager_demand_pricing
+            {
+                &rec.demand
+            } else {
+                &zero
+            };
+            let offers = rec.profession.offers(level, uuid, demand);
             let actual = offers.get(index)?;
             let used = rec.uses.get_mut(index)?;
             if *used >= actual.limit || !actual.same_as(snapshot) {
@@ -256,6 +274,10 @@ impl VillagerManager {
 
     /// Vanilla twice-daily restock cycle (morning ~2000 ticks and afternoon ~9000 ticks).
     pub fn maybe_restock(&mut self, day_time: i64) {
+        let gameplay = &pumpkin_config::advanced_config().gameplay;
+        if !gameplay.villager_restock_enabled {
+            return;
+        }
         let day = day_time.div_euclid(24_000);
         let time_of_day = day_time.rem_euclid(24_000);
         let slot = if time_of_day >= 9_000 {
@@ -282,7 +304,11 @@ impl VillagerManager {
             for (i, offer) in offers.iter().enumerate() {
                 let limit = offer.limit.max(0);
                 let used = rec.uses[i].clamp(0, limit);
-                rec.demand[i] = rec.demand[i].saturating_add(2 * used - limit);
+                if gameplay.villager_demand_pricing {
+                    rec.demand[i] = rec.demand[i].saturating_add(2 * used - limit);
+                } else {
+                    rec.demand[i] = 0;
+                }
                 rec.uses[i] = 0;
             }
             changed = true;
@@ -302,11 +328,14 @@ impl World {
         let day_time = self.level_time.lock().await.time_of_day;
         self.villager_trades.lock().await.maybe_restock(day_time);
         // Natural Iron Golem spawning when 3+ villagers cluster without a nearby golem.
-        let spawn_enabled = self
-            .gamerules
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .do_mob_spawning;
+        let spawn_enabled = pumpkin_config::advanced_config()
+            .gameplay
+            .iron_golem_natural_spawning
+            && self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_mob_spawning;
         if spawn_enabled && !players.is_empty() && rand::random::<u8>() % 15 == 0 {
             let (villager_positions, golem_positions): (Vec<Vector3<f64>>, Vec<Vector3<f64>>) = {
                 let entities = self.entities.read().await;
