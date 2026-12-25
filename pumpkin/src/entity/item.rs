@@ -128,6 +128,31 @@ impl ItemEntity {
         item.patch = stack.patch;
         item
     }
+
+    pub(crate) async fn throw_stack(
+        world: &Arc<crate::world::World>,
+        from: Vector3<f64>,
+        target: Vector3<f64>,
+        stack: ItemStack,
+    ) {
+        if stack.item_count == 0 {
+            return;
+        }
+        let entity = world.create_entity(from, pumpkin_data::entity::EntityType::ITEM);
+        let delta = target.sub(&from);
+        let dist = delta.length().max(0.01);
+        let speed = (dist * 0.12).clamp(0.15, 0.35);
+        let velocity = Vector3::new(
+            delta.x / dist * speed,
+            (delta.y / dist * speed + 0.15).clamp(0.05, 0.35),
+            delta.z / dist * speed,
+        );
+        let item = Arc::new(Self::from_stack(entity, stack).await);
+        item.entity.set_velocity(velocity).await;
+        if world.spawn_entity(item.clone()).await {
+            item.send_meta_packet().await;
+        }
+    }
     pub async fn send_meta_packet(&self) {
         let mut stack = ItemStack::new(
             (*self.item_count.lock().await).min(255) as u8,

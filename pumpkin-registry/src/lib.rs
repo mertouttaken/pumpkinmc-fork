@@ -72,6 +72,12 @@ impl SyncedRegistry {
             .get_index(usize::try_from(id).ok()?)
             .map(|(name, _)| name.as_str())
     }
+
+    pub fn biome_rains(&self, id: i32) -> Option<bool> {
+        self.biome
+            .get_index(usize::try_from(id).ok()?)
+            .map(|(_, biome)| biome.rains())
+    }
 }
 
 impl DimensionType {

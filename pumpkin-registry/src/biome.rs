@@ -10,6 +10,13 @@ pub struct Biome {
     downfall: f32,
     effects: BiomeEffects,
 }
+
+impl Biome {
+    #[must_use]
+    pub fn rains(&self) -> bool {
+        self.has_precipitation && self.temperature >= 0.15
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct BiomeEffects {
     fog_color: i32,

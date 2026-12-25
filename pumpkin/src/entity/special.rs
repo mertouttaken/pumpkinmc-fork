@@ -270,16 +270,73 @@ impl MobEntity {
                 if matches!(w.current_difficulty(), Difficulty::Peaceful) {
                     return false;
                 }
-                let kind = if e.entity_type == T::PIG {
+                // Guard against concurrent double lightning conversion on the same mob.
+                if self.special.variant.swap(true, Relaxed) {
+                    return true;
+                }
+                let is_pig = e.entity_type == T::PIG;
+                let kind = if is_pig {
                     T::ZOMBIFIED_PIGLIN
                 } else {
                     T::WITCH
                 };
                 let new = mob::from_type(kind, e.pos.load(), w).await;
-                if w.spawn_entity(new).await {
+                let (old_age, saddled) = {
+                    let mut a = self.animal.lock().await;
+                    let saddled = is_pig && std::mem::take(&mut a.saddle);
+                    (a.age, saddled)
+                };
+                let old_effects = self.living_entity.active_effects.lock().await.clone();
+                let old_leash = e.leash.lock().await.take();
+                if let Some(m) = new.mob() {
+                    let ne = &m.living_entity.entity;
+                    ne.yaw.store(e.yaw.load());
+                    ne.head_yaw.store(e.head_yaw.load());
+                    ne.pitch.store(e.pitch.load());
+                    ne.velocity.store(e.velocity.load());
+                    ne.invulnerable.store(e.invulnerable.load(Relaxed), Relaxed);
+                    *ne.leash.lock().await = old_leash;
+
+                    let old_max = e.entity_type.max_health.unwrap_or(20.).max(1.);
+                    let new_max = kind.max_health.unwrap_or(20.).max(1.);
+                    let ratio = (self.living_entity.health.load() / old_max).clamp(0.05, 1.0);
+                    m.living_entity.health.store((new_max * ratio).min(new_max));
+                    m.living_entity
+                        .looting
+                        .store(self.living_entity.looting.load(Relaxed), Relaxed);
+                    m.living_entity
+                        .player_hit_ticks
+                        .store(self.living_entity.player_hit_ticks.load(Relaxed), Relaxed);
+                    m.living_entity
+                        .burning
+                        .store(self.living_entity.burning.load(Relaxed), Relaxed);
+                    *m.living_entity.active_effects.lock().await = old_effects;
+                    if is_pig && old_age < 0 {
+                        m.animal.lock().await.age = old_age;
+                    }
+                }
+                if w.spawn_entity(new.clone()).await {
+                    if is_pig
+                        && old_age < 0
+                        && let Some(m) = new.mob()
+                    {
+                        m.living_entity
+                            .entity
+                            .send_meta_data(&[Metadata::new(16, M::Boolean, true)])
+                            .await;
+                    }
+                    if saddled {
+                        drop_stack(w, &e.block_pos.load(), ItemStack::new(1, Item::SADDLE)).await;
+                    }
                     e.remove().await;
                     return true;
                 }
+                // Roll back conversion state if insertion failed (e.g. chunk mob limit).
+                if saddled {
+                    self.animal.lock().await.saddle = true;
+                }
+                *e.leash.lock().await = old_leash;
+                self.special.variant.store(false, Relaxed);
             }
             _ => {}
         }
@@ -377,8 +434,18 @@ impl MobEntity {
         if let Some(p) = target {
             e.look_at(p.position().add_raw(0., 1., 0.)).await;
             if self.special.timer.fetch_add(1, Relaxed) + 1 >= if elder { 60 } else { 80 } {
-                let damage = scaled_damage(if elder { 12. } else { 7. }, &w.current_difficulty());
-                p.take_hit(damage, DamageType::MAGIC, false, Some(pos))
+                let difficulty = w.current_difficulty();
+                let mut magic = 1.0_f32;
+                if matches!(difficulty, Difficulty::Hard) {
+                    magic += 2.0;
+                }
+                if elder {
+                    magic += 2.0;
+                }
+                let attack = scaled_damage(if elder { 8.0 } else { 6.0 }, &difficulty);
+                p.take_hit(magic, DamageType::INDIRECT_MAGIC, false, Some(pos))
+                    .await;
+                p.take_hit(attack, DamageType::MOB_ATTACK, false, Some(pos))
                     .await;
                 self.special.beam.store(0, Relaxed);
                 e.send_meta_data(&[Metadata::new(17, M::Integer, VarInt(0))])
@@ -438,9 +505,11 @@ impl MobEntity {
             .unwrap_or_else(|e| e.into_inner())
             .mob_griefing;
         if kind == T::SNIFFER {
-            if left > 120 {
-                return;
-            }
+            let cooldown = self
+                .special
+                .beam
+                .try_update(Relaxed, Relaxed, |n| (n > 0).then_some(n - 1))
+                .unwrap_or(0);
             if !grief || self.animal.lock().await.age < 0 {
                 if left > 0 || self.special.variant.load(Relaxed) {
                     self.special.timer.store(0, Relaxed);
@@ -450,35 +519,72 @@ impl MobEntity {
                 }
                 return;
             }
-            if left == 0 && tick % 100 == 0 && rand::random::<u8>() % 8 == 0 {
-                self.special.timer.store(120, Relaxed);
-            } else if left == 120 {
+            let diggable_here = async |w: &World| -> bool {
+                let floor = e.block_pos.load().down();
+                super::ai::path::loaded_state(w, floor)
+                    .await
+                    .and_then(Block::from_state_id)
+                    .is_some_and(|b| sniffer_diggable(&b))
+            };
+            if left == 0 {
+                if cooldown == 0
+                    && tick % 100 == 0
+                    && rand::random::<u8>() % 8 == 0
+                    && diggable_here(&w).await
+                {
+                    self.special.timer.store(200, Relaxed);
+                }
+            } else if left == 200 {
                 e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(2))])
                     .await;
-            } else if left == 80 {
-                let floor = e.block_pos.load().down();
-                if w.get_block(&floor)
-                    .await
-                    .is_ok_and(|b| sniffer_diggable(&b))
-                {
+            } else if left == 160 {
+                if diggable_here(&w).await {
+                    e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(3))])
+                        .await;
+                } else {
+                    self.special.timer.store(0, Relaxed);
+                    e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
+                        .await;
+                }
+            } else if left == 140 {
+                if diggable_here(&w).await {
                     self.special.variant.store(true, Relaxed);
                     e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(5))])
                         .await;
+                    w.play_sound(Sound::EntitySnifferDigging, SoundCategory::Neutral, &pos)
+                        .await;
+                } else {
+                    self.special.timer.store(0, Relaxed);
+                    e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
+                        .await;
                 }
-            } else if left == 1 {
-                if self.special.variant.swap(false, Relaxed)
-                    && w.get_block(&e.block_pos.load().down())
-                        .await
-                        .is_ok_and(|b| sniffer_diggable(&b))
-                {
+            } else if left == 40 {
+                if self.special.variant.load(Relaxed) && diggable_here(&w).await {
                     let seed = if rand::random() {
                         Item::TORCHFLOWER_SEEDS
                     } else {
                         Item::PITCHER_POD
                     };
                     drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, seed)).await;
-                    self.special.timer.store(9600, Relaxed);
+                    w.play_sound(Sound::EntitySnifferDropSeed, SoundCategory::Neutral, &pos)
+                        .await;
+                    self.special.beam.store(9600, Relaxed);
+                } else {
+                    self.special.timer.store(0, Relaxed);
+                    self.special.variant.store(false, Relaxed);
+                    e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
+                        .await;
                 }
+            } else if left == 20 {
+                e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(6))])
+                    .await;
+            } else if left == 1 {
+                self.special.variant.store(false, Relaxed);
+                e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
+                    .await;
+            } else if (21..140).contains(&left) && left % 10 == 0 && !diggable_here(&w).await {
+                self.special.timer.store(0, Relaxed);
+                self.special.variant.store(false, Relaxed);
                 e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
                     .await;
             }
@@ -534,13 +640,22 @@ impl MobEntity {
                     && let Some(s) = a.gear[1].take()
                 {
                     drop(a);
-                    player.return_stack(s).await;
+                    self.special.timer.store(60, Relaxed);
+                    super::item::ItemEntity::throw_stack(
+                        &w,
+                        pos.add_raw(0., 0.25, 0.),
+                        player.position().add_raw(0., 1., 0.),
+                        s,
+                    )
+                    .await;
+                    w.play_sound(Sound::EntityAllayItemThrown, SoundCategory::Neutral, &pos)
+                        .await;
                 }
             } else {
                 destination = Some(player.position().add_raw(0., 1., 0.));
             }
         }
-        if grief && !carrying {
+        if grief && !carrying && (!allay || left == 0) {
             let found = w
                 .entities
                 .read()

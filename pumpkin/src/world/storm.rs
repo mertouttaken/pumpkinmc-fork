@@ -38,9 +38,33 @@ impl World {
                 }
                 let origin = BlockPos::new(x, y, z);
                 let target = self.exposed_rod(origin).await.unwrap_or(origin);
+                if !self.rains_at(target.up()).await {
+                    continue;
+                }
                 shots::strike(self, target.up().to_f64(), true).await;
             }
         }
+    }
+
+    async fn rains_at(&self, pos: BlockPos) -> bool {
+        if !(-64..=320).contains(&pos.0.y) {
+            return false;
+        }
+        let (chunk, _) = pos.chunk_and_chunk_relative_position();
+        let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
+        let biome_id = self
+            .admin
+            .read()
+            .await
+            .chunk_biomes
+            .get(&chunk)
+            .and_then(|ids| ids.get(section))
+            .copied();
+        biome_id.map_or(true, |id| {
+            pumpkin_registry::SYNCED_REGISTRIES
+                .biome_rains(id)
+                .unwrap_or(true)
+        })
     }
 
     async fn exposed_rod(&self, at: BlockPos) -> Option<BlockPos> {
@@ -95,7 +119,9 @@ impl World {
         }
         rods.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         for (_, p) in rods {
-            if self.get_top_block(Vector2::new(p.0.x, p.0.z)).await == p.0.y {
+            if self.get_top_block(Vector2::new(p.0.x, p.0.z)).await == p.0.y
+                && self.rains_at(p.up()).await
+            {
                 return Some(p);
             }
         }

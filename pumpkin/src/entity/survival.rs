@@ -137,6 +137,7 @@ fn bypasses_armor(dt: DamageType) -> bool {
             | DamageType::OUT_OF_WORLD
             | DamageType::GENERIC_KILL
             | DamageType::MAGIC
+            | DamageType::INDIRECT_MAGIC
             | DamageType::WITHER
             | DamageType::FREEZE
             | DamageType::SONIC_BOOM

@@ -29,11 +29,11 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 9 | Mob, fishing and trading rewards | Implemented for Skyblock, gameplay verification pending |
 | 10 | Enchantments, projectiles and dispensers | Implemented for Skyblock, gameplay verification pending |
 | 11 | Bees, archaeology and block drops | Implemented for Skyblock, independent review and gameplay verification pending |
-| 12 | Weather and special mob behavior | Planned |
+| 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 
 ### Remaining work after the first review
 
-The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8–11 implement 19 of them for Skyblock, leaving 5 in phase 12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
+The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8–12 implement all 24 of them for Skyblock. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Independent review for Phases 11–12 and gameplay checks remain pending.
 
 #### Phase 8 — Save safety and vanilla NBT compatibility
 
@@ -136,11 +136,20 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 
 #### Phase 12 — Weather and special mobs
 
-- [ ] Check biome precipitation before natural lightning.
-- [ ] Preserve applicable mob properties during lightning transformations.
-- [ ] Match Guardian beam damage.
-- [ ] Match Sniffer dig timing.
-- [ ] Make Allays throw deliveries toward their owner.
+- [x] Check biome precipitation before natural lightning.
+- [x] Preserve applicable mob properties during lightning transformations.
+- [x] Match Guardian beam damage.
+- [x] Match Sniffer dig timing.
+- [x] Make Allays throw deliveries toward their owner.
+
+**Implementation and self-review notes**
+
+- **Biome precipitation & lightning:** `pumpkin-registry/src/biome.rs` (`Biome::rains`) and `pumpkin-registry/src/lib.rs` (`SyncedRegistry::biome_rains`) check `has_precipitation && temperature >= 0.15`. `pumpkin/src/world/storm.rs` gates both `exposed_rod` candidates and final natural strike targets on `rains_at(target.up())` (defaulting to raining when no biome override is set for the Overworld chunk).
+- **Lightning transformations:** `pumpkin/src/entity/special.rs` guards `Pig -> Zombified Piglin` and `Villager -> Witch` conversions with an atomic `variant.swap(true)` (rolled back if `spawn_entity` fails) and transfers rotation, velocity, `invulnerable`, proportional health, active status effects, burning/player-hit/Looting markers, leash state, baby pig age + baby metadata (`16`) for baby Zombified Piglins, and drops a saddled pig's saddle instead of deleting it.
+- **Guardian beam damage:** `pumpkin/src/entity/survival.rs` includes `DamageType::INDIRECT_MAGIC` in `bypasses_armor`. `pumpkin/src/entity/special.rs` applies the vanilla two-component beam: `INDIRECT_MAGIC` (`1/1/3` for Guardian, `3/3/5` for Elder Guardian, bypassing armor and shields) followed by `MOB_ATTACK` (`scaled_damage(6.0 / 8.0)` -> `4/6/9` and `5/8/12` unarmored totals through `damage_after_cooldown`, reduced by armor and blockable by shields).
+- **Sniffer dig timing:** `pumpkin/src/entity/special.rs` uses separate active-dig (`timer`: `200..=1` covering `SCENTING` 40t → `SNIFFING` 20t → `DIGGING` 120t with seed drop at tick 100 → `RISING` 20t → `IDLING`) and cooldown (`beam`: 9,600 ticks) counters, gating all terrain checks on `loaded_state` and aborting cleanly if the floor changes mid-dig.
+- **Allay thrown deliveries:** `pumpkin/src/entity/item.rs` (`ItemEntity::throw_stack`) and `pumpkin/src/entity/special.rs` launch the carried stack toward the owner with an aimed arc, play `EntityAllayItemThrown`, and apply a 60-tick pickup cooldown (`special.timer = 60`) so the Allay does not immediately re-collect its own thrown item.
+- **Verification & limits:** `cargo check --offline -p pumpkin -j 3` (only pre-existing `tauri-winres` manifest warning), `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check natural lightning in dry/snowy vs plains biomes, saddled/baby pig and villager lightning conversions, Guardian/Elder beam damage across difficulties with armor and shields, full Sniffer dig animation/cooldown/interruption, and Allay thrown delivery arc and pickup cooldown.
 
 Heavy Core acquisition remains a separate Skyblock design decision. Trial Chambers are excluded.
 
