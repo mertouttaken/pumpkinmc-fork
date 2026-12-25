@@ -411,13 +411,6 @@ impl EntityBase for MobEntity {
             }
         }
         let mut navigator = self.navigator.lock().await;
-        if living
-            .bane_ticks
-            .try_update(Relaxed, Relaxed, |x| x.checked_sub(1))
-            .is_ok()
-        {
-            navigator.slow_step();
-        }
         navigator.tick(&self.living_entity).await;
     }
 

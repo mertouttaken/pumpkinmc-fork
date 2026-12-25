@@ -414,13 +414,44 @@ pub(super) fn apply(item: &mut ItemStack, key: &str, tag: &Tag, parent: Option<i
             45
         }
         "instrument" => {
-            varint(
-                &mut out,
-                pumpkin_registry::SYNCED_REGISTRIES
-                    .instrument
-                    .get_index_of(vanilla(tag.extract_string()?))?
-                    + 1,
-            );
+            if let Some(name) = tag.extract_string() {
+                varint(
+                    &mut out,
+                    pumpkin_registry::SYNCED_REGISTRIES
+                        .instrument
+                        .get_index_of(vanilla(name))?
+                        + 1,
+                );
+            } else {
+                let data = tag.extract_compound()?;
+                let sound = data.get("sound_event")?;
+                out.push(0);
+                let fixed = sound.extract_compound();
+                let name = if let Some(sound) = fixed {
+                    sound.get_string("sound_id")?
+                } else {
+                    sound.extract_string()?
+                };
+                out.push(0);
+                string(&mut out, name, 32767)?;
+                if let Some(range) = fixed.and_then(|s| s.get_float("range")) {
+                    if !range.is_finite() || range <= 0. {
+                        return None;
+                    }
+                    out.push(1);
+                    out.extend(range.to_be_bytes());
+                } else {
+                    out.push(0);
+                }
+                for field in ["use_duration", "range"] {
+                    let value = data.get_float(field)?;
+                    if !value.is_finite() || value <= 0. {
+                        return None;
+                    }
+                    out.extend(value.to_be_bytes());
+                }
+                text(&mut out, data.get("description")?)?;
+            }
             50
         }
         "lodestone_tracker" => {

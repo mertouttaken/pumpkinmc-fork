@@ -22,6 +22,75 @@ use std::sync::{
     atomic::{AtomicU32, Ordering::Relaxed},
 };
 
+fn instrument(
+    stack: &ItemStack,
+) -> Option<(
+    pumpkin_protocol::IdOr<pumpkin_protocol::SoundEvent>,
+    i32,
+    f32,
+)> {
+    use super::potions::read_int;
+    use pumpkin_protocol::{IdOr, SoundEvent, codec::identifier::Identifier};
+    fn float(data: &mut &[u8]) -> Option<f32> {
+        let value = f32::from_be_bytes(data.get(..4)?.try_into().ok()?);
+        *data = &data[4..];
+        (value.is_finite() && value > 0.).then_some(value)
+    }
+    let registry = &pumpkin_registry::SYNCED_REGISTRIES.instrument;
+    let mut data = stack
+        .patch
+        .added
+        .iter()
+        .find(|x| x.0 == 50)
+        .map(|x| x.1.as_slice());
+    let id = match data.as_mut() {
+        Some(bytes) => Some(read_int(bytes)?),
+        None => None,
+    };
+    let (sound, seconds, range) = if id == Some(0) {
+        let mut bytes = data?;
+        let sound = match read_int(&mut bytes)? {
+            0 => {
+                let len = usize::try_from(read_int(&mut bytes)?).ok()?;
+                let name = std::str::from_utf8(bytes.get(..len)?).ok()?;
+                bytes = &bytes[len..];
+                let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
+                let (&flag, rest) = bytes.split_first()?;
+                bytes = rest;
+                let fixed = match flag {
+                    0 => None,
+                    1 => Some(float(&mut bytes)?),
+                    _ => return None,
+                };
+                IdOr::Value(SoundEvent {
+                    sound_name: Identifier {
+                        namespace: ns.into(),
+                        path: path.into(),
+                    },
+                    range: fixed,
+                })
+            }
+            n => IdOr::Id(u32::try_from(n).ok()?.checked_sub(1)?),
+        };
+        (sound, float(&mut bytes)?, float(&mut bytes)?)
+    } else {
+        let entry = if let Some(n) = id {
+            registry
+                .get_index(usize::try_from(n).ok()?.checked_sub(1)?)?
+                .1
+        } else {
+            registry.get("ponder_goat_horn")?
+        };
+        let event = Sound::from_name(entry.sound_event.trim_start_matches("minecraft:"))?;
+        (IdOr::Id(event as u32), entry.use_duration, entry.range)
+    };
+    Some((
+        sound,
+        ((seconds * 20.) as i32).clamp(1, 72000),
+        range.min(4096.),
+    ))
+}
+
 // Nutrition, saturation, always consumable, duration in ticks.
 fn food(name: &str) -> Option<(u32, f32, bool, u8)> {
     Some(match name {
@@ -55,7 +124,7 @@ fn food(name: &str) -> Option<(u32, f32, bool, u8)> {
 pub struct Eating {
     slot: usize,
     stack: ItemStack,
-    left: u8,
+    left: i32,
     brush: Option<(BlockPos, u16, Item, i32)>,
 }
 
@@ -143,7 +212,7 @@ impl Player {
             *eating = Some(Eating {
                 slot,
                 stack: stack.clone(),
-                left,
+                left: i32::from(left),
                 brush: None,
             });
             drop(eating);
@@ -154,6 +223,11 @@ impl Player {
     }
 
     pub(super) async fn hand_animation(&self, flags: i8) {
+        let flags = if self.survival.spinning() {
+            flags | 4
+        } else {
+            flags
+        };
         self.living_entity
             .entity
             .send_meta_data(&[Metadata::new(8, MetaDataType::Byte, flags)])
@@ -314,6 +388,7 @@ impl Player {
         let world = self.world().await;
         let pos = ground.unwrap_or_else(|| self.position());
         let entity = world.create_entity(pos, EntityType::FIREWORK_ROCKET);
+        entity.spawn_data.store(self.entity_id() + 1, Relaxed);
         spawn_rocket(
             &world,
             entity,
@@ -332,21 +407,25 @@ pub(super) async fn spawn_rocket(
     owner: Option<i32>,
     directed: bool,
 ) {
-    let duration = stack
+    let mut data = stack
         .patch
         .added
         .iter()
         .find(|(id, _)| *id == 56)
-        .and_then(|(_, data)| data.first())
-        .copied()
+        .map_or(&[][..], |(_, v)| v.as_slice());
+    let duration = super::potions::read_int(&mut data)
         .unwrap_or(1)
-        .min(3);
+        .clamp(0, 255) as u8;
+    let stars = super::potions::read_int(&mut data)
+        .unwrap_or(0)
+        .clamp(0, 256);
     let ttl = 10 * (1 + u32::from(duration))
         + u32::from(rand::random::<u8>() % 6 + rand::random::<u8>() % 7);
     let rocket = Arc::new(Rocket {
         entity,
         age: AtomicU32::new(0),
         ttl,
+        stars,
         owner,
         directed,
     });
@@ -378,11 +457,93 @@ pub(super) async fn spawn_rocket(
 }
 
 struct Rocket {
+    stars: i32,
     directed: bool,
     entity: Entity,
     age: AtomicU32,
     ttl: u32,
     owner: Option<i32>,
+}
+impl Rocket {
+    async fn nearby(&self, w: &crate::world::World) -> Vec<Arc<dyn EntityBase>> {
+        let pos = self.entity.pos.load();
+        let mut targets: Vec<_> = w
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|t| {
+                t.get_entity().pos.load().squared_distance_to_vec(pos) <= 36.
+                    && t.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+            })
+            .cloned()
+            .collect();
+        let shooter = self.entity.spawn_data.load(Relaxed) - 1;
+        let pvp = shooter < 0
+            || (pumpkin_config::advanced_config().pvp.enabled
+                && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp);
+        for player in w.get_nearby_players(pos, 6.).await.into_values() {
+            if (pvp || player.entity_id() == shooter)
+                && matches!(
+                    player.gamemode.load(),
+                    GameMode::Survival | GameMode::Adventure
+                )
+                && player.living_entity.health.load() > 0.
+            {
+                targets.push(player);
+            }
+        }
+        targets
+    }
+    async fn explode(&self, w: &crate::world::World) {
+        use super::ai::goal::target_goal::visible;
+        let pos = self.entity.pos.load();
+        let power = 5. + 2. * self.stars as f32;
+        if self.stars > 0
+            && crate::plugin::emit(crate::plugin::gameplay::PreEntityExplodeEvent {
+                entity_id: self.entity.entity_id,
+                position: pos,
+                power,
+                cancelled: false,
+            })
+            .await
+            .cancelled
+        {
+            self.entity.remove().await;
+            return;
+        }
+        w.send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
+            .await;
+        if self.stars > 0 {
+            for target in self.nearby(w).await {
+                let e = target.get_entity();
+                let feet = e.pos.load();
+                let distance = feet.squared_distance_to_vec(pos).sqrt();
+                let attached = self.owner == Some(e.entity_id);
+                let bounds = e.bounding_box.load();
+                let middle = feet.add_raw(0., (bounds.max.y - bounds.min.y) * 0.5, 0.);
+                if !attached
+                    && (distance >= 5.
+                        || (!visible(w, pos, feet).await && !visible(w, pos, middle).await))
+                {
+                    continue;
+                }
+                let amount = if attached {
+                    power
+                } else {
+                    power * (1. - distance as f32 / 5.).sqrt()
+                };
+                if let Some(player) = w.get_player_by_id(e.entity_id).await {
+                    player
+                        .take_hit(amount, DamageType::FIREWORKS, false, Some(pos))
+                        .await;
+                } else {
+                    target.damage(amount, DamageType::FIREWORKS).await;
+                }
+            }
+        }
+        self.entity.remove().await;
+    }
 }
 #[async_trait]
 impl EntityBase for Rocket {
@@ -399,53 +560,64 @@ impl EntityBase for Rocket {
         let world = self.entity.world.read().await.clone();
         let age = self.age.fetch_add(1, Relaxed);
         if age >= self.ttl {
-            world
-                .send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
-                .await;
-            self.entity.remove().await;
+            self.explode(&world).await;
         } else if let Some(owner) = self.owner {
             if let Some(player) = world.get_player_by_id(owner).await {
                 self.entity.set_pos(player.position());
             } else {
                 self.entity.remove().await;
             }
-        } else if self.directed {
-            let v = self.entity.velocity.load();
-            // Crossbow rockets can travel more than a block in a single tick.
+        } else {
+            let v = if self.directed {
+                self.entity.velocity.load()
+            } else {
+                Vector3::new(0., 0.05 * (1. + f64::from(age)), 0.)
+            };
+            let start = self.entity.pos.load();
+            let end = start.add(&v);
+            let mut hit = 1.1_f64;
+            if self.stars > 0 {
+                let shooter = self.entity.spawn_data.load(Relaxed) - 1;
+                for target in self.nearby(&world).await {
+                    let e = target.get_entity();
+                    if age < 3 && e.entity_id == shooter {
+                        continue;
+                    }
+                    if let Some(t) = super::ai::goal::target_goal::segment_entry(
+                        start,
+                        end,
+                        &e.bounding_box.load().expand(0.125, 0.125, 0.125),
+                    ) {
+                        hit = hit.min(t);
+                    }
+                }
+            }
             let steps = (v.length() * 5.).ceil().max(1.) as usize;
-            let scale = 1. / steps as f64;
-            let step = v.multiply(scale, scale, scale);
-            let mut pos = self.entity.pos.load();
-            for _ in 0..steps {
-                let next = pos.add(&step);
+            let mut pos = start;
+            for i in 1..=steps {
+                let t = (i as f64 / steps as f64).min(hit);
+                let next = start.add(&v.multiply(t, t, t));
                 let at = BlockPos::floored(next.x, next.y, next.z);
                 let Ok(state) = world.get_block_state(&at).await else {
                     self.entity.remove().await;
                     return;
                 };
-                if !state.collision_shapes.is_empty() {
+                let blocked = !state.collision_shapes.is_empty()
+                    && !super::ai::goal::target_goal::visible(&world, pos, next).await;
+                if !blocked {
+                    pos = next;
+                }
+                if blocked || t >= hit {
                     self.entity
                         .sync_motion(pos, v, self.entity.yaw.load(), self.entity.pitch.load())
                         .await;
-                    world
-                        .send_entity_status(&self.entity, EntityStatus::ExplodeFireworkClient)
-                        .await;
-                    self.entity.remove().await;
+                    self.explode(&world).await;
                     return;
                 }
-                pos = next;
             }
             self.entity
                 .sync_motion(pos, v, self.entity.yaw.load(), self.entity.pitch.load())
                 .await;
-        } else {
-            let pos = self
-                .entity
-                .pos
-                .load()
-                .add_raw(0., 0.05 * (1. + f64::from(age)), 0.);
-            self.entity.set_pos(pos);
-            self.entity.teleport(pos, 0., 0.).await;
         }
     }
 }
@@ -464,37 +636,25 @@ impl Player {
         let mut brush = None;
         let left = match s.item.registry_key {
             "goat_horn" => {
-                let instruments = &pumpkin_registry::SYNCED_REGISTRIES.instrument;
-                let instrument = if let Some((_, v)) = s.patch.added.iter().find(|x| x.0 == 50) {
-                    v.first()
-                        .and_then(|n| n.checked_sub(1))
-                        .and_then(|id| instruments.get_index(id as usize))
-                        .map(|(_, i)| i)
-                } else {
-                    instruments.get("ponder_goat_horn")
-                };
-                let Some(sound) = instrument
-                    .and_then(|i| Sound::from_name(i.sound_event.trim_start_matches("minecraft:")))
-                else {
+                let Some((sound, ticks, range)) = instrument(s) else {
                     return;
                 };
-                if !self.begin_cooldown("goat_horn", 140).await {
+                if !self.begin_cooldown("goat_horn", ticks).await {
                     return;
                 }
                 let pos = self.position();
-                for listener in w.get_nearby_players(pos, 256.).await.values() {
-                    listener
-                        .play_sound(
-                            sound as u16,
-                            pumpkin_data::sound::SoundCategory::Players,
-                            &pos,
-                            16.,
-                            1.,
-                            rand::random(),
-                        )
-                        .await;
+                let packet = pumpkin_protocol::client::play::CSoundEffect::new(
+                    sound,
+                    pumpkin_data::sound::SoundCategory::Players,
+                    &pos,
+                    range / 16.,
+                    1.,
+                    rand::random(),
+                );
+                for listener in w.get_nearby_players(pos, f64::from(range)).await.values() {
+                    listener.client.enqueue_packet(&packet).await;
                 }
-                140
+                ticks
             }
             "spyglass" => {
                 entity.play_sound(Sound::ItemSpyglassUse).await;

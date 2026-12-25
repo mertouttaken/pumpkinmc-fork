@@ -21,6 +21,7 @@ use crate::{
 
 pub struct SurvivalState {
     spin: AtomicU16,
+    spin_origin: std::sync::Mutex<pumpkin_util::math::vector3::Vector3<f64>>,
     movement: AtomicU16,
     last_step: std::sync::Mutex<Option<(BlockPos, f64, f64)>>,
     pub(super) fast_moving: AtomicBool,
@@ -40,6 +41,9 @@ impl Default for SurvivalState {
     fn default() -> Self {
         Self {
             spin: AtomicU16::new(0),
+            spin_origin: std::sync::Mutex::new(pumpkin_util::math::vector3::Vector3::new(
+                0., 0., 0.,
+            )),
             movement: AtomicU16::new(u16::MAX),
             last_step: Default::default(),
             fast_moving: AtomicBool::new(false),
@@ -59,8 +63,13 @@ impl Default for SurvivalState {
 
 impl SurvivalState {
     // Keep duration and the launching trident's enchantment together across slot changes.
-    pub(super) fn start_spin(&self, impaling: u8) {
+    pub(super) fn start_spin(&self, impaling: u8, pos: pumpkin_util::math::vector3::Vector3<f64>) {
+        *self.spin_origin.lock().unwrap() = pos;
         self.spin.store(u16::from_le_bytes([20, impaling]), Relaxed);
+    }
+
+    pub(super) fn spinning(&self) -> bool {
+        self.spin.load(Relaxed) != 0
     }
 
     fn tick_spin(&self) -> Option<u8> {
@@ -1106,44 +1115,70 @@ impl Player {
                 .await;
         }
         if let Some(impaling) = self.survival.tick_spin() {
-            let mut target = world
+            use super::ai::goal::target_goal::{segment_entry, visible};
+            if !self.survival.spinning() {
+                self.hand_animation(0).await;
+            }
+            let start = std::mem::replace(&mut *self.survival.spin_origin.lock().unwrap(), pos);
+            let from = start.add_raw(0., 0.6, 0.);
+            let to = pos.add_raw(0., 0.6, 0.);
+            if start.squared_distance_to_vec(pos) > 64. || !visible(&world, from, to).await {
+                self.survival.spin.store(0, Relaxed);
+                self.hand_animation(0).await;
+                return;
+            }
+            let mut candidates: Vec<std::sync::Arc<dyn EntityBase>> = world
                 .entities
                 .read()
                 .await
                 .values()
-                .find(|t| {
-                    t.get_living_entity()
-                        .is_some_and(|living| living.health.load() > 0.)
-                        && t.get_entity().bounding_box.load().squared_magnitude(pos) < 1.5
+                .filter(|t| {
+                    t.get_entity().pos.load().squared_distance_to_vec(pos) < 144.
+                        && t.get_living_entity().is_some_and(|l| l.health.load() > 0.)
                 })
-                .cloned();
-            if target.is_none()
-                && world
-                    .gamerules
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pvp
+                .cloned()
+                .collect();
+            if world
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .pvp
                 && pumpkin_config::advanced_config().pvp.enabled
             {
-                if let Some(other) =
-                    world
-                        .get_nearby_players(pos, 1.5)
-                        .await
-                        .into_values()
-                        .find(|p| {
-                            p.entity_id() != self.entity_id()
-                                && p.living_entity.health.load() > 0.
-                                && matches!(
-                                    p.gamemode.load(),
-                                    GameMode::Adventure | GameMode::Survival
-                                )
-                        })
-                {
-                    target = Some(other);
+                for player in world.get_nearby_players(pos, 10.).await.into_values() {
+                    if player.entity_id() != self.entity_id()
+                        && player.living_entity.health.load() > 0.
+                        && matches!(
+                            player.gamemode.load(),
+                            GameMode::Adventure | GameMode::Survival
+                        )
+                    {
+                        candidates.push(player);
+                    }
                 }
             }
-            if let Some(target) = target {
+            let target = candidates
+                .into_iter()
+                .filter_map(|t| {
+                    let bounds = t.get_entity().bounding_box.load().expand(0.3, 0.6, 0.3);
+                    Some((segment_entry(from, to, &bounds)?, t))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((entry, target)) = target {
                 self.survival.spin.store(0, Relaxed);
+                self.hand_animation(0).await;
+                let hit = from.add(&to.sub(&from).multiply(entry, entry, entry));
+                if !visible(
+                    &world,
+                    hit,
+                    target.get_entity().pos.load().add_raw(0., 0.4, 0.),
+                )
+                .await
+                {
+                    return;
+                }
+                let motion = entity.velocity.load();
+                entity.set_velocity(motion.multiply(-0.2, -0.2, -0.2)).await;
                 if let Some(player) = world.get_player_by_id(target.get_entity().entity_id).await {
                     if player
                         .take_hit(8., DamageType::PLAYER_ATTACK, false, Some(self.position()))
@@ -1157,6 +1192,25 @@ impl Player {
                         impaling,
                     );
                     target.damage(8. + bonus, DamageType::PLAYER_ATTACK).await;
+                }
+            } else {
+                // A client stops at the wall, so the last received position does not
+                // cross it. Probe just beyond the body along the launch direction.
+                let velocity = entity.velocity.load();
+                let horizontal = velocity.x.hypot(velocity.z);
+                if horizontal > 0.01 {
+                    let probe = pumpkin_util::math::vector3::Vector3::new(
+                        0.05 * velocity.x / horizontal,
+                        0.,
+                        0.05 * velocity.z / horizontal,
+                    );
+                    if let Some((next, _, _)) =
+                        super::ai::path::resolve_loaded(&world, entity, pos, probe, false).await
+                        && next.squared_distance_to_vec(pos.add(&probe)) > 1e-8
+                    {
+                        self.survival.spin.store(0, Relaxed);
+                        self.hand_animation(0).await;
+                    }
                 }
             }
         }

@@ -48,11 +48,6 @@ impl Navigator {
         self.current_goal = Some(goal);
     }
 
-    pub(crate) fn slow_step(&mut self) {
-        if let Some(goal) = self.current_goal.as_mut() {
-            goal.speed *= 0.4;
-        }
-    }
     pub fn cancel(&mut self) {
         self.current_goal = None;
         self.waypoints.clear();
@@ -61,6 +56,17 @@ impl Navigator {
     }
 
     pub async fn tick(&mut self, living: &LivingEntity) {
+        let speed_scale = living
+            .get_effect(pumpkin_data::entity::EffectType::Slowness)
+            .await
+            .map_or(1., |effect| {
+                (1.0 - 0.15 * (1. + f64::from(effect.amplifier))).max(0.)
+            });
+        if let Some(goal) = self.current_goal.as_mut()
+            && crate::entity::mob::walks(living.entity.entity_type)
+        {
+            goal.speed *= speed_scale;
+        }
         let entity = &living.entity;
         if !crate::entity::mob::walks(entity.entity_type) {
             if !pumpkin_config::advanced_config()
@@ -89,7 +95,7 @@ impl Navigator {
             let goal = self.current_goal.take();
             let (dest, speed) = if let Some(g) = goal {
                 self.idle_target = None;
-                (g.destination, g.speed.max(0.18))
+                (g.destination, g.speed.max(0.18) * speed_scale)
             } else {
                 // Gentle 3D wander for idle flying & aquatic mobs
                 let need_new = self

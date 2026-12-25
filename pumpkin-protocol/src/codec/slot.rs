@@ -154,7 +154,25 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
         }
         50 => {
             if var!(8) == 0 {
-                return Err(de::Error::custom("unsupported inline instrument"));
+                // A direct instrument embeds a second holder for the sound.
+                if var!(i32::MAX as u32) == 0 {
+                    for _ in 0..var!(32767) {
+                        byte!();
+                    }
+                    match byte!() {
+                        0 => {}
+                        1 => {
+                            for _ in 0..4 {
+                                byte!();
+                            }
+                        }
+                        _ => return Err(de::Error::custom("invalid sound range flag")),
+                    }
+                }
+                for _ in 0..8 {
+                    byte!();
+                }
+                text_nbt(seq, &mut bytes)?;
             }
         }
         3 | 17 | 51 => {

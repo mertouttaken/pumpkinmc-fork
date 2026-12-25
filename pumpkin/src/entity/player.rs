@@ -626,8 +626,17 @@ impl Player {
         if let Some(living) = victim.get_living_entity() {
             living.looting.store(enchant("looting"), Ordering::Relaxed);
             if bane > 0 {
-                let duration = 20 + rand::random::<u8>() % (10 * bane + 1);
-                living.bane_ticks.fetch_max(duration, Ordering::Relaxed);
+                let duration = 20 + i32::from(rand::random::<u16>() % (10 * u16::from(bane) + 1));
+                living
+                    .add_effect(super::effect::Effect {
+                        r#type: EffectType::Slowness,
+                        duration,
+                        amplifier: 3,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                    })
+                    .await;
             }
             let ticks = u16::from(enchant("fire_aspect")) * 80;
             if let Some(player) = world.get_player_by_id(victim_entity.entity_id).await {

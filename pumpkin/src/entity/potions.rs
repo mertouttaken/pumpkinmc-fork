@@ -232,7 +232,7 @@ fn potion(id: u8) -> Vec<(E, i32, u8)> {
     vec![(kind, time, amp)]
 }
 
-fn read_int(data: &mut &[u8]) -> Option<i32> {
+pub(super) fn read_int(data: &mut &[u8]) -> Option<i32> {
     let mut value = 0;
     for shift in (0..=28).step_by(7) {
         let (&b, rest) = data.split_first()?;

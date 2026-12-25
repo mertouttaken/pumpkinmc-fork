@@ -580,6 +580,26 @@ async fn trigger_dispenser_or_dropper(
         return;
     }
     let key = chosen_stack.item.registry_key;
+    if let Some((success, remainder)) =
+        special(world, front, dir, &chosen_stack, allow_tnt_fluids).await
+    {
+        if let Some(item) = remainder {
+            return_item(world, *pos, dir, &container, slot_idx, item).await;
+        }
+        world
+            .play_block_sound(
+                if success {
+                    Sound::BlockDispenserDispense
+                } else {
+                    Sound::BlockDispenserFail
+                },
+                SoundCategory::Blocks,
+                *pos,
+            )
+            .await;
+        sync_storage(world, *pos).await;
+        return;
+    }
     match key {
         "tnt" if allow_tnt_fluids => {
             let spawn_pos = Vector3::new(
@@ -630,10 +650,12 @@ async fn trigger_dispenser_or_dropper(
         }
         "bucket" if allow_tnt_fluids => {
             if let Ok((fb, fs)) = world.get_block_and_block_state(&front).await
-                && matches!(fb.name, "water" | "lava")
-                && prop(&fb, fs.id, "level") == "0"
+                && (fb.name == "powder_snow"
+                    || (matches!(fb.name, "water" | "lava") && prop(&fb, fs.id, "level") == "0"))
             {
-                let filled = if fb.name == "water" {
+                let filled = if fb.name == "powder_snow" {
+                    ItemStack::new(1, Item::POWDER_SNOW_BUCKET)
+                } else if fb.name == "water" {
                     ItemStack::new(1, Item::WATER_BUCKET)
                 } else {
                     ItemStack::new(1, Item::LAVA_BUCKET)
@@ -660,19 +682,43 @@ async fn trigger_dispenser_or_dropper(
             }
         }
         "bone_meal" => {
-            if try_bonemeal_block(world, &front).await {
-                world
-                    .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
-                    .await;
-                sync_storage(world, *pos).await;
-                return;
+            let used = try_bonemeal_block(world, &front).await;
+            if !used {
+                return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
             }
+            world
+                .play_block_sound(
+                    if used {
+                        Sound::BlockDispenserDispense
+                    } else {
+                        Sound::BlockDispenserFail
+                    },
+                    SoundCategory::Blocks,
+                    *pos,
+                )
+                .await;
+            sync_storage(world, *pos).await;
+            return;
         }
         "flint_and_steel" if allow_tnt_fluids => {
             let mut used = false;
             if let Ok((fb, fs)) = world.get_block_and_block_state(&front).await {
                 if fb.id == Block::TNT.id {
                     used = TNTBlock::prime(world, &front).await;
+                } else if (fb.name.ends_with("campfire")
+                    || fb.name.ends_with("candle")
+                    || fb.name.ends_with("candle_cake"))
+                    && prop(&fb, fs.id, "lit") == "false"
+                    && prop(&fb, fs.id, "waterlogged") != "true"
+                {
+                    used = world
+                        .replace_block_state(
+                            &front,
+                            fs.id,
+                            crate::block::fixtures::state(&fb, fs.id, &[("lit", "true")]),
+                            BlockFlags::NOTIFY_ALL,
+                        )
+                        .await;
                 } else if fs.air
                     && world
                         .get_block_state(&front.down())
@@ -689,17 +735,7 @@ async fn trigger_dispenser_or_dropper(
                         .await;
                 }
             }
-            let mut tool = chosen_stack;
-            let mut broken = false;
-            if used && let Some(max) = crate::entity::survival::durability_limit(&tool) {
-                let level = crate::entity::enchanting::level(&tool, "unbreaking");
-                if rand::random::<u16>() % (u16::from(level) + 1) == 0 {
-                    let damage = crate::entity::survival::get_item_damage(&tool).saturating_add(1);
-                    broken = damage >= max;
-                    crate::entity::survival::set_item_damage(&mut tool, damage);
-                }
-            }
-            if !broken {
+            if let Some(tool) = wear_tool(&chosen_stack, used) {
                 return_item(world, *pos, dir, &container, slot_idx, tool).await;
             }
             world
@@ -756,6 +792,483 @@ async fn return_item(
     spawn_ejected_item(world, pos, dir, item).await;
 }
 
+// The reserved head is the final piece. Validate the entire shape before
+// consuming anything and compare every state again when removing it.
+async fn construct(w: &Arc<World>, head: BlockPos, wither: bool) -> Option<bool> {
+    if wither && matches!(w.current_difficulty(), pumpkin_util::Difficulty::Peaceful) {
+        return None;
+    }
+    let body = head.down();
+    let base = body.down();
+    if !wither
+        && w.get_block(&body).await.ok()?.name == "snow_block"
+        && w.get_block(&base).await.ok()?.name == "snow_block"
+    {
+        return Some(
+            assemble(
+                w,
+                head,
+                base,
+                EntityType::SNOW_GOLEM,
+                &[(base, "snow_block"), (body, "snow_block")],
+            )
+            .await,
+        );
+    }
+    for (dx, dz) in [(1, 0), (0, 1)] {
+        for offset in -1..=1 {
+            if !wither && offset != 0 {
+                continue;
+            }
+            let at = |i: i32| head.offset(Vector3::new((i + offset) * dx, 0, (i + offset) * dz));
+            let target = at(0).down().down();
+            let material = if wither { "soul_sand" } else { "iron_block" };
+            let mut parts = vec![(target, material)];
+            for i in -1..=1 {
+                parts.push((at(i).down(), material));
+                if wither && at(i) != head {
+                    parts.push((at(i), "wither_skeleton_skull"));
+                }
+            }
+            if !w
+                .get_block_state(&at(-1).down().down())
+                .await
+                .is_ok_and(|s| s.air)
+                || !w
+                    .get_block_state(&at(1).down().down())
+                    .await
+                    .is_ok_and(|s| s.air)
+            {
+                continue;
+            }
+            if !wither
+                && (!w.get_block_state(&at(-1)).await.is_ok_and(|s| s.air)
+                    || !w.get_block_state(&at(1)).await.is_ok_and(|s| s.air))
+            {
+                continue;
+            }
+            let kind = if wither {
+                EntityType::WITHER
+            } else {
+                EntityType::IRON_GOLEM
+            };
+            if assemble(w, head, target, kind, &parts).await {
+                return Some(true);
+            }
+        }
+    }
+    None
+}
+async fn assemble(
+    w: &Arc<World>,
+    head: BlockPos,
+    base: BlockPos,
+    kind: EntityType,
+    parts: &[(BlockPos, &str)],
+) -> bool {
+    let mut plan = Vec::new();
+    for &(pos, expected) in parts {
+        let Ok((b, s)) = w.get_block_and_block_state(&pos).await else {
+            return false;
+        };
+        if b.name != expected && !(expected == "soul_sand" && b.name == "soul_soil") {
+            return false;
+        }
+        plan.push((pos, s.id, b.item_id));
+    }
+    let flags = BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE | BlockFlags::SKIP_DROPS;
+    let air = Block::AIR.default_state_id;
+    let mut removed = Vec::new();
+    for &(pos, id, item) in &plan {
+        if !w.get_block_state(&head).await.is_ok_and(|s| s.air)
+            || !w.replace_block_state(&pos, id, air, flags).await
+        {
+            for (at, old, key) in removed.into_iter().rev() {
+                if !w.replace_block_state(&at, air, old, flags).await
+                    && let Some(item) = Item::from_id(key)
+                {
+                    crate::block::drop_stack(w, &at, ItemStack::new(1, item)).await;
+                }
+            }
+            return false;
+        }
+        removed.push((pos, id, item));
+    }
+    let mob = crate::entity::mob::from_type(kind, base.to_f64().add_raw(0., 0.05, 0.), w).await;
+    w.spawn_entity(mob).await;
+    for (pos, _, _) in plan {
+        w.update_neighbors(&pos, None).await;
+    }
+    true
+}
+
+fn wear_tool(stack: &ItemStack, used: bool) -> Option<ItemStack> {
+    let mut tool = stack.clone();
+    if used && let Some(max) = crate::entity::survival::durability_limit(&tool) {
+        let level = crate::entity::enchanting::level(&tool, "unbreaking");
+        if rand::random::<u16>() % (u16::from(level) + 1) == 0 {
+            let damage = crate::entity::survival::get_item_damage(&tool).saturating_add(1);
+            if damage >= max {
+                return None;
+            }
+            crate::entity::survival::set_item_damage(&mut tool, damage);
+        }
+    }
+    Some(tool)
+}
+
+// None delegates to normal ejection. A handled action owns exactly one reserved item.
+async fn special(
+    w: &Arc<World>,
+    p: BlockPos,
+    dir: BlockDirection,
+    s: &ItemStack,
+    fluids: bool,
+) -> Option<(bool, Option<ItemStack>)> {
+    use crate::entity::{mob, riding};
+    use pumpkin_inventory::player::{SLOT_BOOT, SLOT_CHEST, SLOT_HELM, SLOT_LEG};
+    use pumpkin_protocol::client::play::{EquipmentSlot, MetaDataType, Metadata};
+    let name = s.item.registry_key;
+    let fail = Some((false, Some(s.clone())));
+    let center = Vector3::new(
+        f64::from(p.0.x) + 0.5,
+        f64::from(p.0.y),
+        f64::from(p.0.z) + 0.5,
+    );
+    let bounds = pumpkin_util::math::boundingbox::BoundingBox::from_block(&p);
+    if matches!(name, "carved_pumpkin" | "wither_skeleton_skull")
+        && s.patch.added.is_empty()
+        && w.get_block_state(&p).await.is_ok_and(|state| state.air)
+        && let Some(created) = construct(w, p, name == "wither_skeleton_skull").await
+    {
+        return if created { Some((true, None)) } else { fail };
+    }
+    let slot = if name.ends_with("_helmet")
+        || name.ends_with("_head")
+        || name.ends_with("_skull")
+        || name == "carved_pumpkin"
+    {
+        Some((SLOT_HELM, EquipmentSlot::Head))
+    } else if name.ends_with("_chestplate") || name == "elytra" {
+        Some((SLOT_CHEST, EquipmentSlot::Chest))
+    } else if name.ends_with("_leggings") {
+        Some((SLOT_LEG, EquipmentSlot::Legs))
+    } else if name.ends_with("_boots") {
+        Some((SLOT_BOOT, EquipmentSlot::Feet))
+    } else {
+        None
+    };
+    if let Some((index, equipment)) = slot {
+        for player in w.get_nearby_players(center, 3.).await.into_values() {
+            if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+                || player.living_entity.health.load() <= 0.
+                || !player
+                    .living_entity
+                    .entity
+                    .bounding_box
+                    .load()
+                    .intersects(&bounds)
+            {
+                continue;
+            }
+            let mut inv = player.inventory.lock().await;
+            if let Ok(dest) = inv.get_slot(index)
+                && dest.is_none()
+            {
+                *dest = Some(s.clone());
+                player.sync_inventory_slot(&mut inv, index).await;
+                drop(inv);
+                player
+                    .living_entity
+                    .send_equipment_changes(&[(equipment, s.clone())])
+                    .await;
+                return Some((true, None));
+            }
+        }
+    }
+    if matches!(name, "shears" | "saddle") || name.ends_with("_horse_armor") || slot.is_some() {
+        let targets: Vec<_> = w
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|t| t.get_entity().bounding_box.load().intersects(&bounds))
+            .cloned()
+            .collect();
+        for t in targets {
+            let Some(m) = t.mob() else { continue };
+            if m.living_entity.health.load() <= 0. {
+                continue;
+            }
+            let e = t.get_entity();
+            let kind = e.entity_type.resource_name;
+            let mut a = m.animal.lock().await;
+            if name == "shears" && kind == "sheep" && a.age >= 0 && a.sheared == 0 {
+                a.sheared = 400;
+                drop(a);
+                e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 16i8)])
+                    .await;
+                e.play_sound(Sound::EntitySheepShear).await;
+                crate::block::drop_stack(
+                    w,
+                    &p,
+                    ItemStack::new(1 + rand::random::<u8>() % 3, Item::WHITE_WOOL),
+                )
+                .await;
+                return Some((true, wear_tool(s, true)));
+            }
+            if a.age >= 0
+                && a.owner.is_some()
+                && crate::entity::animals::horse(kind)
+                && (name == "saddle" || (kind == "horse" && name.ends_with("_horse_armor")))
+            {
+                let storage = m.ride.lock().await.menu(kind, a.chest);
+                let mut menu = storage.lock().await;
+                let index = usize::from(name != "saddle");
+                if let Some(dest) = menu.all_slots().get_mut(index)
+                    && dest.is_none()
+                {
+                    **dest = Some(s.clone());
+                    return Some((true, None));
+                }
+            }
+            if kind == "armor_stand"
+                && let Some((index, equipment)) = slot
+            {
+                let gear = 2 + SLOT_BOOT - index;
+                if a.gear[gear].is_none() {
+                    a.gear[gear] = Some(s.clone());
+                    drop(a);
+                    m.living_entity
+                        .send_equipment_changes(&[(equipment, s.clone())])
+                        .await;
+                    return Some((true, None));
+                }
+            }
+        }
+    }
+    // Do not discard payloads that the target cannot restore.
+    if (name.ends_with("_spawn_egg")
+        || name.ends_with("_bucket")
+        || name == "armor_stand"
+        || riding::vehicle(name))
+        && s.patch
+            .added
+            .iter()
+            .any(|(key, _)| matches!(key, 47..=49 | 62))
+    {
+        return None;
+    }
+    if !matches!(
+        name,
+        "glass_bottle"
+            | "shears"
+            | "potion"
+            | "powder_snow_bucket"
+            | "cod_bucket"
+            | "salmon_bucket"
+            | "pufferfish_bucket"
+            | "tropical_fish_bucket"
+            | "axolotl_bucket"
+            | "tadpole_bucket"
+            | "armor_stand"
+    ) && !name.ends_with("shulker_box")
+        && !name.ends_with("_spawn_egg")
+        && !riding::vehicle(name)
+    {
+        return None;
+    }
+    let (block, bs) = w.get_block_and_block_state(&p).await.ok()?;
+    if matches!(name, "glass_bottle" | "shears")
+        && matches!(block.name, "bee_nest" | "beehive")
+        && prop(&block, bs.id, "honey_level") == "5"
+    {
+        if !w
+            .replace_block_state(
+                &p,
+                bs.id,
+                state(&block, bs.id, &[("honey_level", "0")]),
+                BlockFlags::NOTIFY_ALL,
+            )
+            .await
+        {
+            return fail;
+        }
+        if name == "shears" {
+            crate::block::drop_stack(w, &p, ItemStack::new(3, Item::HONEYCOMB)).await;
+            return Some((true, wear_tool(s, true)));
+        }
+        return Some((true, Some(ItemStack::new(1, Item::HONEY_BOTTLE))));
+    }
+    if name == "shears" {
+        return fail;
+    }
+    if name == "glass_bottle" && block.name == "water" {
+        let mut water = ItemStack::new(1, Item::POTION);
+        water.patch.added.push((41, vec![1, 0, 0, 0, 0]));
+        return Some((true, Some(water)));
+    }
+    if name == "potion"
+        && matches!(block.name, "dirt" | "coarse_dirt" | "rooted_dirt")
+        && s.patch
+            .added
+            .iter()
+            .any(|(id, data)| *id == 41 && data == &[1, 0, 0, 0, 0])
+    {
+        if !w
+            .replace_block_state(
+                &p,
+                bs.id,
+                Block::MUD.default_state_id,
+                BlockFlags::NOTIFY_ALL,
+            )
+            .await
+        {
+            return fail;
+        }
+        return Some((true, Some(ItemStack::new(1, Item::GLASS_BOTTLE))));
+    }
+    if fluids
+        && matches!(
+            name,
+            "powder_snow_bucket"
+                | "cod_bucket"
+                | "salmon_bucket"
+                | "pufferfish_bucket"
+                | "tropical_fish_bucket"
+                | "axolotl_bucket"
+                | "tadpole_bucket"
+        )
+        && (bs.air || bs.replaceable)
+    {
+        let snow = name == "powder_snow_bucket";
+        let kind = if snow {
+            None
+        } else {
+            Some(EntityType::from_name(name.strip_suffix("_bucket")?)?)
+        };
+        let next = if snow {
+            Block::POWDER_SNOW
+        } else {
+            Block::WATER
+        };
+        if !w
+            .replace_block_state(&p, bs.id, next.default_state_id, BlockFlags::NOTIFY_ALL)
+            .await
+        {
+            return fail;
+        }
+        if let Some(kind) = kind {
+            w.spawn_entity(mob::from_type(kind, center, w).await).await;
+        }
+        return Some((true, Some(ItemStack::new(1, Item::BUCKET))));
+    }
+    if name.ends_with("shulker_box")
+        && s.patch.added.iter().all(|(key, _)| *key == 62)
+        && (bs.air || bs.replaceable)
+    {
+        let items = if s.patch.added.is_empty() {
+            Vec::new()
+        } else {
+            crate::net::workstations::unpack(s, 62, 27)?
+        };
+        if items
+            .iter()
+            .flatten()
+            .any(|item| item.item.registry_key.ends_with("shulker_box"))
+        {
+            return None;
+        }
+        let b = pumpkin_world::block::registry::get_block(name)?;
+        let next = state(
+            &b,
+            b.default_state_id,
+            &[("facing", &format!("{dir:?}").to_lowercase())],
+        );
+        if !w
+            .replace_block_state(&p, bs.id, next, BlockFlags::NOTIFY_ALL)
+            .await
+        {
+            return fail;
+        }
+        let storage = w.ensure_storage(p, &b).await;
+        if !items.is_empty() {
+            // Never overwrite an insertion racing placement. If the new box has
+            // already been removed, release the contents once at the placement site.
+            let target = if let Some(id) = storage {
+                w.open_containers
+                    .read()
+                    .await
+                    .get(&id)
+                    .filter(|v| {
+                        v.is_location(p) && v.get_block().is_some_and(|block| block.id == b.id)
+                    })
+                    .map(|v| v.contents())
+            } else {
+                None
+            };
+            if let Some(storage) = target
+                && let Some(mut container) = lock_storage(w, p, &storage).await
+            {
+                let mut slots = container.all_slots();
+                if slots.len() >= items.len() && slots.iter().all(|s| s.is_none()) {
+                    for (slot, item) in slots.iter_mut().zip(items) {
+                        **slot = item;
+                    }
+                    drop(slots);
+                    drop(container);
+                    sync_storage(w, p).await;
+                    return Some((true, None));
+                }
+            }
+            for item in items.into_iter().flatten() {
+                crate::block::drop_stack(w, &p, item).await;
+            }
+        }
+        return Some((true, None));
+    }
+    if let Some(mob_name) = name
+        .strip_suffix("_spawn_egg")
+        .or((name == "armor_stand").then_some(name))
+        && mob_name != "phantom"
+        && bs.collision_shapes.is_empty()
+    {
+        let kind = EntityType::from_name(mob_name)?;
+        w.spawn_entity(mob::from_type(kind, center, w).await).await;
+        return Some((true, None));
+    }
+    if riding::vehicle(name) {
+        let kind = EntityType::from_name(name)?;
+        let below = w.get_block(&p.down()).await.ok()?;
+        let y = if riding::boat(name) {
+            if block.name == "water" {
+                1.
+            } else if bs.air && below.name == "water" {
+                0.
+            } else {
+                return None;
+            }
+        } else if block.name.ends_with("rail") {
+            0.0625
+        } else if bs.air && below.name.ends_with("rail") {
+            -0.9375
+        } else {
+            return None;
+        };
+        let pos = center.add_raw(0., y, 0.);
+        if w.entities.read().await.values().any(|t| {
+            riding::vehicle(t.get_entity().entity_type.resource_name)
+                && t.get_entity().pos.load().squared_distance_to_vec(pos) < 0.81
+        }) {
+            return None;
+        }
+        let d = dir.to_offset().to_f64();
+        riding::spawn_vehicle(w, kind, pos, (-d.x).atan2(d.z).to_degrees() as f32).await;
+        return Some((true, None));
+    }
+    None
+}
+
 async fn try_bonemeal_block(world: &Arc<World>, pos: &BlockPos) -> bool {
     let Ok((b, s)) = world.get_block_and_block_state(pos).await else {
         return false;
@@ -777,9 +1290,8 @@ async fn try_bonemeal_block(world: &Arc<World>, pos: &BlockPos) -> bool {
     };
     let next = state(&b, s.id, &[("age", &(age + step).min(max).to_string())]);
     world
-        .set_block_state(pos, next, BlockFlags::NOTIFY_ALL)
-        .await;
-    true
+        .replace_block_state(pos, s.id, next, BlockFlags::NOTIFY_ALL)
+        .await
 }
 
 fn orientation_front(orientation: Orientation) -> BlockDirection {

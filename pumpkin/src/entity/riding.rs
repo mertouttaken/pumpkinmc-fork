@@ -55,7 +55,7 @@ impl Ride {
             .broadcast_packet_all(&self.packet(e.entity_id))
             .await;
     }
-    pub(super) fn menu(&mut self, name: &str, chest: bool) -> Storage {
+    pub(crate) fn menu(&mut self, name: &str, chest: bool) -> Storage {
         self.storage
             .get_or_insert_with(|| {
                 let menu: Box<dyn Container> = if horse(name) {
@@ -182,15 +182,7 @@ impl Player {
         if !self.consume_one(slot, s, None).await {
             return;
         }
-        let v = mob::from_type(kind, pos, &w).await;
-        v.get_entity().set_rotation(e.yaw.load(), 0.);
-        if let Some(m) = v.mob() {
-            m.living_entity.health.store(4.);
-            if n == "hopper_minecart" {
-                m.ride.lock().await.storage = Some(Arc::new(Mutex::new(Box::<Hopper>::default())));
-            }
-        }
-        w.spawn_entity(v).await;
+        spawn_vehicle(&w, kind, pos, e.yaw.load()).await;
     }
     pub async fn dismount(&self) {
         let id = self.riding.swap(-1, Relaxed);
@@ -750,4 +742,22 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
     } else {
         e.teleport(next, yaw, 0.).await;
     }
+}
+
+pub(crate) async fn spawn_vehicle(
+    w: &std::sync::Arc<crate::world::World>,
+    kind: EntityType,
+    pos: pumpkin_util::math::vector3::Vector3<f64>,
+    yaw: f32,
+) {
+    let n = kind.resource_name;
+    let v = mob::from_type(kind, pos, w).await;
+    v.get_entity().set_rotation(yaw, 0.);
+    if let Some(m) = v.mob() {
+        m.living_entity.health.store(4.);
+        if n == "hopper_minecart" {
+            m.ride.lock().await.storage = Some(Arc::new(Mutex::new(Box::<Hopper>::default())));
+        }
+    }
+    w.spawn_entity(v).await;
 }

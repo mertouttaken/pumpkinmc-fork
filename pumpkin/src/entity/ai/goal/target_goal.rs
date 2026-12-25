@@ -127,6 +127,10 @@ fn eligible(p: &Player) -> bool {
 
 // Clip the eye-to-eye segment against each collision box, including thin blocks.
 fn intersects(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingBox) -> bool {
+    segment_entry(a, b, bounds).is_some()
+}
+
+pub(crate) fn segment_entry(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingBox) -> Option<f64> {
     let (mut near, mut far) = (0.0_f64, 1.0_f64);
     for (start, end, min, max) in [
         (a.x, b.x, bounds.min.x, bounds.max.x),
@@ -136,7 +140,7 @@ fn intersects(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingBox) -> bool {
         let delta = end - start;
         if delta.abs() < 1e-10 {
             if start < min || start > max {
-                return false;
+                return None;
             }
             continue;
         }
@@ -145,10 +149,10 @@ fn intersects(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingBox) -> bool {
         near = near.max(t.min(u));
         far = far.min(t.max(u));
         if near > far {
-            return false;
+            return None;
         }
     }
-    true
+    Some(near)
 }
 
 pub(crate) async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bool {

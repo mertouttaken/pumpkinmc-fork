@@ -27,13 +27,13 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 7 | Four administration commands | Implemented, source review complete, gameplay verification pending |
 | 8 | Save safety and vanilla NBT compatibility | Implemented, source review complete, gameplay and recovery verification pending |
 | 9 | Mob, fishing and trading rewards | Implemented for Skyblock, gameplay verification pending |
-| 10 | Enchantments, projectiles and dispensers | Planned |
+| 10 | Enchantments, projectiles and dispensers | Implemented for Skyblock, gameplay verification pending |
 | 11 | Bees, archaeology and block drops | Planned |
 | 12 | Weather and special mob behavior | Planned |
 
 ### Remaining work after the first review
 
-The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8 and 9 implement six of them, leaving 18 in phases 10–12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
+The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8–10 implement 12 of them for Skyblock, leaving 12 in phases 11–12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
 
 #### Phase 8 — Save safety and vanilla NBT compatibility
 
@@ -92,12 +92,30 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 
 #### Phase 10 — Enchantments and projectiles
 
-- [ ] Model Frost Walker ice aging with light and neighboring blocks.
-- [ ] Apply Bane of Arthropods through the normal Slowness effect.
-- [ ] Refine Riptide movement and collision timing.
-- [ ] Implement firework blast damage and falloff.
-- [ ] Complete remaining dispenser behaviors and projectile spread.
-- [ ] Support inline goat horn instruments alongside registry references.
+- [x] Model Frost Walker ice aging with light and neighboring blocks.
+- [x] Apply Bane of Arthropods through the normal Slowness effect.
+- [x] Refine Riptide movement and collision timing.
+- [x] Implement firework blast damage and falloff.
+- [x] Complete remaining dispenser behaviors and projectile spread for the Skyblock scope below.
+- [x] Support inline goat horn instruments alongside registry references.
+
+**Implementation and review**
+
+- Frosted ice advances through ages 0–3. Scheduled ticks consider adjacent ice, daylight through the column and nearby light sources. This local calculation does not simulate all weather or indirect skylight. Bane applies Slowness IV to eligible targets using the active effect map.
+- Riptide adds launch momentum, checks overhead clearance and tracks the first living target along the movement segment for up to 20 ticks. The spin ends on collision and rejects long position jumps. Ground lift uses velocity and depends on client movement updates.
+- Firework stars control blast strength. Rockets without stars do no blast damage. Damage falls with distance within five blocks and checks cover, player eligibility and PvP. An attached rider takes the direct hit. Rockets do not destroy blocks.
+- Dispensers use different spread for ordinary shots, bottles and fire charges. Added player and armor stand equipment, tame horse equipment, sheep and hive shearing, bottle filling, mud, powder snow, aquatic buckets, spawn eggs, armor stands, shulker boxes, boats and minecarts. Flint and steel can relight dry campfires and candles. Failed bone meal attempts keep the item. Droppers bypass these actions.
+- Inline instruments support a sound reference or an embedded sound event, duration, range and an NBT description. Runtime limits are 72,000 ticks and 4,096 blocks. The component layout follows the [1.21.4 protocol schema](https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.4/protocol.json).
+- A dispenser can supply the final carved pumpkin or Wither skeleton skull for a snow golem, iron golem or Wither. The server checks the shape and difficulty before consuming blocks. Each removal compares the original state. If a concurrent edit prevents completion, the server attempts to restore removed blocks.
+- Limits include equipment for arbitrary hostile mobs and custom entity data in spawn eggs and buckets. Unsupported entity payloads and decorated boxes are ejected intact. Phantom remains excluded.
+
+| Severity | Source review and mitigation | Pending gameplay check |
+| --- | --- | --- |
+| High | Explosive fireworks must honor plugin cancellation before damage or explosion status. A cancelled rocket is removed without a blast. | Cancel the pre-explosion event for a starred rocket and check nearby health. |
+| High | A packed box could lose contents if treated like an empty block. Decode before placement, check the live container and release contents once if storage is no longer available. | Dispense a full box while a hopper is active. Break it and count all items. |
+| Medium | A point sample could miss a fast crossing. Riptide and explosive rockets now check the segment between positions. | Cross two targets and repeat behind cover. Compare PvP on and off. |
+| Medium | Inline instruments were rejected by the slot decoder. It now reads the nested holder and bounded description. | Move an inline horn between slots, reconnect and compare cooldown and audible range. |
+| Low | A standalone Bane timer ignored existing effects. Stronger and longer equivalent effects now survive reapplication. | Compare ordinary attacks and Bane hits against spiders. |
 
 #### Phase 11 — Bees, archaeology and block drops
 
@@ -196,8 +214,8 @@ The source review confirmed three reported issues and found two more in combat a
 
 ### Remaining limits
 
-- Looting modifies the existing mob reward tables. Phase 9 adds equipment drops and cooked meat conversion. Bane slows navigation directly. Frosted ice uses a timed thaw without the light and neighbor aging model.
-- Riptide uses a timed collision check. Channeling covers exposed impacts and rods in thunderstorms. Full weather behavior, lightning transformations and rod power belong to phase 5. The `/enchant` command remains in phase 7.
+- Looting modifies the existing mob reward tables. Phase 9 adds equipment drops and cooked meat conversion. Phase 10 replaces the Bane timer with Slowness and adds light and neighbor checks to ice aging.
+- Phase 10 checks Riptide along the movement segment. Channeling covers exposed impacts and rods in thunderstorms. Full weather behavior, lightning transformations and rod power belong to phase 5. The `/enchant` command remains in phase 7.
 
 ### Manual verification for the server owner
 
@@ -280,7 +298,7 @@ The Skyblock project skips this phase. The table records the deferred features f
 | Wolf armor | The owner can equip a tamed adult wolf, repair damaged armor on a sitting wolf with armadillo scutes, or remove armor with shears. Damage uses the wolf armor bypass tag. Equipment and wear persist with the wolf. | `entity/animals.rs`, `entity/mob/mod.rs`, `entity/persistence.rs` |
 | Brush | Ten strokes over 100 ticks update dust and show the reward. Completion replaces suspicious sand or gravel, drops one item and wears the brush. Aim, reach, tool and block state are checked during use. | `entity/use_item.rs` |
 | Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. Milk clears it. Village raids are excluded and Trial Omen belongs to skipped phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
-| Goat horn and spyglass | Registered horn sounds use a 256-block range and a 140-tick cooldown. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
+| Goat horn and spyglass | Horn range and cooldown come from the instrument definition. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
 | Chorus fruit | Up to 16 attempts to find clear space on solid ground inside the border in loaded chunks. Includes teleport sounds and a 20-tick cooldown. | `entity/use_item.rs` |
 
 ### Phase 4 follow-up to 91a966f20
@@ -296,7 +314,7 @@ The Skyblock project skips this phase. The table records the deferred features f
 ### Phase 4 limits and deferred verification
 
 - Archaeology chooses a stable reward from a short sand or gravel list using the world seed and position. Structure-specific loot tables and existing brushable block NBT are still missing. Interrupted brushing resets dust immediately.
-- The horn component reader supports registry references only. Dispenser and crossbow fireworks use the existing visual explosion path. Firework damage and exact projectile spread remain open.
+- Phase 10 adds inline horn instruments, star-dependent firework damage and dispenser spread. Gameplay comparisons are pending.
 - The development check `cargo check --offline -p pumpkin -j 3` passed with the existing unused `tauri-winres` dependency warning.
 - The follow-up used source review only. In-game verification remains with the server owner.
 

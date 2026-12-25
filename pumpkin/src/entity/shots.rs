@@ -204,12 +204,31 @@ impl Player {
                     let yaw = f64::from(e.yaw.load()).to_radians();
                     let pitch = f64::from(e.pitch.load()).to_radians();
                     let speed = 0.75 * (1. + f64::from(riptide));
-                    self.survival.start_spin(level(&stack, "impaling"));
-                    e.set_velocity(Vector3::new(
+                    self.survival
+                        .start_spin(level(&stack, "impaling"), self.position());
+                    self.hand_animation(4).await;
+                    e.play_sound(match riptide {
+                        1 => Sound::ItemTridentRiptide1,
+                        2 => Sound::ItemTridentRiptide2,
+                        _ => Sound::ItemTridentRiptide3,
+                    })
+                    .await;
+                    let lift = if e.on_ground.load(Relaxed)
+                        && world
+                            .get_block_state(&pos.up().up())
+                            .await
+                            .is_ok_and(|s| s.collision_shapes.is_empty())
+                    {
+                        0.6
+                    } else {
+                        0.
+                    };
+                    let momentum = e.velocity.load();
+                    e.set_velocity(momentum.add(&Vector3::new(
                         -yaw.sin() * pitch.cos() * speed,
-                        -pitch.sin() * speed + if e.on_ground.load(Relaxed) { 0.6 } else { 0. },
+                        -pitch.sin() * speed + lift,
                         yaw.cos() * pitch.cos() * speed,
-                    ))
+                    )))
                     .await;
                     self.wear(slot, &stack).await;
                     return;
@@ -441,20 +460,19 @@ pub(crate) async fn dispense(
         .add_raw(0., 0.5, 0.)
         .add(&d.multiply(0.7, 0.7, 0.7));
     let entity = w.create_entity(origin, kind);
-    let v = d.multiply(speed, speed, speed).add_raw(
-        0.,
-        if dir.is_horizontal()
-            && !matches!(
-                kind,
-                EntityType::SMALL_FIREBALL | EntityType::WIND_CHARGE | EntityType::FIREWORK_ROCKET
-            )
-        {
-            0.1
-        } else {
-            0.
-        },
-        0.,
-    );
+    let (rise, spread) = match kind {
+        EntityType::FIREWORK_ROCKET | EntityType::WIND_CHARGE => (0., 0.),
+        EntityType::SMALL_FIREBALL => (0., 0.11485),
+        EntityType::POTION | EntityType::EXPERIENCE_BOTTLE => (0.1, 0.0172275 * 3.),
+        _ => (0.1, 0.0172275 * 6.),
+    };
+    let aim = d.add_raw(0., rise, 0.);
+    let factor = 1. / aim.length();
+    let noise = || (rand::random::<f64>() - rand::random::<f64>()) * spread;
+    let v = aim
+        .multiply(factor, factor, factor)
+        .add_raw(noise(), noise(), noise())
+        .multiply(speed, speed, speed);
     entity.velocity.store(v);
     let (yaw, pitch) = angles(v);
     entity.set_rotation(yaw, pitch);

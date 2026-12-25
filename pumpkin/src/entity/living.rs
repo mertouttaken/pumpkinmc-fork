@@ -38,7 +38,6 @@ pub struct LivingEntity {
     pub death_time: AtomicU8,
     pub(super) looting: AtomicU8,
     pub(super) burning: std::sync::atomic::AtomicU16,
-    pub(super) bane_ticks: AtomicU8,
     pub(super) player_hit_ticks: AtomicU8,
     /// The distance the entity has been falling.
     pub fall_distance: AtomicCell<f32>,
@@ -57,7 +56,6 @@ impl LivingEntity {
             death_time: AtomicU8::new(0),
             looting: AtomicU8::new(0),
             burning: std::sync::atomic::AtomicU16::new(0),
-            bane_ticks: AtomicU8::new(0),
             player_hit_ticks: AtomicU8::new(0),
             active_effects: Mutex::new(HashMap::new()),
         }
@@ -241,6 +239,14 @@ impl LivingEntity {
     }
     pub async fn add_effect(&self, effect: Effect) {
         let mut effects = self.active_effects.lock().await;
+        if let Some(old) = effects.get(&effect.r#type)
+            && (old.amplifier > effect.amplifier
+                || (old.amplifier == effect.amplifier
+                    && (old.duration < 0
+                        || (effect.duration >= 0 && old.duration >= effect.duration))))
+        {
+            return;
+        }
         effects.insert(effect.r#type, effect);
         // TODO broadcast metadata
     }
