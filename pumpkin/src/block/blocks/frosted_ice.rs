@@ -71,8 +71,10 @@ async fn bright(w: &World, p: BlockPos, age: u8) -> bool {
         }
     }
     // Trace only paths short enough for a level-15 source to reach this cell.
-    let mut best = std::collections::HashMap::from([(p, threshold)]);
-    let mut queue = std::collections::VecDeque::from([(p, threshold)]);
+    // A distance-1 neighbor loses 1 level entering `p`, so require `threshold + 1`.
+    let start = threshold.saturating_add(1);
+    let mut best = std::collections::HashMap::from([(p, start)]);
+    let mut queue = std::collections::VecDeque::from([(p, start)]);
     while let Some((cell, needed)) = queue.pop_front() {
         for n in around(cell) {
             if best.get(&n).is_some_and(|&prev| prev <= needed) {
@@ -86,8 +88,8 @@ async fn bright(w: &World, p: BlockPos, age: u8) -> bool {
             if packed & 15 >= needed {
                 return true;
             }
-            let next = needed + (packed >> 4).max(1);
-            if next < 15 {
+            let next = needed.saturating_add((packed >> 4).max(1));
+            if next <= 15 {
                 queue.push_back((n, next));
             }
         }

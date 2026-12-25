@@ -239,16 +239,15 @@ impl Player {
             }
             if let Some((slot, s)) = held.as_ref() {
                 if key == "amethyst_shard" && m.music_near(&world).await {
-                    if m.special.timer.load(Relaxed) > 0 || !self.consume_one(*slot, s, None).await
-                    {
+                    if m.special.beam.load(Relaxed) > 0 || !self.consume_one(*slot, s, None).await {
                         return;
                     }
                     let child = mob::from_type(EntityType::ALLAY, e.pos.load(), &world).await;
                     if let Some(other) = child.mob() {
-                        other.special.timer.store(6000, Relaxed);
+                        other.special.beam.store(6000, Relaxed);
                     }
                     if world.spawn_entity(child).await {
-                        m.special.timer.store(6000, Relaxed);
+                        m.special.beam.store(6000, Relaxed);
                     } else if self.gamemode.load() != GameMode::Creative {
                         self.return_stack(ItemStack {
                             item_count: 1,

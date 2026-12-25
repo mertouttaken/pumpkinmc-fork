@@ -35,7 +35,7 @@ use std::sync::{
 pub(crate) struct Special {
     pub(super) variant: AtomicBool,
     pub(super) timer: AtomicU32,
-    beam: AtomicI32,
+    pub(super) beam: AtomicI32,
     ticks: AtomicU32,
 }
 
@@ -287,7 +287,6 @@ impl MobEntity {
                     (a.age, saddled)
                 };
                 let old_effects = self.living_entity.active_effects.lock().await.clone();
-                let old_leash = e.leash.lock().await.take();
                 if let Some(m) = new.mob() {
                     let ne = &m.living_entity.entity;
                     ne.yaw.store(e.yaw.load());
@@ -295,7 +294,6 @@ impl MobEntity {
                     ne.pitch.store(e.pitch.load());
                     ne.velocity.store(e.velocity.load());
                     ne.invulnerable.store(e.invulnerable.load(Relaxed), Relaxed);
-                    *ne.leash.lock().await = old_leash;
 
                     let old_max = e.entity_type.max_health.unwrap_or(20.).max(1.);
                     let new_max = kind.max_health.unwrap_or(20.).max(1.);
@@ -335,7 +333,6 @@ impl MobEntity {
                 if saddled {
                     self.animal.lock().await.saddle = true;
                 }
-                *e.leash.lock().await = old_leash;
                 self.special.variant.store(false, Relaxed);
             }
             _ => {}
@@ -469,7 +466,11 @@ impl MobEntity {
             .map(|(p, _)| *p)
             .collect::<Vec<_>>();
         for p in nearby {
-            if w.get_block(&p).await.is_ok_and(|b| b.name == "jukebox") {
+            if super::ai::path::loaded_state(w, p)
+                .await
+                .and_then(Block::from_state_id)
+                .is_some_and(|b| b.name == "jukebox")
+            {
                 return true;
             }
         }
@@ -594,6 +595,13 @@ impl MobEntity {
             return;
         }
         let allay = kind == T::ALLAY;
+        if allay {
+            // Decrement Allay's 6,000-tick amethyst duplication cooldown independently of throw delay.
+            let _ = self
+                .special
+                .beam
+                .try_update(Relaxed, Relaxed, |n| (n > 0).then_some(n - 1));
+        }
         if !allay && left > 0 {
             self.navigator.lock().await.cancel();
             if left == 1 {

@@ -138,6 +138,20 @@ impl Transfer {
 
 impl World {
     pub async fn ensure_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) -> Option<u64> {
+        // Fast path under shared read lock so active hoppers avoid taking exclusive write locks.
+        if let Some(id) = self
+            .open_containers
+            .read()
+            .await
+            .iter()
+            .find(|(_, c)| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))
+            .map(|(&id, _)| id)
+        {
+            if self.get_block(&pos).await.ok()?.id == b.id {
+                return Some(id);
+            }
+            return None;
+        }
         let mut all = self.open_containers.write().await;
         if self.get_block(&pos).await.ok()?.id != b.id {
             return None;
@@ -357,6 +371,13 @@ impl World {
             {
                 p.open_container.store(None);
                 p.close_container().await;
+                *p.bundle_selection.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let carried = p.carried_item.lock().await.take();
+                if let Some(item) = carried {
+                    p.return_stack(item).await;
+                }
+                p.send_inventory().await;
+                p.sync_cursor().await;
             }
         }
         if b.name.ends_with("shulker_box") {
@@ -403,14 +424,42 @@ impl World {
         let notify = !pumpkin_config::advanced_config().hopper.disable_move_event
             && crate::plugin::listening::<crate::plugin::gameplay::InventoryMoveItemEvent>().await;
         let mut edges = std::collections::HashSet::new();
-        let positions: Vec<_> = self
-            .open_containers
-            .read()
-            .await
-            .values()
-            .filter(|v| v.get_block().is_some_and(|b| b.name == "hopper"))
-            .filter_map(OpenContainer::get_location)
-            .collect();
+        let is_hopper_storage = |name: &str| {
+            matches!(
+                name,
+                "chest"
+                    | "trapped_chest"
+                    | "hopper"
+                    | "barrel"
+                    | "dispenser"
+                    | "dropper"
+                    | "crafter"
+                    | "furnace"
+                    | "smoker"
+                    | "blast_furnace"
+            )
+        };
+        let (positions, mut index): (Vec<BlockPos>, std::collections::HashMap<BlockPos, u64>) = {
+            let all = self.open_containers.read().await;
+            let mut positions = Vec::new();
+            let mut index = std::collections::HashMap::with_capacity(all.len());
+            for (&id, v) in all.iter() {
+                if let Some(b) = v.get_block()
+                    && is_hopper_storage(b.name)
+                {
+                    if let Some(loc) = v.get_location() {
+                        index.insert(loc, id);
+                        if b.name == "hopper" {
+                            positions.push(loc);
+                        }
+                    }
+                    if let Some(second) = v.second {
+                        index.insert(second, id);
+                    }
+                }
+            }
+            (positions, index)
+        };
         for pos in positions {
             if !self.hopper_active(pos) {
                 continue;
@@ -423,61 +472,36 @@ impl World {
             }
             let output = pos.offset(dir(&prop(&block, s.id, "facing")).to_offset());
             for p in [output, pos.up()] {
-                if !self.hopper_active(p) {
+                if !self.hopper_active(p) || index.contains_key(&p) {
                     continue;
                 }
                 if let Ok(target) = self.get_block(&p).await
-                    && matches!(
-                        target.name,
-                        "chest"
-                            | "trapped_chest"
-                            | "hopper"
-                            | "barrel"
-                            | "dispenser"
-                            | "dropper"
-                            | "crafter"
-                            | "furnace"
-                            | "smoker"
-                            | "blast_furnace"
-                    )
+                    && is_hopper_storage(target.name)
+                    && let Some(id) = self.ensure_storage(p, &target).await
                 {
-                    self.ensure_storage(p, &target).await;
+                    index.insert(p, id);
                 }
             }
             for (from, to) in [(pos, output), (pos.up(), pos)] {
                 if !self.hopper_active(from) || !self.hopper_active(to) {
                     continue;
                 }
-                let all = self.open_containers.read().await;
-                let find = |p| {
-                    all.iter().find(|(_, c)| {
-                        c.is_location(p)
-                            && c.get_block().is_some_and(|b| {
-                                matches!(
-                                    b.name,
-                                    "chest"
-                                        | "trapped_chest"
-                                        | "hopper"
-                                        | "barrel"
-                                        | "dispenser"
-                                        | "dropper"
-                                        | "crafter"
-                                        | "furnace"
-                                        | "smoker"
-                                        | "blast_furnace"
-                                )
-                            })
-                    })
-                };
-                let (Some((&a, src)), Some((&b, dst))) = (find(from), find(to)) else {
+                let (Some(&a), Some(&b)) = (index.get(&from), index.get(&to)) else {
                     continue;
                 };
                 if a == b || !edges.insert((a, b)) {
                     continue;
                 }
-                let left = src.contents();
-                let right = dst.contents();
-                drop(all);
+                let (left, right) = {
+                    let all = self.open_containers.read().await;
+                    let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
+                        continue;
+                    };
+                    if !src.is_location(from) || !dst.is_location(to) {
+                        continue;
+                    }
+                    (src.contents(), dst.contents())
+                };
                 let mut remaining = limit;
                 let mut updates = None;
                 while remaining > 0 {

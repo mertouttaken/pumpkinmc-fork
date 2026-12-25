@@ -16,7 +16,7 @@ pub struct RCONServer;
 
 impl RCONServer {
     pub async fn run(config: &RCONConfig, server: Arc<Server>) -> Result<(), std::io::Error> {
-        let listener = tokio::net::TcpListener::bind(config.address).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(config.address).await?;
 
         let password = Arc::new(config.password.clone());
 
@@ -151,13 +151,15 @@ impl RCONClient {
                     )
                     .await
                     {
-                        server
-                            .command_dispatcher
-                            .read()
-                            .await
-                            .execute_prepared(&mut sender, server, cmd)
-                            .await;
+                        crate::command::dispatcher::CommandDispatcher::run_prepared(
+                            &mut sender,
+                            server,
+                            cmd,
+                        )
+                        .await;
                     }
+                    // Release checkpoint_gate before socket writes so a stalled RCON peer cannot block checkpoints.
+                    drop(_gate);
                     let lines = std::mem::take(&mut *output.lock().await);
                     if lines.is_empty() {
                         self.send(ClientboundPacket::Output, packet.get_id(), "")

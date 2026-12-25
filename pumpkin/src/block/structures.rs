@@ -528,7 +528,10 @@ pub(crate) async fn oxidize(w: &Arc<World>, b: &Block, pos: BlockPos) {
                 if !(1..=4).contains(&(x.abs() + y.abs() + z.abs())) {
                     continue;
                 }
-                if let Ok(other) = w.get_block(&BlockPos(pos.0.add_raw(x, y, z))).await
+                if let Some(other) =
+                    crate::entity::ai::path::loaded_state(w, BlockPos(pos.0.add_raw(x, y, z)))
+                        .await
+                        .and_then(Block::from_state_id)
                     && let Some((_, a, false)) = copper(other.name)
                 {
                     if a < age {

@@ -284,9 +284,8 @@ impl World {
             .filter_map(|(&id, view)| {
                 let kind = recipe_kind(view.get_block()?.name)?;
                 let pos = view.get_location()?;
-                if !self
-                    .level
-                    .is_chunk_watched(&pos.chunk_and_chunk_relative_position().0)
+                let coord = pos.chunk_and_chunk_relative_position().0;
+                if !self.level.is_chunk_watched(&coord) || self.level.try_get_chunk(coord).is_none()
                 {
                     return None;
                 }

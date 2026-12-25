@@ -211,7 +211,11 @@ impl Player {
         let world = self.world().await;
         h.age += 1;
         let at = BlockPos::floored(p.x, p.y, p.z);
-        if world.get_block(&at).await.is_ok_and(|b| b.name == "water") {
+        if super::ai::path::loaded_state(&world, at)
+            .await
+            .and_then(pumpkin_data::block::Block::from_state_id)
+            .is_some_and(|b| b.name == "water")
+        {
             h.velocity = Vector3::new(0., 0., 0.);
             if h.bite > 0 {
                 h.bite -= 1;
@@ -238,10 +242,10 @@ impl Player {
         } else {
             h.bite = 0;
             let next = p.add(&h.velocity);
-            if world
-                .get_block_state(&BlockPos::floored(next.x, next.y, next.z))
+            if super::ai::path::loaded_state(&world, BlockPos::floored(next.x, next.y, next.z))
                 .await
-                .is_ok_and(|s| s.collision_shapes.is_empty())
+                .and_then(pumpkin_world::block::registry::get_state_by_state_id)
+                .is_some_and(|s| s.collision_shapes.is_empty())
             {
                 h.entity.teleport(next, 0., 0.).await;
                 h.velocity = h.velocity.multiply(0.92, 0.92, 0.92).add_raw(0., -0.03, 0.);

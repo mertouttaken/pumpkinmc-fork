@@ -125,6 +125,38 @@ impl CommandDispatcher {
         }
     }
 
+    pub(crate) async fn run_prepared(
+        sender: &mut CommandSender,
+        server: &Server,
+        prepared: PreparedCommand,
+    ) {
+        let cmd = prepared.0.as_str();
+        let resolved = {
+            let dispatcher = server.command_dispatcher.read().await;
+            dispatcher.resolve_tree(sender, cmd)
+        };
+        let result = match resolved {
+            Ok((tree, raw_args)) => Self::execute_tree(&tree, sender, server, &raw_args).await,
+            Err(err) => Err(err),
+        };
+        if let Err(e) = result {
+            match e.into_string_or_pumpkin_error(cmd) {
+                Ok(err) => {
+                    sender
+                        .send_message(
+                            TextComponent::text(err)
+                                .color_named(pumpkin_util::text::color::NamedColor::Red),
+                        )
+                        .await;
+                }
+                Err(pumpkin_error) => {
+                    pumpkin_error.log();
+                    sender.send_message(TextComponent::text("Unknown internal error occurred while running command. Please see server log").color(Color::Named(NamedColor::Red))).await;
+                }
+            }
+        }
+    }
+
     pub(crate) async fn execute_prepared(
         &self,
         sender: &mut CommandSender,
@@ -150,38 +182,62 @@ impl CommandDispatcher {
         }
     }
 
-    /// server side suggestions (client side suggestions work independently)
-    ///
-    /// # todo
-    /// - make this less ugly
-    /// - do not query suggestions for the same consumer multiple times just because they are on different paths through the tree
-    pub(crate) async fn find_suggestions<'a>(
-        &'a self,
+    /// Resolve the tree under a short read lock so suggestion consumers can safely re-read the dispatcher.
+    pub(crate) async fn suggest(
         src: &mut CommandSender,
-        server: &'a Server,
-        cmd: &'a str,
+        server: &Server,
+        cmd: &str,
     ) -> Vec<CommandSuggestion> {
-        let mut parts = cmd.split_whitespace();
-        let Some(key) = parts.next() else {
+        let Some((tree, raw_args)) = ({
+            let dispatcher = server.command_dispatcher.read().await;
+            dispatcher.resolve_suggestion_tree(src, cmd)
+        }) else {
             return Vec::new();
         };
-        let mut raw_args: Vec<&str> = parts.rev().collect();
+        Self::suggest_with_tree(&tree, src, server, &raw_args, cmd).await
+    }
+
+    fn resolve_suggestion_tree<'a>(
+        &self,
+        src: &CommandSender,
+        cmd: &'a str,
+    ) -> Option<(CommandTree, Vec<&'a str>)> {
+        let mut parts = cmd.split_whitespace();
+        let key = parts.next()?;
+        let raw_args: Vec<&str> = parts.rev().collect();
 
         if self.console_only.contains(key) && !matches!(src, CommandSender::Console) {
-            return Vec::new();
+            return None;
         }
+        let permission = self.permissions.get(key)?;
+        if !src.has_permission_lvl(*permission) {
+            return None;
+        }
+        let tree = self.get_tree(key).ok()?.clone();
+        Some((tree, raw_args))
+    }
 
-        let Ok(tree) = self.get_tree(key) else {
-            return Vec::new();
-        };
-
+    async fn suggest_with_tree(
+        tree: &CommandTree,
+        src: &mut CommandSender,
+        server: &Server,
+        raw_args: &[&str],
+        cmd: &str,
+    ) -> Vec<CommandSuggestion> {
         let mut suggestions = HashSet::new();
 
         // try paths and collect the nodes that fail
         // todo: make this more fine-grained
         for path in tree.iter_paths() {
-            match Self::try_find_suggestions_on_path(src, server, &path, tree, &mut raw_args, cmd)
-                .await
+            match Self::try_find_suggestions_on_path(
+                src,
+                server,
+                &path,
+                tree,
+                &mut raw_args.to_vec(),
+                cmd,
+            )
+            .await
             {
                 Err(InvalidConsumption(s)) => {
                     log::error!(
@@ -219,13 +275,11 @@ impl CommandDispatcher {
         suggestions
     }
 
-    /// Execute a command using its corresponding [`CommandTree`].
-    async fn dispatch<'a>(
-        &'a self,
-        src: &mut CommandSender,
-        server: &'a Server,
+    fn resolve_tree<'a>(
+        &self,
+        src: &CommandSender,
         cmd: &'a str,
-    ) -> Result<(), CommandError> {
+    ) -> Result<(CommandTree, Vec<&'a str>), CommandError> {
         // Other languages dont use the ascii whitespace
         let mut parts = cmd.split_whitespace();
         let key = parts
@@ -256,17 +310,35 @@ impl CommandDispatcher {
             return Err(PermissionDenied);
         }
 
-        let tree = self.get_tree(key)?;
+        Ok((self.get_tree(key)?.clone(), raw_args))
+    }
 
+    async fn execute_tree(
+        tree: &CommandTree,
+        src: &mut CommandSender,
+        server: &Server,
+        raw_args: &[&str],
+    ) -> Result<(), CommandError> {
         // try paths until fitting path is found
         for path in tree.iter_paths() {
-            if Self::try_is_fitting_path(src, server, &path, tree, &mut raw_args.clone()).await? {
+            if Self::try_is_fitting_path(src, server, &path, tree, &mut raw_args.to_vec()).await? {
                 return Ok(());
             }
         }
         Err(GeneralCommandIssue(format!(
             "Invalid Syntax. Usage: {tree}"
         )))
+    }
+
+    /// Execute a command using its corresponding [`CommandTree`].
+    async fn dispatch<'a>(
+        &'a self,
+        src: &mut CommandSender,
+        server: &'a Server,
+        cmd: &'a str,
+    ) -> Result<(), CommandError> {
+        let (tree, raw_args) = self.resolve_tree(src, cmd)?;
+        Self::execute_tree(&tree, src, server, &raw_args).await
     }
 
     pub(crate) fn get_tree<'a>(&'a self, key: &str) -> Result<&'a CommandTree, CommandError> {

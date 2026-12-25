@@ -427,11 +427,7 @@ impl Player {
         };
         let shared = server.clone();
         server.spawn_task(async move {
-            shared
-                .command_dispatcher
-                .read()
-                .await
-                .execute_prepared(&mut sender, &shared, cmd)
+            crate::command::dispatcher::CommandDispatcher::run_prepared(&mut sender, &shared, cmd)
                 .await;
         });
     }
@@ -1887,7 +1883,15 @@ impl Player {
         // Check if the item is a block, because not every item can be placed :D
         if let Some(block) = get_block_by_item(stack.item.id) {
             should_try_decrement = self
-                .run_is_block_place(block.clone(), server, use_item_on, location, &face, &stack)
+                .run_is_block_place(
+                    block.clone(),
+                    server,
+                    use_item_on,
+                    location,
+                    &face,
+                    slot_id,
+                    &stack,
+                )
                 .await?;
         }
         // Check if the item is a spawn egg
@@ -2261,8 +2265,8 @@ impl Player {
             return;
         };
 
-        let dispatcher = server.command_dispatcher.read().await;
-        let suggestions = dispatcher.find_suggestions(&mut src, server, cmd).await;
+        let suggestions =
+            crate::command::dispatcher::CommandDispatcher::suggest(&mut src, server, cmd).await;
 
         let response = CCommandSuggestions::new(
             packet.id,
@@ -2329,6 +2333,7 @@ impl Player {
         use_item_on: SUseItemOn,
         location: BlockPos,
         face: &BlockDirection,
+        slot_id: usize,
         stack: &ItemStack,
     ) -> Result<bool, Box<dyn PumpkinError>> {
         let entity = &self.living_entity.entity;
@@ -2469,23 +2474,51 @@ impl Player {
             else {
                 return Ok(false);
             };
-            if contents.has_data() {
+            let is_shulker = block.name.ends_with("shulker_box");
+            let shulker_items = if is_shulker {
+                crate::net::workstations::unpack(stack, 62, 27)
+            } else {
+                None
+            };
+            let reserved = if contents.has_data() || is_shulker {
                 let current = world.get_block_state(&final_block_pos).await?;
-                if !current.replaceable
-                    || !world
+                if !current.replaceable || !self.consume_one(slot_id, stack, None).await {
+                    return Ok(false);
+                }
+                let placed = if contents.has_data() {
+                    world
                         .place_with_contents(&final_block_pos, new_state, current.id, contents)
                         .await
-                {
+                } else {
+                    world
+                        .replace_block_state(
+                            &final_block_pos,
+                            current.id,
+                            new_state,
+                            BlockFlags::NOTIFY_ALL,
+                        )
+                        .await
+                };
+                if !placed {
+                    if self.gamemode.load() != GameMode::Creative {
+                        self.return_stack(ItemStack {
+                            item_count: 1,
+                            ..stack.clone()
+                        })
+                        .await;
+                    }
                     return Ok(false);
                 }
                 if block.name == "decorated_pot" {
                     world.show_pot(final_block_pos).await;
                 }
+                true
             } else {
                 world
                     .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
                     .await;
-            }
+                false
+            };
             if block.name == "spawner"
                 && let Some(kind) = crate::block::spawner::placed_kind(stack)
             {
@@ -2507,30 +2540,27 @@ impl Player {
                     .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
                     .await;
             }
-            if block.name.ends_with("shulker_box")
+            if is_shulker
                 && let Some(id) = world.ensure_storage(final_block_pos, &block).await
+                && let Some(items) = shulker_items
+                && let Some(menu) = world
+                    .open_containers
+                    .read()
+                    .await
+                    .get(&id)
+                    .map(|v| v.contents())
             {
-                if let Some((_, held)) = self.hand_stack(use_item_on.hand.0).await
-                    && let Some(items) = crate::net::workstations::unpack(&held, 62, 27)
-                    && let Some(menu) = world
-                        .open_containers
-                        .read()
-                        .await
-                        .get(&id)
-                        .map(|v| v.contents())
-                {
-                    let mut menu = menu.lock().await;
-                    for (slot, s) in menu.all_slots().into_iter().zip(items) {
-                        *slot = s;
-                    }
+                let mut menu = menu.lock().await;
+                for (slot, s) in menu.all_slots().into_iter().zip(items) {
+                    *slot = s;
                 }
             }
             if matches!(block.name, "hopper" | "chest" | "trapped_chest") {
                 world.ensure_storage(final_block_pos, &block).await;
             }
             self.send_sign_packet(block, final_block_pos, face).await;
-            // The block was placed successfully, so decrement their inventory
-            return Ok(true);
+            // Already consumed above when reserved; otherwise let handle_use_item_on decrement once.
+            return Ok(!reserved);
         }
 
         Ok(false)

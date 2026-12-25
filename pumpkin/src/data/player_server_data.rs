@@ -62,7 +62,8 @@ impl ServerPlayerData {
     /// A Result indicating success or the error that occurred.
     pub async fn handle_player_leave(&self, player: &Player) -> Result<(), PlayerDataError> {
         self.extract_data_and_save_player(player).await?;
-        player.world().await.devices.checkpoint();
+        let world = player.world().await;
+        let _ = tokio::task::spawn_blocking(move || world.devices.checkpoint()).await;
 
         Ok(())
     }
@@ -91,11 +92,12 @@ impl ServerPlayerData {
         let mut total_players = 0;
         let mut result = Ok(());
 
-        // Save players from all worlds
-        for world in server.worlds.read().await.iter() {
-            let players = world.players.read().await;
-            for player in players.values() {
-                match self.extract_data_and_save_player(player).await {
+        // Snapshot worlds and players before disk writes so join/leave never stalls on I/O.
+        let worlds: Vec<_> = server.worlds.read().await.clone();
+        for world in worlds {
+            let players: Vec<_> = world.players.read().await.values().cloned().collect();
+            for player in players {
+                match self.extract_data_and_save_player(&player).await {
                     Ok(()) => total_players += 1,
                     Err(err) => {
                         log::error!("Cannot save {}: {err}", player.gameprofile.id);

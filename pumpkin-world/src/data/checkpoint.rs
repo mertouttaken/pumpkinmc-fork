@@ -1,6 +1,7 @@
 //! Recovery runs under session.lock, before reading level.dat or any sidecar.
 //! Only the manifest rename commits a generation. A failed restore is replayable.
 use super::{write_atomic, write_bytes_atomic};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -155,24 +156,30 @@ fn publish(root: &Path, head: &Manifest) -> io::Result<()> {
 pub fn commit(root: &Path) -> io::Result<()> {
     let slot = read_head(root)?.map_or(0, |old| 1 - old.slot);
     let dest = folder(root, slot)?;
-    let mut files = BTreeMap::new();
-    for name in list(root)? {
-        let from = root.join(&name);
-        let to = dest.join(&name);
-        // Keep an unchanged copy in the inactive slot without re-writing and
-        // syncing every cold region on every save. Never link live world files.
-        let hash = if to.try_exists()? && fs::metadata(&from)?.len() == fs::metadata(&to)?.len() {
-            let current = transfer(&from, io::sink())?;
-            if transfer(&to, io::sink())? == current {
-                current
+    let entries = list(root)?;
+    // Hash and copy independent world files across CPU cores in parallel.
+    let hashed: io::Result<Vec<(String, [u8; 32])>> = entries
+        .into_par_iter()
+        .map(|name| {
+            let from = root.join(&name);
+            let to = dest.join(&name);
+            // Keep an unchanged copy in the inactive slot without re-writing and
+            // syncing every cold region on every save. Never link live world files.
+            let hash = if to.try_exists()? && fs::metadata(&from)?.len() == fs::metadata(&to)?.len()
+            {
+                let current = transfer(&from, io::sink())?;
+                if transfer(&to, io::sink())? == current {
+                    current
+                } else {
+                    copy(&from, &to, Some(current))?
+                }
             } else {
-                copy(&from, &to, Some(current))?
-            }
-        } else {
-            copy(&from, &to, None)?
-        };
-        files.insert(name, hash);
-    }
+                copy(&from, &to, None)?
+            };
+            Ok((name, hash))
+        })
+        .collect();
+    let files: BTreeMap<String, [u8; 32]> = hashed?.into_iter().collect();
     publish(
         root,
         &Manifest {
@@ -200,12 +207,13 @@ pub(crate) fn recover(root: &Path) -> io::Result<()> {
         return Ok(());
     }
     let source = folder(root, head.slot)?;
-    // Verify everything before touching even one live world file.
-    for (name, expected) in &head.files {
+    // Verify everything across CPU cores before touching even one live world file.
+    head.files.par_iter().try_for_each(|(name, expected)| {
         if transfer(&source.join(name), io::sink())? != *expected {
             return Err(invalid("Damaged checkpoint. Live world left untouched"));
         }
-    }
+        Ok(())
+    })?;
     let current = list(root)?;
     let archive = root
         .join(STORE)

@@ -148,6 +148,7 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: Arc<RwLock<HashMap<uuid::Uuid, Arc<dyn EntityBase>>>>,
+    pub(crate) hopper_minecart_count: std::sync::atomic::AtomicUsize,
     pub(crate) crystal_placements: std::sync::Mutex<std::collections::HashSet<BlockPos>>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: Mutex<Scoreboard>,
@@ -248,6 +249,7 @@ impl World {
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(HashMap::new())),
+            hopper_minecart_count: std::sync::atomic::AtomicUsize::new(0),
             crystal_placements: Default::default(),
             scoreboard: Mutex::new(scoreboard),
             tab_list: RwLock::new(None),
@@ -361,10 +363,26 @@ impl World {
         {
             return Some(cached);
         }
-        let biomes = self.admin.read().await.chunk_biomes.get(&pos).copied();
-        let block_entities = self.chunk_block_entities(pos).await;
+        let (biomes, admin_entries) = {
+            let admin = self.admin.read().await;
+            let biomes = admin.chunk_biomes.get(&pos).copied();
+            let min_x = pos.x << 4;
+            let max_x = min_x + 15;
+            let min_z = pos.z << 4;
+            let max_z = min_z + 15;
+            let entries: Vec<_> = admin
+                .blocks
+                .iter()
+                .filter(|(p, _)| {
+                    p.0.x >= min_x && p.0.x <= max_x && p.0.z >= min_z && p.0.z <= max_z
+                })
+                .map(|(p, data)| (*p, data.clone()))
+                .collect();
+            (biomes, entries)
+        };
         let packet_bytes: Bytes = {
             let chunk = chunk.read().await;
+            let block_entities = self.chunk_block_entities(pos, &chunk, &admin_entries);
             let packet = pumpkin_protocol::client::play::CChunkData::with_extras(
                 &chunk,
                 biomes.as_ref().map(|b| &b[..]),
@@ -824,7 +842,12 @@ impl World {
         let blocks_to_tick = self.level.get_and_tick_block_ticks().await;
 
         for scheduled_tick in blocks_to_tick {
-            let Ok(block) = self.get_block(&scheduled_tick.block_pos).await else {
+            let Some(state_id) =
+                crate::entity::ai::path::loaded_state(self, scheduled_tick.block_pos).await
+            else {
+                continue;
+            };
+            let Some(block) = Block::from_state_id(state_id) else {
                 continue;
             };
             if scheduled_tick.target_block_id != block.id {
@@ -1021,15 +1044,33 @@ impl World {
             .map_or(self.level.level_info.spawn_angle, |(_, yaw)| yaw)
     }
 
-    /// Gets the y position of the first non air block from the top down
+    /// Gets the y position of the first non air block from the top down under a single chunk lock.
     pub async fn get_top_block(&self, position: Vector2<i32>) -> i32 {
+        let pos = BlockPos::new(position.x, 0, position.z);
+        let Ok(chunk) = self.get_chunk(&pos).await else {
+            return 319;
+        };
+        let chunk = chunk.read().await;
+        Self::top_block_in_chunk(&chunk, position.x, position.z)
+    }
+
+    pub(crate) async fn loaded_top_block(&self, position: Vector2<i32>) -> Option<i32> {
+        let chunk_pos = Vector2::new(position.x.div_euclid(16), position.z.div_euclid(16));
+        let chunk = self.level.try_get_chunk(chunk_pos)?.value().clone();
+        let chunk = chunk.read().await;
+        Some(Self::top_block_in_chunk(&chunk, position.x, position.z))
+    }
+
+    fn top_block_in_chunk(chunk: &pumpkin_world::chunk::ChunkData, x: i32, z: i32) -> i32 {
+        let rx = x.rem_euclid(16);
+        let rz = z.rem_euclid(16);
         for y in (-64..=319).rev() {
-            let pos = BlockPos(Vector3::new(position.x, y, position.z));
-            let block = self.get_block_state(&pos).await;
-            if let Ok(block) = block {
-                if block.air {
-                    continue;
-                }
+            let rel = ChunkRelativeBlockCoordinates::from(Vector3::new(rx, y, rz));
+            if let Some(id) = chunk.blocks.get_block(rel)
+                && let Some(state) = get_state_by_state_id(id)
+                && state.air
+            {
+                continue;
             }
             return y;
         }
@@ -1311,7 +1352,15 @@ impl World {
         }
         // Spawn players for our client.
         let id = player.gameprofile.id;
-        for (_, existing_player) in self.players.read().await.iter().filter(|c| c.0 != &id) {
+        let existing_players: Vec<_> = self
+            .players
+            .read()
+            .await
+            .iter()
+            .filter(|c| c.0 != &id)
+            .map(|(_, p)| p.clone())
+            .collect();
+        for existing_player in existing_players {
             let entity = &existing_player.living_entity.entity;
             let pos = entity.pos.load();
             let gameprofile = &existing_player.gameprofile;
@@ -1511,10 +1560,15 @@ impl World {
             Particle::ExplosionEmitter
         };
         let sound = IdOr::<SoundEvent>::Id(Sound::EntityGenericExplode as u32);
-        for (_, player) in self.players.read().await.iter() {
-            if player.position().squared_distance_to_vec(position) > 4096.0 {
-                continue;
-            }
+        let recipients: Vec<_> = self
+            .players
+            .read()
+            .await
+            .values()
+            .filter(|p| p.position().squared_distance_to_vec(position) <= 4096.0)
+            .cloned()
+            .collect();
+        for player in recipients {
             player
                 .client
                 .enqueue_packet(&CExplosion::new(
@@ -1744,7 +1798,7 @@ impl World {
     /// Gets a `Player` by a username
     pub async fn get_player_by_name(&self, name: &str) -> Option<Arc<Player>> {
         for player in self.players.read().await.values() {
-            if player.gameprofile.name.to_lowercase() == name.to_lowercase() {
+            if player.gameprofile.name.eq_ignore_ascii_case(name) {
                 return Some(player.clone());
             }
         }
@@ -2007,7 +2061,12 @@ impl World {
                     }
                 }
             }
-            entities.insert(base.entity_uuid, entity.clone());
+            if entities.insert(base.entity_uuid, entity.clone()).is_none()
+                && base.entity_type.resource_name == "hopper_minecart"
+            {
+                self.hopper_minecart_count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         let players: Vec<_> = self.players.read().await.values().cloned().collect();
         for p in players {
@@ -2016,7 +2075,17 @@ impl World {
         true
     }
     pub async fn remove_entity(&self, entity: &Entity) {
-        self.entities.write().await.remove(&entity.entity_uuid);
+        if self
+            .entities
+            .write()
+            .await
+            .remove(&entity.entity_uuid)
+            .is_some()
+            && entity.entity_type.resource_name == "hopper_minecart"
+        {
+            self.hopper_minecart_count
+                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         entity.release_leash(None).await;
         entity.forget_all().await;
     }

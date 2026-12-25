@@ -597,7 +597,10 @@ impl EntityBase for Rocket {
                 let t = (i as f64 / steps as f64).min(hit);
                 let next = start.add(&v.multiply(t, t, t));
                 let at = BlockPos::floored(next.x, next.y, next.z);
-                let Ok(state) = world.get_block_state(&at).await else {
+                let Some(state) = super::ai::path::loaded_state(&world, at)
+                    .await
+                    .and_then(|id| world.get_state_by_id(id).ok())
+                else {
                     self.entity.remove().await;
                     return;
                 };

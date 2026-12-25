@@ -1024,22 +1024,28 @@ impl World {
                 for z in -2i32..=2 {
                     let p = BlockPos::new(pos.0.x + x, pos.0.y + y, pos.0.z + z);
                     if x.abs().max(y.abs()).max(z.abs()) < 2 {
-                        let Ok((b, s)) = self.get_block_and_block_state(&p).await else {
+                        let Some(id) = crate::entity::ai::path::loaded_state(self, p).await else {
                             return;
                         };
-                        if !contains_water(&b, s.id) {
+                        let Some(b) = Block::from_state_id(id) else {
+                            return;
+                        };
+                        if !contains_water(&b, id) {
                             return;
                         }
                     } else if (x == 0 || y == 0 || z == 0)
-                        && self.get_block(&p).await.is_ok_and(|b| {
-                            matches!(
-                                b.name,
-                                "prismarine"
-                                    | "prismarine_bricks"
-                                    | "dark_prismarine"
-                                    | "sea_lantern"
-                            )
-                        })
+                        && crate::entity::ai::path::loaded_state(self, p)
+                            .await
+                            .and_then(Block::from_state_id)
+                            .is_some_and(|b| {
+                                matches!(
+                                    b.name,
+                                    "prismarine"
+                                        | "prismarine_bricks"
+                                        | "dark_prismarine"
+                                        | "sea_lantern"
+                                )
+                            })
                     {
                         count += 1;
                     }
@@ -1057,15 +1063,14 @@ impl World {
             .into_values()
         {
             let at = p.living_entity.entity.block_pos.load();
-            if self
-                .get_block_and_block_state(&at)
+            if crate::entity::ai::path::loaded_state(self, at)
                 .await
-                .is_ok_and(|(b, s)| contains_water(&b, s.id))
+                .is_some_and(|id| Block::from_state_id(id).is_some_and(|b| contains_water(&b, id)))
                 || (rain
                     && self
-                        .get_top_block(pumpkin_util::math::vector2::Vector2::new(at.0.x, at.0.z))
+                        .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(at.0.x, at.0.z))
                         .await
-                        <= at.0.y)
+                        .is_some_and(|top| top <= at.0.y))
             {
                 p.receive_effect(EffectType::ConduitPower, 260, 0, 1.).await;
             }
@@ -1090,10 +1095,11 @@ impl World {
                 .cloned()
                 .collect();
             for target in targets {
-                if self
-                    .get_block_and_block_state(&target.get_entity().block_pos.load())
+                if crate::entity::ai::path::loaded_state(self, target.get_entity().block_pos.load())
                     .await
-                    .is_ok_and(|(b, s)| contains_water(&b, s.id))
+                    .is_some_and(|id| {
+                        Block::from_state_id(id).is_some_and(|b| contains_water(&b, id))
+                    })
                 {
                     target
                         .damage(4., pumpkin_data::damage::DamageType::MAGIC)

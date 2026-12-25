@@ -407,9 +407,10 @@ impl Server {
         }
         let packet_data: Bytes = packet_buf.into();
 
-        for world in self.worlds.read().await.iter() {
-            let current_players = world.players.read().await;
-            for player in current_players.values() {
+        let worlds: Vec<_> = self.worlds.read().await.clone();
+        for world in worlds {
+            let recipients: Vec<_> = world.players.read().await.values().cloned().collect();
+            for player in recipients {
                 player.client.enqueue_packet_data(packet_data.clone()).await;
             }
         }

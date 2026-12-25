@@ -720,10 +720,12 @@ impl EntityBase for Shot {
         };
         for _ in 0..steps {
             let next = pos.add(&v.multiply(d, d, d));
-            let Ok(state) = w
-                .get_block_state(&BlockPos::floored(next.x, next.y, next.z))
-                .await
-            else {
+            let Some(state) = crate::entity::ai::path::loaded_state(
+                &w,
+                BlockPos::floored(next.x, next.y, next.z),
+            )
+            .await
+            .and_then(|id| w.get_state_by_id(id).ok()) else {
                 self.despawn(&w).await;
                 return;
             };

@@ -92,7 +92,9 @@ pub async fn detect_villager_profession(world: &World, entity_id: i32) -> Profes
             for dx in -5..=5 {
                 for dz in -5..=5 {
                     let check = center.offset(Vector3::new(dx, dy, dz));
-                    if let Ok(block) = world.get_block(&check).await
+                    if let Some(block) = crate::entity::ai::path::loaded_state(world, check)
+                        .await
+                        .and_then(pumpkin_data::block::Block::from_state_id)
                         && let Some(prof) = Profession::from_workstation(block.name)
                     {
                         return prof;
@@ -273,7 +275,7 @@ impl VillagerManager {
                 continue;
             }
             rec.restock_window = Some(slot);
-            if rec.uses.iter().all(|&u| u == 0) {
+            if rec.uses.iter().all(|&u| u == 0) && rec.demand.iter().all(|&d| d <= 0) {
                 continue;
             }
             let (offers, _, _, _) = Self::snapshot(rec, uuid);
@@ -338,10 +340,20 @@ impl World {
                     if cluster >= 3 && !has_golem {
                         let gx = vp.x.floor() as i32;
                         let gz = vp.z.floor() as i32;
-                        let gy = self
-                            .get_top_block(pumpkin_util::math::vector2::Vector2::new(gx, gz))
+                        let chunk = pumpkin_util::math::vector2::Vector2::new(
+                            gx.div_euclid(16),
+                            gz.div_euclid(16),
+                        );
+                        if !self.level.is_chunk_watched(&chunk) {
+                            continue;
+                        }
+                        let Some(top) = self
+                            .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(gx, gz))
                             .await
-                            + 1;
+                        else {
+                            continue;
+                        };
+                        let gy = top + 1;
                         let spawn_pos =
                             Vector3::new(f64::from(gx) + 0.5, f64::from(gy), f64::from(gz) + 0.5);
                         let golem =

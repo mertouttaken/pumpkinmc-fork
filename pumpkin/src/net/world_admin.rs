@@ -226,9 +226,7 @@ impl WorldAdminState {
                 .map(|(pos, sections)| ([pos.x, pos.z], sections.to_vec()))
                 .collect(),
         };
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&saved)?)?;
-        fs::rename(tmp, path)
+        pumpkin_world::data::write_bytes_atomic(&path, &serde_json::to_vec(&saved)?)
     }
 }
 
@@ -249,26 +247,20 @@ fn in_world_y(pos: BlockPos) -> bool {
 }
 
 impl World {
-    pub async fn chunk_block_entities(&self, chunk_pos: Vector2<i32>) -> Vec<ChunkBlockEntity> {
+    pub fn chunk_block_entities(
+        &self,
+        chunk_pos: Vector2<i32>,
+        chunk: &pumpkin_world::chunk::ChunkData,
+        admin_entries: &[(BlockPos, AdminBlockData)],
+    ) -> Vec<ChunkBlockEntity> {
         let mut out = Vec::new();
-        let min_x = chunk_pos.x << 4;
-        let max_x = min_x + 15;
-        let min_z = chunk_pos.z << 4;
-        let max_z = min_z + 15;
-
-        let admin_entries: Vec<(BlockPos, AdminBlockData)> = {
-            let guard = self.admin.read().await;
-            guard
-                .blocks
-                .iter()
-                .filter(|(pos, _)| {
-                    pos.0.x >= min_x && pos.0.x <= max_x && pos.0.z >= min_z && pos.0.z <= max_z
-                })
-                .map(|(pos, data)| (*pos, data.clone()))
-                .collect()
-        };
         for (pos, name, data) in self.devices.chunk_entities(chunk_pos) {
-            if let Ok((block, state)) = self.get_block_and_block_state(&pos).await
+            let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                pos.chunk_and_chunk_relative_position().1,
+            );
+            if let Some(state_id) = chunk.blocks.get_block(rel)
+                && let Some((block, state)) =
+                    pumpkin_world::block::registry::get_block_and_state_by_state_id(state_id)
                 && block.name == name
                 && let Some(kind) = state.block_entity_type
             {
@@ -282,7 +274,11 @@ impl World {
             }
         }
         for (pos, data) in admin_entries {
-            if let Ok(state) = self.get_block_state(&pos).await
+            let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                pos.chunk_and_chunk_relative_position().1,
+            );
+            if let Some(state_id) = chunk.blocks.get_block(rel)
+                && let Some(state) = pumpkin_world::block::registry::get_state_by_state_id(state_id)
                 && let Some(kind) = state.block_entity_type
             {
                 out.push(ChunkBlockEntity {
@@ -290,7 +286,7 @@ impl World {
                     local_z: (pos.0.z & 15) as u8,
                     y: pos.0.y as i16,
                     kind: VarInt(kind as i32),
-                    data: data.to_nbt(pos),
+                    data: data.to_nbt(*pos),
                 });
             }
         }

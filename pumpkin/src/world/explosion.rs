@@ -169,7 +169,10 @@ impl Explosion {
 
     async fn get_blocks_to_destroy(&self, world: &World) -> Vec<BlockPos> {
         let mut set = HashSet::new();
-        let mut resistances = std::collections::HashMap::new();
+        let mut cell_resistance: std::collections::HashMap<BlockPos, Option<f32>> =
+            std::collections::HashMap::new();
+        let mut state_resistance: std::collections::HashMap<u16, f32> =
+            std::collections::HashMap::new();
         for x in 0..16 {
             for y in 0..16 {
                 'block2: for z in 0..16 {
@@ -191,22 +194,52 @@ impl Explosion {
                     let mut pos_z = self.pos.z;
 
                     let mut h = self.power * (0.7 + rand::random::<f32>() * 0.6);
+                    let mut last_pos = None;
+                    let mut last_resistance = 0.0f32;
                     while h > 0.0 {
                         let block_pos = BlockPos::floored(pos_x, pos_y, pos_z);
-                        let Ok((block, state)) = world.get_block_and_block_state(&block_pos).await
-                        else {
-                            continue 'block2;
+                        let resistance = if last_pos == Some(block_pos) {
+                            last_resistance
+                        } else {
+                            let cached = if let Some(&val) = cell_resistance.get(&block_pos) {
+                                val
+                            } else {
+                                let loaded =
+                                    crate::entity::ai::path::loaded_state(world, block_pos)
+                                        .await
+                                        .and_then(|state_id| {
+                                            let res = *state_resistance
+                                                .entry(state_id)
+                                                .or_insert_with(|| {
+                                                    let Some(block) =
+                                                        pumpkin_data::block::Block::from_state_id(
+                                                            state_id,
+                                                        )
+                                                    else {
+                                                        return 0.0;
+                                                    };
+                                                    if contains_water(&block, state_id) {
+                                                        block.blast_resistance.max(
+                                                            pumpkin_data::block::Block::WATER
+                                                                .blast_resistance,
+                                                        )
+                                                    } else {
+                                                        block.blast_resistance
+                                                    }
+                                                });
+                                            Some(res)
+                                        });
+                                cell_resistance.insert(block_pos, loaded);
+                                loaded
+                            };
+                            let Some(res) = cached else {
+                                continue 'block2;
+                            };
+                            last_pos = Some(block_pos);
+                            last_resistance = res;
+                            res
                         };
 
-                        let resistance = *resistances.entry(state.id).or_insert_with(|| {
-                            if contains_water(&block, state.id) {
-                                block
-                                    .blast_resistance
-                                    .max(pumpkin_data::block::Block::WATER.blast_resistance)
-                            } else {
-                                block.blast_resistance
-                            }
-                        });
                         if resistance > 0.0 {
                             h -= (resistance + 0.3) * 0.3;
                         }

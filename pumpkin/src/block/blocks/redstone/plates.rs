@@ -69,11 +69,17 @@ fn changed(b: &Block, s: u16, n: u8) -> Option<u16> {
     Some(b.from_properties(props)?.to_state_id(b))
 }
 pub async fn touch(world: &Arc<World>, pos: BlockPos) {
-    if let Ok((b, s)) = world.get_block_and_block_state(&pos).await
+    let Some(id) = crate::entity::ai::path::loaded_state(world, pos).await else {
+        return;
+    };
+    if id == 0 {
+        return;
+    }
+    if let Some(b) = Block::from_state_id(id)
         && b.name.ends_with("_pressure_plate")
-        && power(&b, s.id) == 0
+        && power(&b, id) == 0
     {
-        refresh(world, &b, pos, s.id).await;
+        refresh(world, &b, pos, id).await;
     }
 }
 async fn refresh(world: &Arc<World>, b: &Block, pos: BlockPos, state: u16) {

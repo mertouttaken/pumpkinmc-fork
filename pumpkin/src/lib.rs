@@ -411,12 +411,12 @@ fn setup_console(rl: Readline, server: Arc<Server>) {
                     if let Some(cmd) =
                         command::dispatcher::CommandDispatcher::prepare(&sender, line.clone()).await
                     {
-                        server
-                            .command_dispatcher
-                            .read()
-                            .await
-                            .execute_prepared(&mut sender, &server, cmd)
-                            .await;
+                        command::dispatcher::CommandDispatcher::run_prepared(
+                            &mut sender,
+                            &server,
+                            cmd,
+                        )
+                        .await;
                         let _ = rl.add_history_entry(line);
                     }
                 }
