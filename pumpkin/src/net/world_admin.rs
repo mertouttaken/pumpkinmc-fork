@@ -9,7 +9,7 @@ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
     client::play::{
         CBlockEntityData, CChangeDifficulty, CChunksBiomes, CPlayPing, CPlayUpdateTags, CTagQuery,
-        ChunkBiomeEntry, ChunkBlockEntity, MetaDataType, Metadata, chunk_light_packet,
+        ChunkBiomeEntry, ChunkBlockEntity, MetaDataType, Metadata,
     },
     codec::var_int::VarInt,
     ser::{NetworkReadExt, ReadingError},
@@ -330,12 +330,44 @@ impl World {
         if watchers.is_empty() {
             return;
         }
-        let Some(chunk_arc) = self.level.loaded_chunks.get(&chunk_pos) else {
+        let Some(chunk_arc) = self
+            .level
+            .try_get_chunk(chunk_pos)
+            .map(|c| c.value().clone())
+        else {
             return;
         };
         let packet = {
-            let chunk = chunk_arc.read().await;
-            chunk_light_packet(&chunk)
+            let mut locked_chunks = Vec::with_capacity(5);
+            locked_chunks.push((chunk_pos, chunk_arc));
+            for npos in [
+                Vector2::new(chunk_pos.x - 1, chunk_pos.z),
+                Vector2::new(chunk_pos.x + 1, chunk_pos.z),
+                Vector2::new(chunk_pos.x, chunk_pos.z - 1),
+                Vector2::new(chunk_pos.x, chunk_pos.z + 1),
+            ] {
+                if let Some(entry) = self.level.try_get_chunk(npos) {
+                    locked_chunks.push((npos, entry.value().clone()));
+                }
+            }
+            locked_chunks.sort_by_key(|(p, _)| (p.x, p.z));
+            let mut guards = Vec::with_capacity(locked_chunks.len());
+            for (p, arc) in &locked_chunks {
+                guards.push((*p, arc.read().await));
+            }
+            let get_chunk = |target: Vector2<i32>| -> Option<&pumpkin_world::chunk::ChunkData> {
+                guards.iter().find(|(p, _)| *p == target).map(|(_, g)| &**g)
+            };
+            let Some(center) = get_chunk(chunk_pos) else {
+                return;
+            };
+            let neighbors = pumpkin_protocol::client::play::ChunkLightNeighbors {
+                west: get_chunk(Vector2::new(chunk_pos.x - 1, chunk_pos.z)),
+                east: get_chunk(Vector2::new(chunk_pos.x + 1, chunk_pos.z)),
+                north: get_chunk(Vector2::new(chunk_pos.x, chunk_pos.z - 1)),
+                south: get_chunk(Vector2::new(chunk_pos.x, chunk_pos.z + 1)),
+            };
+            pumpkin_protocol::client::play::chunk_light_packet_with_neighbors(center, neighbors)
         };
         let mut buf = Vec::new();
         if let Err(err) = pumpkin_protocol::ClientPacket::write(&packet, &mut buf) {

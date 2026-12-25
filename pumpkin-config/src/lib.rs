@@ -797,6 +797,8 @@ pub struct SurvivalConfig {
     pub totem_of_undying_enabled: bool,
     /// Use full vanilla armor defense + toughness + specialized protection formula.
     pub vanilla_armor_formula: bool,
+    /// Skyblock Heavy Core drop chance from player-killed Breeze mobs (0.0 disables).
+    pub skyblock_heavy_core_breeze_chance: f64,
 }
 
 impl Default for SurvivalConfig {
@@ -811,6 +813,7 @@ impl Default for SurvivalConfig {
             shield_blocking_enabled: true,
             totem_of_undying_enabled: true,
             vanilla_armor_formula: true,
+            skyblock_heavy_core_breeze_chance: 0.075,
         }
     }
 }

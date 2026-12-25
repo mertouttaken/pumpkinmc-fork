@@ -344,10 +344,21 @@ fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16,
             Item::BLAZE_ROD,
             rng.gen_range(0..=1) + rng.gen_range(0..=bonus),
         ),
-        "breeze" if player => add(
-            Item::BREEZE_ROD,
-            rng.gen_range(1..=2) + rng.gen_range(0..=bonus),
-        ),
+        "breeze" if player => {
+            add(
+                Item::BREEZE_ROD,
+                rng.gen_range(1..=2) + rng.gen_range(0..=bonus),
+            );
+            let core_chance = pumpkin_config::advanced_config()
+                .survival
+                .skyblock_heavy_core_breeze_chance;
+            if core_chance.is_finite()
+                && core_chance > 0.0
+                && rng.gen_bool((core_chance + rare).clamp(0.0, 1.0))
+            {
+                add(Item::HEAVY_CORE, 1);
+            }
+        }
         "skeleton_horse" => add(Item::BONE, rng.gen_range(0..=2) + rng.gen_range(0..=bonus)),
         "enderman" => add(
             Item::ENDER_PEARL,

@@ -381,12 +381,39 @@ impl World {
             (biomes, entries)
         };
         let packet_bytes: Bytes = {
-            let chunk = chunk.read().await;
-            let block_entities = self.chunk_block_entities(pos, &chunk, &admin_entries);
-            let packet = pumpkin_protocol::client::play::CChunkData::with_extras(
-                &chunk,
+            let mut locked_chunks: Vec<(Vector2<i32>, SyncChunk)> = Vec::with_capacity(5);
+            locked_chunks.push((pos, chunk.clone()));
+            for npos in [
+                Vector2::new(pos.x - 1, pos.z),
+                Vector2::new(pos.x + 1, pos.z),
+                Vector2::new(pos.x, pos.z - 1),
+                Vector2::new(pos.x, pos.z + 1),
+            ] {
+                if let Some(entry) = self.level.try_get_chunk(npos) {
+                    locked_chunks.push((npos, entry.value().clone()));
+                }
+            }
+            locked_chunks.sort_by_key(|(p, _)| (p.x, p.z));
+            let mut guards = Vec::with_capacity(locked_chunks.len());
+            for (p, arc) in &locked_chunks {
+                guards.push((*p, arc.read().await));
+            }
+            let get_chunk = |target: Vector2<i32>| -> Option<&ChunkData> {
+                guards.iter().find(|(p, _)| *p == target).map(|(_, g)| &**g)
+            };
+            let center = get_chunk(pos)?;
+            let neighbors = pumpkin_protocol::client::play::ChunkLightNeighbors {
+                west: get_chunk(Vector2::new(pos.x - 1, pos.z)),
+                east: get_chunk(Vector2::new(pos.x + 1, pos.z)),
+                north: get_chunk(Vector2::new(pos.x, pos.z - 1)),
+                south: get_chunk(Vector2::new(pos.x, pos.z + 1)),
+            };
+            let block_entities = self.chunk_block_entities(pos, center, &admin_entries);
+            let packet = pumpkin_protocol::client::play::CChunkData::with_extras_and_neighbors(
+                center,
                 biomes.as_ref().map(|b| &b[..]),
                 &block_entities,
+                neighbors,
             );
             let mut buf = Vec::new();
             if let Err(err) = packet.write(&mut buf) {
@@ -2244,7 +2271,41 @@ impl World {
         let new_light_props =
             pumpkin_world::block::registry::get_light_props_by_state_id(block_state_id);
         if old_light_props != new_light_props {
-            self.unsent_light_chunks.lock().await.insert(chunk_pos);
+            let rx = position.0.x.rem_euclid(16);
+            let rz = position.0.z.rem_euclid(16);
+            let mut affected = Vec::with_capacity(5);
+            affected.push(chunk_pos);
+            if rx < 14 {
+                let n = Vector2::new(chunk_pos.x - 1, chunk_pos.z);
+                if self.level.try_get_chunk(n).is_some() {
+                    affected.push(n);
+                }
+            }
+            if rx >= 2 {
+                let n = Vector2::new(chunk_pos.x + 1, chunk_pos.z);
+                if self.level.try_get_chunk(n).is_some() {
+                    affected.push(n);
+                }
+            }
+            if rz < 14 {
+                let n = Vector2::new(chunk_pos.x, chunk_pos.z - 1);
+                if self.level.try_get_chunk(n).is_some() {
+                    affected.push(n);
+                }
+            }
+            if rz >= 2 {
+                let n = Vector2::new(chunk_pos.x, chunk_pos.z + 1);
+                if self.level.try_get_chunk(n).is_some() {
+                    affected.push(n);
+                }
+            }
+            let mut dirty = self.unsent_light_chunks.lock().await;
+            for pos in affected {
+                dirty.insert(pos);
+                if pos != chunk_pos {
+                    self.invalidate_chunk_cache(pos);
+                }
+            }
         }
 
         if let Some(other) = paired

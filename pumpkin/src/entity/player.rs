@@ -1185,27 +1185,23 @@ impl Player {
                 new_world.players.write().await.insert(uuid, self.clone());
                 self.unload_watched_chunks(&current_world).await;
                 let last_pos = self.living_entity.last_pos.load();
-                let death_dimension = self.world().await.dimension_type.name();
-                let death_location = BlockPos(Vector3::new(
-                    last_pos.x.round() as i32,
-                    last_pos.y.round() as i32,
-                    last_pos.z.round() as i32,
-                ));
+                let death_dimension = current_world.dimension_type.name();
+                let death_location = BlockPos::floored(last_pos.x, last_pos.y, last_pos.z);
                 self.client
                     .send_packet_now(&CRespawn::new(
                         (new_world.dimension_type as u8).into(),
                         new_world.dimension_type.name(),
-                        0, // seed
+                        pumpkin_world::biome::hash_seed(new_world.level.seed.0 as i64),
                         self.gamemode.load() as u8,
                         self.gamemode.load() as i8,
                         false,
                         false,
                         Some((death_dimension, death_location)),
                         0.into(),
-                        0.into(),
+                        new_world.sea_level.into(),
                         1,
-                    )).await
-                    ;
+                    ))
+                    .await;
                 self.send_abilities_update().await;
                 self.send_permission_lvl_update().await;
                 self.clone().request_teleport(position, yaw, pitch).await;

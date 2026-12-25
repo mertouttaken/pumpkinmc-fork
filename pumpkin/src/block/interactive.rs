@@ -306,6 +306,31 @@ impl Devices {
             log::error!("Cannot save {FILE}: {e}");
         }
     }
+    pub(crate) fn snapshot_pick(
+        &self,
+        pos: BlockPos,
+        block: &Block,
+        state_id: u16,
+        stack: &mut ItemStack,
+    ) {
+        let entries = self.entries.lock().unwrap();
+        if let Some((kind, contents)) = entries.get(&pos)
+            && kind == block.name
+        {
+            contents.snapshot_for_pick(block, state_id, &mut stack.patch.added);
+            return;
+        }
+        drop(entries);
+        // Even a bee-free beehive with honey > 0 should preserve honey_level on Ctrl+Pick.
+        if matches!(block.name, "beehive" | "bee_nest")
+            && let Some(props) = block.properties(state_id)
+        {
+            let props = props.to_props();
+            if props.iter().any(|(k, v)| k == "honey_level" && v != "0") {
+                copy_state(&mut stack.patch.added, &props, &["honey_level"]);
+            }
+        }
+    }
     pub(crate) fn chunk_entities(
         &self,
         chunk: pumpkin_util::math::vector2::Vector2<i32>,

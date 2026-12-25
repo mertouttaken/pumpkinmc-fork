@@ -88,51 +88,32 @@ fn pack_light_section(slice: &[u8]) -> ([u8; 2048], bool) {
     (packed, any)
 }
 
-pub fn build_chunk_light(
-    chunk: &ChunkData,
-) -> (
-    BitSet,
-    BitSet,
-    BitSet,
-    BitSet,
-    Vec<[u8; 2048]>,
-    Vec<[u8; 2048]>,
-) {
-    // Fast-path for completely empty (homogeneous air) chunks.
-    let mut highest_non_air_sec: Option<usize> = None;
+#[derive(Clone, Copy, Default)]
+pub struct ChunkLightNeighbors<'a> {
+    pub west: Option<&'a ChunkData>,
+    pub east: Option<&'a ChunkData>,
+    pub north: Option<&'a ChunkData>,
+    pub south: Option<&'a ChunkData>,
+}
+
+#[inline]
+fn highest_non_air_section(chunk: &ChunkData) -> Option<usize> {
     for sec in (0..SUBCHUNKS_COUNT).rev() {
         if !matches!(chunk.blocks.subchunk(sec), SubchunkRef::Homogeneous(0)) {
-            highest_non_air_sec = Some(sec);
-            break;
+            return Some(sec);
         }
     }
+    None
+}
 
-    let Some(top_sec) = highest_non_air_sec else {
-        // Every section 0..24 plus above-world section (bit 25) has full sky light; below-world (bit 0) is empty.
-        let mut sky_mask: i64 = 0;
-        let mut sky_sections = Vec::with_capacity(SUBCHUNKS_COUNT + 1);
-        for sec in 0..=SUBCHUNKS_COUNT {
-            sky_mask |= 1i64 << (sec + 1);
-            sky_sections.push([0xFFu8; 2048]);
-        }
-        let empty_sky_mask: i64 = 1i64;
-        let empty_block_mask: i64 = (1i64 << (SUBCHUNKS_COUNT + 2)) - 1;
-        return (
-            BitSet(Box::new([sky_mask])),
-            BitSet(Box::new([0])),
-            BitSet(Box::new([empty_sky_mask])),
-            BitSet(Box::new([empty_block_mask])),
-            sky_sections,
-            Vec::new(),
-        );
-    };
-
-    let top_y = (top_sec + 1) * 16;
-    let mut opacity = vec![0u8; CHUNK_VOLUME];
-    let mut block_light = vec![0u8; CHUNK_VOLUME];
-    let mut block_buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
+fn fill_chunk_opacity_and_emitters(
+    chunk: &ChunkData,
+    top_sec: usize,
+    opacity: &mut [u8],
+    block_light: &mut [u8],
+    block_buckets: &mut [Vec<u32>; 16],
+) -> bool {
     let mut has_any_emitter = false;
-
     for sec in 0..=top_sec {
         let base = sec * SUBCHUNK_VOLUME;
         match chunk.blocks.subchunk(sec) {
@@ -180,12 +161,43 @@ pub fn build_chunk_light(
             }
         }
     }
+    has_any_emitter
+}
 
-    if has_any_emitter {
-        propagate_3d_bfs(&mut block_light, &opacity, &mut block_buckets, WORLD_HEIGHT);
+fn compute_neighbor_block_light(chunk: &ChunkData, top_sec: usize) -> Option<Vec<u8>> {
+    // Quick scan to avoid allocating full arrays for emitter-free neighbor chunks.
+    let mut has_emitter = false;
+    'scan: for sec in 0..=top_sec {
+        match chunk.blocks.subchunk(sec) {
+            SubchunkRef::Homogeneous(0) => {}
+            SubchunkRef::Homogeneous(state) => {
+                if (get_light_props_by_state_id(state) & 0x0F) > 1 {
+                    has_emitter = true;
+                    break 'scan;
+                }
+            }
+            SubchunkRef::Heterogeneous(subchunk) => {
+                for &state in subchunk.iter() {
+                    if state != 0 && (get_light_props_by_state_id(state) & 0x0F) > 1 {
+                        has_emitter = true;
+                        break 'scan;
+                    }
+                }
+            }
+        }
     }
+    if !has_emitter {
+        return None;
+    }
+    let mut opacity = vec![0u8; CHUNK_VOLUME];
+    let mut block_light = vec![0u8; CHUNK_VOLUME];
+    let mut buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
+    fill_chunk_opacity_and_emitters(chunk, top_sec, &mut opacity, &mut block_light, &mut buckets);
+    propagate_3d_bfs(&mut block_light, &opacity, &mut buckets, WORLD_HEIGHT);
+    Some(block_light)
+}
 
-    // Sky light: top-down direct column pass followed by shadow-edge 3D BFS.
+fn compute_chunk_sky_light_base(opacity: &[u8], top_y: usize) -> Vec<u8> {
     let mut sky_light = vec![0u8; top_y * 256];
     for col in 0..256 {
         let mut sky = 15u8;
@@ -204,8 +216,15 @@ pub fn build_chunk_light(
             sky_light[idx] = sky;
         }
     }
+    sky_light
+}
 
-    let mut sky_buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
+fn enqueue_internal_sky_edges(
+    sky_light: &[u8],
+    opacity: &[u8],
+    top_y: usize,
+    sky_buckets: &mut [Vec<u32>; 16],
+) -> bool {
     let mut has_sky_edge = false;
     let top_y_m1 = top_y.saturating_sub(1);
     for y in 0..top_y {
@@ -231,9 +250,269 @@ pub fn build_chunk_light(
             }
         }
     }
-    if has_sky_edge {
-        propagate_3d_bfs(&mut sky_light, &opacity, &mut sky_buckets, top_y);
+    has_sky_edge
+}
+
+fn compute_neighbor_sky_light(chunk: &ChunkData, top_sec: usize) -> Vec<u8> {
+    let top_y = (top_sec + 1) * 16;
+    let mut opacity = vec![0u8; top_y * 256];
+    for sec in 0..=top_sec {
+        let base = sec * SUBCHUNK_VOLUME;
+        match chunk.blocks.subchunk(sec) {
+            SubchunkRef::Homogeneous(0) => {}
+            SubchunkRef::Homogeneous(state) => {
+                let op = get_light_props_by_state_id(state) >> 4;
+                if op > 0 {
+                    opacity[base..base + SUBCHUNK_VOLUME].fill(op);
+                }
+            }
+            SubchunkRef::Heterogeneous(subchunk) => {
+                for (i, &state) in subchunk.iter().enumerate() {
+                    if state != 0 {
+                        let op = get_light_props_by_state_id(state) >> 4;
+                        if op > 0 {
+                            opacity[base + i] = op;
+                        }
+                    }
+                }
+            }
+        }
     }
+    let mut sky_light = compute_chunk_sky_light_base(&opacity, top_y);
+    let mut buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
+    if enqueue_internal_sky_edges(&sky_light, &opacity, top_y, &mut buckets) {
+        propagate_3d_bfs(&mut sky_light, &opacity, &mut buckets, top_y);
+    }
+    sky_light
+}
+
+#[inline]
+fn seed_border_cell(
+    light: &mut [u8],
+    opacity: &[u8],
+    buckets: &mut [Vec<u32>; 16],
+    dst_idx: usize,
+    edge_lvl: u8,
+) -> bool {
+    if edge_lvl <= 1 {
+        return false;
+    }
+    let op = opacity[dst_idx];
+    if op >= 15 {
+        return false;
+    }
+    let cost = op.max(1);
+    if edge_lvl <= cost {
+        return false;
+    }
+    let next = edge_lvl - cost;
+    if next > light[dst_idx] {
+        light[dst_idx] = next;
+        if next > 1 {
+            buckets[usize::from(next)].push(dst_idx as u32);
+        }
+        return true;
+    }
+    false
+}
+
+fn seed_cardinal_border(
+    light: &mut [u8],
+    opacity: &[u8],
+    buckets: &mut [Vec<u32>; 16],
+    side: usize,
+    max_y: usize,
+    mut sample_edge: impl FnMut(usize, usize) -> u8,
+) -> bool {
+    let mut seeded = false;
+    for y in 0..max_y {
+        let y_off = y << 8;
+        match side {
+            // West neighbor (x=15) -> center (x=0)
+            0 => {
+                for z in 0..16 {
+                    let edge = sample_edge(y, (z << 4) | 15);
+                    if seed_border_cell(light, opacity, buckets, y_off | (z << 4), edge) {
+                        seeded = true;
+                    }
+                }
+            }
+            // East neighbor (x=0) -> center (x=15)
+            1 => {
+                for z in 0..16 {
+                    let edge = sample_edge(y, z << 4);
+                    if seed_border_cell(light, opacity, buckets, y_off | (z << 4) | 15, edge) {
+                        seeded = true;
+                    }
+                }
+            }
+            // North neighbor (z=15) -> center (z=0)
+            2 => {
+                for x in 0..16 {
+                    let edge = sample_edge(y, (15 << 4) | x);
+                    if seed_border_cell(light, opacity, buckets, y_off | x, edge) {
+                        seeded = true;
+                    }
+                }
+            }
+            // South neighbor (z=0) -> center (z=15)
+            _ => {
+                for x in 0..16 {
+                    let edge = sample_edge(y, x);
+                    if seed_border_cell(light, opacity, buckets, y_off | (15 << 4) | x, edge) {
+                        seeded = true;
+                    }
+                }
+            }
+        }
+    }
+    seeded
+}
+
+pub fn build_chunk_light(
+    chunk: &ChunkData,
+) -> (
+    BitSet,
+    BitSet,
+    BitSet,
+    BitSet,
+    Vec<[u8; 2048]>,
+    Vec<[u8; 2048]>,
+) {
+    build_chunk_light_with_neighbors(chunk, ChunkLightNeighbors::default())
+}
+
+pub fn build_chunk_light_with_neighbors(
+    chunk: &ChunkData,
+    neighbors: ChunkLightNeighbors<'_>,
+) -> (
+    BitSet,
+    BitSet,
+    BitSet,
+    BitSet,
+    Vec<[u8; 2048]>,
+    Vec<[u8; 2048]>,
+) {
+    let highest_non_air_sec = highest_non_air_section(chunk);
+    let neighbor_list = [
+        neighbors.west,
+        neighbors.east,
+        neighbors.north,
+        neighbors.south,
+    ];
+    let neighbor_tops: [Option<usize>; 4] =
+        std::array::from_fn(|i| neighbor_list[i].and_then(highest_non_air_section));
+    let neighbor_block_lights: [Option<Vec<u8>>; 4] = std::array::from_fn(|i| {
+        let n = neighbor_list[i]?;
+        let top = neighbor_tops[i]?;
+        compute_neighbor_block_light(n, top)
+    });
+    let has_neighbor_block_light = neighbor_block_lights.iter().any(Option::is_some);
+
+    // Fast-path for completely empty (homogeneous air) chunks with no neighbor block light bleed.
+    if highest_non_air_sec.is_none() && !has_neighbor_block_light {
+        // Every section 0..24 plus above-world section (bit 25) has full sky light; below-world (bit 0) is empty.
+        let mut sky_mask: i64 = 0;
+        let mut sky_sections = Vec::with_capacity(SUBCHUNKS_COUNT + 1);
+        for sec in 0..=SUBCHUNKS_COUNT {
+            sky_mask |= 1i64 << (sec + 1);
+            sky_sections.push([0xFFu8; 2048]);
+        }
+        let empty_sky_mask: i64 = 1i64;
+        let empty_block_mask: i64 = (1i64 << (SUBCHUNKS_COUNT + 2)) - 1;
+        return (
+            BitSet(Box::new([sky_mask])),
+            BitSet(Box::new([0])),
+            BitSet(Box::new([empty_sky_mask])),
+            BitSet(Box::new([empty_block_mask])),
+            sky_sections,
+            Vec::new(),
+        );
+    }
+
+    let mut opacity = vec![0u8; CHUNK_VOLUME];
+    let mut block_light = vec![0u8; CHUNK_VOLUME];
+    let mut block_buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
+    let mut has_any_emitter = if let Some(top_sec) = highest_non_air_sec {
+        fill_chunk_opacity_and_emitters(
+            chunk,
+            top_sec,
+            &mut opacity,
+            &mut block_light,
+            &mut block_buckets,
+        )
+    } else {
+        false
+    };
+
+    for (side, n_light) in neighbor_block_lights.iter().enumerate() {
+        if let Some(n_light) = n_light {
+            if seed_cardinal_border(
+                &mut block_light,
+                &opacity,
+                &mut block_buckets,
+                side,
+                WORLD_HEIGHT,
+                |y, col| n_light[(y << 8) | col],
+            ) {
+                has_any_emitter = true;
+            }
+        }
+    }
+
+    if has_any_emitter {
+        propagate_3d_bfs(&mut block_light, &opacity, &mut block_buckets, WORLD_HEIGHT);
+    }
+
+    let sky_light = highest_non_air_sec.map(|top_sec| {
+        let top_y = (top_sec + 1) * 16;
+        let mut sky_light = compute_chunk_sky_light_base(&opacity, top_y);
+        let mut sky_buckets: [Vec<u32>; 16] = std::array::from_fn(|_| Vec::new());
+        let mut has_sky_edge =
+            enqueue_internal_sky_edges(&sky_light, &opacity, top_y, &mut sky_buckets);
+
+        for side in 0..4 {
+            let Some(n) = neighbor_list[side] else {
+                continue;
+            };
+            let seeded = if let Some(n_top_sec) = neighbor_tops[side] {
+                let n_top_y = (n_top_sec + 1) * 16;
+                let n_sky = compute_neighbor_sky_light(n, n_top_sec);
+                seed_cardinal_border(
+                    &mut sky_light,
+                    &opacity,
+                    &mut sky_buckets,
+                    side,
+                    top_y,
+                    |y, col| {
+                        if y < n_top_y {
+                            n_sky[(y << 8) | col]
+                        } else {
+                            15
+                        }
+                    },
+                )
+            } else {
+                // Empty neighbor chunk has full sky light (15) on every border cell.
+                seed_cardinal_border(
+                    &mut sky_light,
+                    &opacity,
+                    &mut sky_buckets,
+                    side,
+                    top_y,
+                    |_, _| 15,
+                )
+            };
+            if seeded {
+                has_sky_edge = true;
+            }
+        }
+
+        if has_sky_edge {
+            propagate_3d_bfs(&mut sky_light, &opacity, &mut sky_buckets, top_y);
+        }
+        (top_sec, sky_light)
+    });
 
     let mut sky_sections = Vec::with_capacity(SUBCHUNKS_COUNT + 1);
     let mut block_sections = Vec::with_capacity(SUBCHUNKS_COUNT);
@@ -245,9 +524,11 @@ pub fn build_chunk_light(
 
     for section_idx in 0..SUBCHUNKS_COUNT {
         let bit = 1i64 << (section_idx + 1);
-        if section_idx <= top_sec {
+        if let Some((top_sec, ref sky_arr)) = sky_light
+            && section_idx <= top_sec
+        {
             let base = section_idx * SUBCHUNK_VOLUME;
-            let (sky, has_sky) = pack_light_section(&sky_light[base..base + SUBCHUNK_VOLUME]);
+            let (sky, has_sky) = pack_light_section(&sky_arr[base..base + SUBCHUNK_VOLUME]);
             if has_sky {
                 sky_mask |= bit;
                 sky_sections.push(sky);
@@ -290,6 +571,13 @@ pub fn build_chunk_light(
 }
 
 pub fn chunk_light_packet(chunk: &ChunkData) -> CLightUpdate {
+    chunk_light_packet_with_neighbors(chunk, ChunkLightNeighbors::default())
+}
+
+pub fn chunk_light_packet_with_neighbors(
+    chunk: &ChunkData,
+    neighbors: ChunkLightNeighbors<'_>,
+) -> CLightUpdate {
     let (
         sky_light_mask,
         block_light_mask,
@@ -297,7 +585,7 @@ pub fn chunk_light_packet(chunk: &ChunkData) -> CLightUpdate {
         empty_block_light_mask,
         sky_updates,
         block_updates,
-    ) = build_chunk_light(chunk);
+    ) = build_chunk_light_with_neighbors(chunk, neighbors);
     CLightUpdate {
         chunk_x: chunk.position.x.into(),
         chunk_z: chunk.position.z.into(),
@@ -315,6 +603,7 @@ pub struct CChunkData<'a> {
     pub chunk: &'a ChunkData,
     pub biomes: Option<&'a [i32]>,
     pub block_entities: &'a [ChunkBlockEntity],
+    pub neighbors: ChunkLightNeighbors<'a>,
 }
 
 impl<'a> CChunkData<'a> {
@@ -323,6 +612,7 @@ impl<'a> CChunkData<'a> {
             chunk,
             biomes: None,
             block_entities: &[],
+            neighbors: ChunkLightNeighbors::default(),
         }
     }
 
@@ -335,6 +625,21 @@ impl<'a> CChunkData<'a> {
             chunk,
             biomes,
             block_entities,
+            neighbors: ChunkLightNeighbors::default(),
+        }
+    }
+
+    pub fn with_extras_and_neighbors(
+        chunk: &'a ChunkData,
+        biomes: Option<&'a [i32]>,
+        block_entities: &'a [ChunkBlockEntity],
+        neighbors: ChunkLightNeighbors<'a>,
+    ) -> Self {
+        Self {
+            chunk,
+            biomes,
+            block_entities,
+            neighbors,
         }
     }
 }
@@ -504,7 +809,7 @@ impl ClientPacket for CChunkData<'_> {
             empty_block_light_mask,
             sky_sections,
             block_sections,
-        ) = build_chunk_light(self.chunk);
+        ) = build_chunk_light_with_neighbors(self.chunk, self.neighbors);
 
         write.write_bitset(&sky_light_mask)?;
         write.write_bitset(&block_light_mask)?;

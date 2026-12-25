@@ -236,6 +236,27 @@ impl Brush {
         tag.put("item", NbtTag::Compound(NbtCompound::new()));
         tag
     }
+
+    pub(crate) fn pick_nbt(&self) -> Option<NbtCompound> {
+        if self.loot_table.is_none() && self.loot_seed.is_none() && self.item.is_none() {
+            return None;
+        }
+        let mut tag = NbtCompound::new();
+        tag.put_string("id", "minecraft:brushable_block".into());
+        if let Some(table) = &self.loot_table {
+            tag.put_string("LootTable", table.clone());
+        }
+        if let Some(seed) = self.loot_seed {
+            tag.put_long("LootTableSeed", seed);
+        }
+        if let Some(stack) = self.item.as_ref().and_then(Stack::get) {
+            let mut item = NbtCompound::new();
+            item.put_string("id", format!("minecraft:{}", stack.item.registry_key));
+            item.put_int("count", i32::from(stack.item_count.max(1)));
+            tag.put("item", NbtTag::Compound(item));
+        }
+        Some(tag)
+    }
 }
 
 pub(crate) struct StrokeOutcome {

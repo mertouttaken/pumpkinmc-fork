@@ -275,4 +275,58 @@ impl Contents {
     pub(crate) fn has_data(&self) -> bool {
         !self.bees.is_empty() || !self.copied.is_empty() || self.brush.is_some()
     }
+
+    pub(crate) fn snapshot_for_pick(
+        &self,
+        block: &pumpkin_data::block::Block,
+        state_id: u16,
+        out: &mut Components,
+    ) {
+        for (key, data) in &self.copied {
+            if !out.iter().any(|(k, _)| k == key) {
+                out.push((*key, data.clone()));
+            }
+        }
+        if matches!(block.name, "beehive" | "bee_nest") {
+            if !self.bees.is_empty() && !out.iter().any(|(k, _)| *k == 64) {
+                let mut bytes = vec![self.bees.len() as u8];
+                let mut ok = true;
+                for bee in &self.bees {
+                    let data = Nbt::new(String::new(), bee.tag()).write_unnamed();
+                    if data.len() > 65536 {
+                        ok = false;
+                        break;
+                    }
+                    bytes.extend_from_slice(&data);
+                    put(&mut bytes, bee.elapsed);
+                    put(
+                        &mut bytes,
+                        bee.elapsed
+                            .saturating_add(bee.remaining)
+                            .min(i32::MAX as u32),
+                    );
+                }
+                if ok {
+                    out.push((64, bytes));
+                }
+            }
+            if !out.iter().any(|(k, _)| *k == 63)
+                && let Some(props) = block.properties(state_id)
+            {
+                let props = props.to_props();
+                if props.iter().any(|(k, v)| k == "honey_level" && v != "0") {
+                    copy_state(out, &props, &["honey_level"]);
+                }
+            }
+        }
+        if matches!(block.name, "suspicious_sand" | "suspicious_gravel")
+            && !out.iter().any(|(k, _)| *k == 49)
+            && let Some(tag) = self.brush.as_ref().and_then(|b| b.pick_nbt())
+        {
+            let bytes = Nbt::new(String::new(), tag).write_unnamed().to_vec();
+            if bytes.len() <= 65536 {
+                out.push((49, bytes));
+            }
+        }
+    }
 }

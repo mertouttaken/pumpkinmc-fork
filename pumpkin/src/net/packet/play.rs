@@ -475,7 +475,7 @@ impl Player {
         }
 
         let world = self.world().await;
-        let Ok(block) = world.get_block(&pick_item.pos).await else {
+        let Ok((block, block_state)) = world.get_block_and_block_state(&pick_item.pos).await else {
             return;
         };
 
@@ -484,24 +484,36 @@ impl Player {
             return;
         }
 
-        if pick_item.include_data
-            && self.gamemode.load() == GameMode::Creative
-            && block.name == "spawner"
-        {
-            let name = world
-                .spawners
-                .lock()
-                .await
-                .get(&pick_item.pos)
-                .map(|s| s.kind.clone());
-            if let Some(name) = name {
-                let mut stack = ItemStack::new(1, Item::SPAWNER);
-                stack
-                    .patch
-                    .added
-                    .push((6, crate::net::menus::plain_text(&format!("{name} Spawner"))));
-                self.pick_stack(stack).await;
-                return;
+        if pick_item.include_data && self.gamemode.load() == GameMode::Creative {
+            if block.name == "spawner" {
+                let name = world
+                    .spawners
+                    .lock()
+                    .await
+                    .get(&pick_item.pos)
+                    .map(|s| s.kind.clone());
+                if let Some(name) = name {
+                    let mut stack = ItemStack::new(1, Item::SPAWNER);
+                    stack
+                        .patch
+                        .added
+                        .push((6, crate::net::menus::plain_text(&format!("{name} Spawner"))));
+                    self.pick_stack(stack).await;
+                    return;
+                }
+            }
+            if let Some(item) = Item::from_id(block.item_id) {
+                let mut stack = ItemStack::new(1, item);
+                if let Some(items) = world.snapshot_storage_for_pick(pick_item.pos, &block).await {
+                    crate::net::workstations::pack(&mut stack, 62, &items);
+                }
+                world
+                    .devices
+                    .snapshot_pick(pick_item.pos, &block, block_state.id, &mut stack);
+                if !stack.patch.added.is_empty() {
+                    self.pick_stack(stack).await;
+                    return;
+                }
             }
         }
         self.pick_inventory_item(block.item_id).await;
@@ -2475,12 +2487,9 @@ impl Player {
                 return Ok(false);
             };
             let is_shulker = block.name.ends_with("shulker_box");
-            let shulker_items = if is_shulker {
-                crate::net::workstations::unpack(stack, 62, 27)
-            } else {
-                None
-            };
-            let reserved = if contents.has_data() || is_shulker {
+            let packed_items = crate::block::storage::container_slot_limit(block.name)
+                .and_then(|limit| crate::net::workstations::unpack(stack, 62, limit));
+            let reserved = if contents.has_data() || is_shulker || packed_items.is_some() {
                 let current = world.get_block_state(&final_block_pos).await?;
                 if !current.replaceable || !self.consume_one(slot_id, stack, None).await {
                     return Ok(false);
@@ -2540,20 +2549,29 @@ impl Player {
                     .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
                     .await;
             }
-            if is_shulker
+            if (is_shulker || packed_items.is_some())
                 && let Some(id) = world.ensure_storage(final_block_pos, &block).await
-                && let Some(items) = shulker_items
-                && let Some(menu) = world
+                && let Some(items) = packed_items
+                && let Some((menu, second_half)) = world
                     .open_containers
                     .read()
                     .await
                     .get(&id)
-                    .map(|v| v.contents())
+                    .map(|v| (v.contents(), v.second == Some(final_block_pos)))
             {
-                let mut menu = menu.lock().await;
-                for (slot, s) in menu.all_slots().into_iter().zip(items) {
-                    *slot = s;
+                {
+                    let mut menu = menu.lock().await;
+                    let all_slots = menu.all_slots();
+                    let start = if second_half && all_slots.len() >= 54 {
+                        27
+                    } else {
+                        0
+                    };
+                    for (slot, s) in all_slots.into_iter().skip(start).zip(items) {
+                        *slot = s;
+                    }
                 }
+                world.update_neighbors(&final_block_pos, None).await;
             }
             if matches!(block.name, "hopper" | "chest" | "trapped_chest") {
                 world.ensure_storage(final_block_pos, &block).await;

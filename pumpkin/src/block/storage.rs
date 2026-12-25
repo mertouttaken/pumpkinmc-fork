@@ -136,7 +136,48 @@ impl Transfer {
     }
 }
 
+pub(crate) fn container_slot_limit(name: &str) -> Option<u8> {
+    if name.ends_with("shulker_box") {
+        return Some(27);
+    }
+    Some(match name {
+        "chest" | "trapped_chest" | "barrel" => 27,
+        "dispenser" | "dropper" | "crafter" => 9,
+        "hopper" | "brewing_stand" => 5,
+        "furnace" | "smoker" | "blast_furnace" => 3,
+        _ => return None,
+    })
+}
+
 impl World {
+    pub(crate) async fn snapshot_storage_for_pick(
+        &self,
+        pos: BlockPos,
+        b: &Block,
+    ) -> Option<Vec<Option<ItemStack>>> {
+        let limit = usize::from(container_slot_limit(b.name)?);
+        let (storage, second_half) = {
+            let all = self.open_containers.read().await;
+            let view = all
+                .values()
+                .find(|c| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))?;
+            (view.contents(), view.second == Some(pos))
+        };
+        let mut guard = storage.lock().await;
+        let all_slots = guard.all_slots();
+        let start = if second_half && all_slots.len() >= 54 {
+            27
+        } else {
+            0
+        };
+        let end = (start + limit).min(all_slots.len());
+        let items: Vec<Option<ItemStack>> = all_slots[start..end]
+            .iter()
+            .map(|slot| slot.as_ref().cloned())
+            .collect();
+        items.iter().any(Option::is_some).then_some(items)
+    }
+
     pub async fn ensure_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) -> Option<u64> {
         // Fast path under shared read lock so active hoppers avoid taking exclusive write locks.
         if let Some(id) = self
@@ -198,6 +239,13 @@ impl World {
             all.insert(
                 id,
                 OpenContainer::restored(Crafter::default(), pos, b.clone()),
+            );
+            return Some(id);
+        }
+        if b.name == "brewing_stand" {
+            all.insert(
+                id,
+                OpenContainer::restored(pumpkin_inventory::BrewingStand::default(), pos, b.clone()),
             );
             return Some(id);
         }

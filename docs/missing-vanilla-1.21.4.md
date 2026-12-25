@@ -30,6 +30,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 10 | Enchantments, projectiles and dispensers | Implemented for Skyblock, gameplay verification pending |
 | 11 | Bees, archaeology and block drops | Implemented for Skyblock, independent review and gameplay verification pending |
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
+| 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 
 ### Remaining work after the first review
 
@@ -151,7 +152,19 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 - **Allay thrown deliveries:** `pumpkin/src/entity/item.rs` (`ItemEntity::throw_stack`) and `pumpkin/src/entity/special.rs` launch the carried stack toward the owner with an aimed arc, play `EntityAllayItemThrown`, and apply a 60-tick pickup cooldown (`special.timer = 60`) so the Allay does not immediately re-collect its own thrown item.
 - **Verification & limits:** `cargo check --offline -p pumpkin -j 3` (only pre-existing `tauri-winres` manifest warning), `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check natural lightning in dry/snowy vs plains biomes, saddled/baby pig and villager lightning conversions, Guardian/Elder beam damage across difficulties with armor and shields, full Sniffer dig animation/cooldown/interruption, and Allay thrown delivery arc and pickup cooldown.
 
-Heavy Core acquisition remains a separate Skyblock design decision. Trial Chambers are excluded.
+#### Phase 13 — Skyblock engine polish (lighting, pick-block NBT, world transfer and Heavy Core)
+
+- [x] Propagate cross-chunk border light bleed (block light and sky light) across loaded cardinal neighbors.
+- [x] Support Creative Ctrl+Middle-Click block entity data copying and round-trip placement for containers, hives, decorated pots, brushable blocks and copied-component blocks.
+- [x] Align `teleport_world` `CRespawn` coordinate flooring, dimension, hashed seed and sea level with `respawn_player`.
+- [x] Provide configurable Skyblock Heavy Core acquisition from player-killed Breeze mobs (`survival.skyblock_heavy_core_breeze_chance`, default `0.075`).
+
+**Implementation and self-review notes**
+
+- **Cross-chunk border light bleed:** `pumpkin-protocol/src/client/play/chunk_data.rs` adds `ChunkLightNeighbors`, `build_chunk_light_with_neighbors`, `chunk_light_packet_with_neighbors` and `CChunkData::with_extras_and_neighbors`. Empty void chunks without neighbor emitters retain the zero-BFS fast-path, while adjacent emitters or sky-lit borders seed cardinal chunk edges before 3D BFS. `pumpkin/src/world/mod.rs` and `pumpkin/src/net/world_admin.rs` lock the center chunk and loaded cardinal neighbors in strictly sorted `(x, z)` order via non-loading `try_get_chunk` to prevent lock-order deadlocks and accidental chunk loads; block edits within 14 blocks of a chunk border dirty affected loaded neighbors and invalidate their cached chunk packets.
+- **Creative pick-block & round-trip placement:** `pumpkin/src/net/packet/play.rs` (`handle_pick_item_from_block` with `include_data == true` in Creative) copies container contents (component `62`, slicing only the clicked half of double chests), hive bees (component `64`, non-destructively) + `honey_level` (component `63`), brushable block NBT (component `49`) and `world.devices` copied components (`pot_decorations`, `banner_patterns`, names, etc.). `run_is_block_place` reserves and unpacks component `62` for all container blocks (writing only the newly placed half's slot range on double-chest joins) and refreshes neighbor comparators.
+- **World transfer & Heavy Core:** `pumpkin/src/entity/player.rs` (`teleport_world`) now uses `BlockPos::floored`, `current_world.dimension_type.name()`, `biome::hash_seed` and `new_world.sea_level`. `pumpkin-config/src/lib.rs` and `pumpkin/src/entity/mob/drops.rs` add `survival.skyblock_heavy_core_breeze_chance` (default `0.075`, scales `+0.01 * looting`, set `0.0` to disable) so Skyblock players can craft the Mace without Trial Chambers.
+- **Verification & limits:** `cargo check --offline -p pumpkin -j 3`, `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check torches and roof overhangs across chunk seams, Creative Ctrl+Pick + placement of full chests (including next to an existing single chest), hives, decorated pots, suspicious sand, Breeze Heavy Core drops and world transfer at negative coordinates.
 
 ### Phase 1 implementation and verification scope
 
