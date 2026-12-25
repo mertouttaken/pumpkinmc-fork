@@ -1,64 +1,71 @@
-# Pumpkin 1.21.4 sunucu ayarları
+# Pumpkin 1.21.4 Server Settings
 
-[Örnek TOML](features-example.toml) içindeki bölümleri sunucunun `config/features.toml` dosyasında düzenle. Aynı başlığı iki kez ekleme. Ayarlar başlangıçta okunur. 20 TPS hızında 20 tick bir saniye sürer.
+Edit the sections from [features-example.toml](features-example.toml) inside the server's `config/features.toml`. Do not add the same table header twice. Settings are read at startup. At 20 TPS, 20 ticks equal one second.
 
-## Spawner ve mob sınırları
+## Spawners and Mob Limits
 
-`/spawner give Alex zombie 2` çevrimiçi Alex'e iki zombi spawner'ı verir. Yetki seviyesi 2 gerekir. Tek oyuncu, 1–2304 adet ve yaşayan mob kimliği kabul edilir. Tür adı büyük veya küçük harfle ve `minecraft:` ön ekiyle yazılabilir. Envanterde yer yoksa işlem iptal edilir. Eşya türü 1.21.4 item_name bileşeninde taşınır. Yerleştirilen bloklar dünya klasöründeki `pumpkin-spawners-v1.json` dosyasında saklanır. Yedek alırken bu dosyayı da kopyala.
+`/spawner give Alex zombie 2` gives online player Alex two zombie spawners. Requires OP level 2. Accepts a single player, count `1–2304` and a living mob ID. Mob names are case-insensitive and may include the `minecraft:` prefix. If the inventory has no space, the action is cancelled. The mob type is carried in the 1.21.4 `item_name` component. Placed spawners are persisted in `pumpkin-spawners-v1.json` inside the world folder; include this file in backups.
 
-Java 1.21.4 JAR içindeki BaseSpawner kurucusundan ve Mojang eşlemelerinden doğrulanan ayarlar aşağıdadır.
+Defaults verified from the Java 1.21.4 JAR `BaseSpawner` constructor and Mojang mappings:
 
-| [spawner] anahtarı | Varsayılan | Uygulama |
-|---|---:|---|
-| MinSpawnDelay | 200 | En düşük bekleme |
-| MaxSpawnDelay | 800 | Üst sınır hariç, eşitse sabit bekleme |
-| SpawnCount | 4 | Tur başına deneme sayısı |
-| MaxNearbyEntities | 6 | Aynı türün yakındaki sayısı |
-| RequiredPlayerRange | 16 | Seyirci olmayan canlı oyuncuya uzaklık, blok |
-| SpawnRange | 4 | Yatay dağılım, blok |
+| `[spawner]` key | Default | Behavior |
+| --- | ---: | --- |
+| `MinSpawnDelay` | 200 | Minimum delay |
+| `MaxSpawnDelay` | 800 | Exclusive upper bound; fixed delay when equal |
+| `SpawnCount` | 4 | Attempts per cycle |
+| `MaxNearbyEntities` | 6 | Nearby count of the same species |
+| `RequiredPlayerRange` | 16 | Distance to a live non-spectator player, in blocks |
+| `SpawnRange` | 4 | Horizontal spread, in blocks |
 
-Yeni spawner 20 tick bekler. Başarı veya yakın çevre sınırında yeni süre seçilir. Başarısız konumlarda sayaç sıfırda kalır. `performance.mob_spawner_tick_rate` varsayılan olarak 1, 0 ile kapalıdır. Işık ve çarpışma kontrolleri yaklaşık çalışır. Trial spawner ve dışarıdan gelen chunk NBT verileri desteklenmez.
+New spawners start with a 20-tick delay. A new delay is rolled on success or when hitting the nearby-entity cap. Failed placements keep the timer at zero. `performance.mob_spawner_tick_rate` defaults to `1` (`0` disables it). Light and collision checks are approximate. Trial spawners and external chunk NBT spawner data are not supported.
 
-`[chunk_mob_limits]` içinde `ZOMBIE = 100` her 16×16 chunk için ayrı hesaplanır. Türü kaldırmak sınırı kaldırır, 0 yeni doğumları engeller. Doğal doğma, spawner, yumurta, çiftleşme ve summon aynı kontrolü kullanır. Başka chunk'tan yürüyen veya kayıttan yüklenen moblar silinmez. Mevcut sayı sınırı geçerse sayı düşünceye kadar yenisi doğmaz.
+In `[chunk_mob_limits]`, `ZOMBIE = 100` is evaluated per 16×16 chunk. Removing a mob type removes its limit; `0` blocks new spawns. Natural spawning, spawners, spawn eggs, breeding and `/summon` all share this check. Mobs walking in from another chunk or loaded from disk are not deleted; if a chunk exceeds its cap, new spawns pause until the count drops.
 
-## Dosya incelemesinden uygulanan ayarlar
+## Settings Applied from Server-Config Review
 
-| Kaynak | Pumpkin karşılığı ve kapsamı |
-|---|---|
-| bukkit.yml | `spawn_limits` dünya başına doğal doğum üst sınırı, `ticks_per` denemeler arası tick, `chunk_gc.period_in_ticks` izlenmeyen chunk'ların kayıt ve temizlik taraması. 0 taramayı durdurur. |
-| spigot.yml | `performance.mob_spawn_range` chunk cinsinden, simülasyon mesafesi ve 8 ile sınırlı. `item_despawn_rate` düşmüş eşya ömrü, `arrow_despawn_rate` ve `trident_despawn_rate` uçuş zaman aşımı. Çarpma sonrası yerdeki ok simülasyonu ayrı bir eksiktir. `merge_radius` yeni düşen eşya ve XP için blok cinsinden. Aynı eşya ve bileşenler yığın sınırına kadar birleşir. |
-| paper.yml | `performance.chunk_tasks_per_tick` oyuncu başına chunk gönderimi ve temizlik turu başına üst sınır. Dünya üretim iş parçacıklarını sınırlamaz. `entity_tracking_range.player_collisions = false` aynı takımdaki oyuncuların temasla itmesini kapatır. Takım kullanan eklentilerle çakışabilir. |
-| tuinity.yml | `max_unacked_chunk_batches` istemci yanıtı gelmeden gönderilebilecek grup sayısı. İstemcinin hız bildirimi ayrıca 1–64 aralığında sınırlanır. |
-| purpur.yml | `piston_push_limit` blok sayısı, `breeding_delay_ticks` çiftleşme sonrası bekleme. |
-| server.properties | `spawn_animals` ve `spawn_monsters` doğal üretimi ayrı açar. Bağlantı, dünya ve kimlik doğrulama değerleri içe aktarılmaz. |
+| Source | Pumpkin Equivalent & Scope |
+| --- | --- |
+| `bukkit.yml` | `spawn_limits` sets per-world natural spawn caps; `ticks_per` sets ticks between attempts; `chunk_gc.period_in_ticks` schedules save/unload scans for unwatched chunks (`0` disables scans). |
+| `spigot.yml` | `performance.mob_spawn_range` in chunks (clamped to simulation distance and 8); `item_despawn_rate` for dropped items; `arrow_despawn_rate` and `trident_despawn_rate` for in-flight timeouts (post-impact grounded arrow simulation is tracked separately); `merge_radius` in blocks for newly dropped items and XP (matching items/components merge up to max stack size). |
+| `paper.yml` | `performance.chunk_tasks_per_tick` caps chunk sends per player and chunk-GC work per cycle (does not limit world-gen threads); `entity_tracking_range.player_collisions = false` disables contact pushing among players on the same team (may conflict with team-based plugins). |
+| `tuinity.yml` | `max_unacked_chunk_batches` caps in-flight chunk batches before client acknowledgment (client batch rate is also clamped to `1–64`). |
+| `purpur.yml` | `piston_push_limit` block count; `breeding_delay_ticks` cooldown after breeding. |
+| `server.properties` | `spawn_animals` and `spawn_monsters` toggle natural spawning separately. Network, world and authentication settings are not imported. |
 
-Doğal doğum bu sürümde yüklü yüzeylerde inek, koyun, domuz, tavuk, zombi, iskelet ve creeper ile sınırlı. Tam biyom dağılımı, blok ışığı ve mağara denemeleri yok. `allow_end` boyut listesini denetler. Çatal yalnızca Overworld dünyasını oluşturur.
+Natural spawning in this build is limited to loaded surfaces for cow, sheep, pig, chicken, zombie, skeleton and creeper. Full biome distribution, block-light checks and cave spawns are not yet implemented. `allow_end` checks the dimension list; this fork only creates the Overworld.
 
-`entity_tracking_range` oyuncu dışındaki varlıkların izlenmesini yatay blok uzaklığı ve izlenen chunk'larla sınırlar. `hysteresis` sınırda tekrarlı kaybolmayı azaltan ek çıkış mesafesidir. `update_interval_ticks` izleyici yenileme aralığıdır. `entity_activation_range` yerdeki hayvan ve hedef kovalayan mobların aktif mesafesidir. 0 sürekli aktiftir. `wake_up_inactive` içindeki every ve for değerleri uzak mobların kaç tick arayla kaç tick çalışacağını belirler.
+`entity_tracking_range` limits non-player entity tracking by horizontal block distance and watched chunks. `hysteresis` adds exit margin to reduce boundary flicker. `update_interval_ticks` sets tracker refresh cadence. `entity_activation_range` sets active distance for ground animals and pursuing mobs (`0` keeps them always active). `wake_up_inactive` (`every` / `for`) controls how often and for how many ticks distant mobs wake.
 
-`hopper.items_per_second = 2.5` 20 TPS'de 8 tick başına bir eşya hedefler. Giriş ve çıkış ayrı hesaplanır. `pickup_interval_ticks` yerdeki eşyaları tarama sıklığıdır. `disable_move_event` aktarım olayını kapatır.
+`hopper.items_per_second = 2.5` targets one item every 8 ticks at 20 TPS (input and output tracked separately). `pickup_interval_ticks` controls ground-item scan cadence. `disable_move_event` disables transfer events.
 
-`[auto_piston]` bölümü redstone gerektirmeden pistonun baktığı blokta büyüyen ekinleri otomatik hasat eder. Vanilla uyumu için `enabled = false` ile başlar. `delay_ticks` (varsayılan 10) hasat gecikmesini, `include_sticky_piston` yapışkan piston desteğini, `disabled_worlds` devre dışı bırakılan dünyaları ve `crops` hasat edilecek blok adlarını (`sugar_cane`, `bamboo`, `cactus`, `melon`, `pumpkin`, `kelp`, `kelp_plant`) belirler.
+`[auto_piston]` automatically harvests crops growing in front of a piston without redstone. Defaults to `enabled = false` for vanilla parity. `delay_ticks` (default `10`) sets harvest delay, `include_sticky_piston` enables sticky pistons, `disabled_worlds` lists excluded worlds and `crops` lists target block names (`sugar_cane`, `bamboo`, `cactus`, `melon`, `pumpkin`, `kelp`, `kelp_plant`).
 
-`[mob_ai]` bölümü gelişmiş mob yapay zekasını ince ayarlar: 3B A* yol bulma (`astar_enabled`, `astar_max_expansions`, `astar_repath_interval_ticks`), uçan/suda yaşayan 3B hareket (`flying_and_aquatic_ai`), özgün düşman mekanikleri (`skeleton_strafing`, `spider_climbing_and_leap`, `enderman_teleport`, `blaze_volley_count`, `boss_and_ghast_griefing`), boss yapay zekası (`boss_ai_enabled`, `warden_sonic_boom`) ve köylü meslek/seviyeli ticaret/raid sistemi (`villager_professions_and_leveling`, `villager_trade_limit`, `raids_enabled`, `raid_waves`).
+`[mob_ai]` tunes advanced mob AI: 3D A* pathfinding (`astar_enabled`, `astar_max_expansions`, `astar_repath_interval_ticks`), flying/aquatic 3D movement (`flying_and_aquatic_ai`), species-specific hostile mechanics (`skeleton_strafing`, `spider_climbing_and_leap`, `enderman_teleport`, `blaze_volley_count`, `boss_and_ghast_griefing`), boss AI (`boss_ai_enabled`, `warden_sonic_boom`) and villager professions/leveled trading (`villager_professions_and_leveling`, `villager_trade_limit`). Village raids are excluded for Skyblock.
 
-`[redstone]` bölümü Comparator, Dispenser, Dropper, Crafter tetikleme gecikmeleri (`dispenser_trigger_delay_ticks`), dağıtıcı TNT/sıvı izinleri (`dispenser_tnt_and_fluids`) ve Slime/Honey piston mekaniklerini (`slime_honey_pistons`) kontrol eder.
+Under `[redstone]`, `dispenser_trigger_delay_ticks` defaults to 4 ticks and applies to [dispensers, droppers and crafters](../pumpkin/src/block/blocks/redstone/dispenser.rs). The [comparator](../pumpkin/src/block/blocks/redstone/comparator.rs) has its own `comparator_enabled` switch and a fixed 2-tick delay. Use `dispenser_tnt_and_fluids` for TNT and fluid actions and `slime_honey_pistons` for slime and honey piston mechanics.
 
-`[world_physics]` bölümü düşen bloklar (`falling_blocks_enabled`, `anvil_fall_damage`), sıvı fiziği (`fluid_flow_enabled`, `infinite_water_sources`, `lava_water_reactions`), ateş yayılımı (`fire_spread_enabled`) ve sürekli Beacon alan etkisini (`beacon_aoe_enabled`, `beacon_pulse_interval_ticks`) yönetir.
+`[world_physics]` manages falling blocks (`falling_blocks_enabled`, `anvil_fall_damage`), fluid physics (`fluid_flow_enabled`, `infinite_water_sources`, `lava_water_reactions`), fire spread (`fire_spread_enabled`) and persistent Beacon AoE (`beacon_aoe_enabled`, `beacon_pulse_interval_ticks`).
 
-`[survival]` bölümü su altı boğulma (`drowning_enabled`), ateş/lav/kamp ateşi/magma (`fire_and_lava_hazards`), toz kar donması (`powder_snow_freezing`), kaktüs/tatlı orman meyvesi (`cactus_and_berry_damage`), blok içi boğulma (`suffocation_damage`), void hasarı (`void_damage_enabled`), kalkan bloklama (`shield_blocking_enabled`), Ölümsüzlük Totemi (`totem_of_undying_enabled`) ve vanilla zırh/toughness formülünü (`vanilla_armor_formula`) ayrı ayrı açıp kapatır.
+`[survival]` individually toggles drowning (`drowning_enabled`), fire/lava/campfire/magma hazards (`fire_and_lava_hazards`), powder snow freezing (`powder_snow_freezing`), cactus/sweet berry damage (`cactus_and_berry_damage`), suffocation (`suffocation_damage`), void damage (`void_damage_enabled`), shield blocking (`shield_blocking_enabled`), Totem of Undying (`totem_of_undying_enabled`), the vanilla armor/toughness formula (`vanilla_armor_formula`) and Skyblock Breeze Heavy Core drops (`skyblock_heavy_core_breeze_chance`, default `0.075`).
 
-`messages` komut, whitelist, ban, IP ban, sürüm, kapasite, kapanma ve yeniden başlatma metinlerini içerir. `{command}`, `{version}` ve `{reason}` alanları otomatik doldurulur. Whitelist başlangıçta kapalıdır. `/restart` seviye 4 gerektirir ve aynı programı yeniden başlatır. `save_on_restart` toplu oyuncu kaydını yönetir. Dünya kapanış kaydı her zaman çalışır.
+`[gameplay]`, `[blocks]`, `[entities]`, `[combat]` and `[limits]` add Paper/Purpur-style tuning with vanilla defaults: anvil level cap & break chance, Silk Touch spawners & `spawner_break_xp_enabled`, furnace cook/fuel multipliers, global XP multiplier, Mending ratio, Ender Pearl damage, Chorus Fruit radius, lightning fire, villager restock/demand/golem toggles, TNT/Creeper/End Crystal block damage, copper oxidation, frosted ice melting, sponge limits, campfire cook time, beehive occupant cap, TNT fuse, natural mob equipment & Looting cap, Iron Golem poppy toggle, `spawner_ignore_light_level` & `spawner_mob_xp_enabled`, Sniffer/Allay cooldowns, fishing wait range, hurt invulnerability ticks, crit multiplier, shield disable ticks, sweep attack, firework damage, explosion knockback, per-chunk entity/item caps, max explosion power and `chunk_packet_cache_max_entries`.
 
-## Protokol ve eklenti kapsamı
+`messages` configures text for commands, whitelist checks, bans, IP bans, version mismatches, capacity, shutdown and restarts. Placeholders such as `{command}`, `{version}`, `{reason}` and `{player}` depend on the message.
 
-[Spigot API GitHub arşivi](https://github.com/SpigotMC/Spigot-API) ve [1.21.4 kaynak paketi](https://hub.spigotmc.org/nexus/content/repositories/snapshots/org/spigotmc/spigot-api/1.21.4-R0.1-SNAPSHOT/) ile [Purpur 1.21.4 kaynak ağacı](https://github.com/PurpurMC/Purpur/tree/51aafbc731b33dfebc4b6180970570cfbbd14d3c) incelendi. Spigot 1.21.4-R0.1-20250325.160956-56 içinde üst sınıflar dahil 281 Event.java son ekli dosya, Purpur tarafında 19 doğrudan olay sınıfı görüldü.
+The whitelist is disabled by default. When `[whitelist].enabled` is true, [login](../pumpkin/src/net/mod.rs) checks `players` for a case-insensitive player name or matching UUID. The level 3 `/whitelist` command manages the live list and reloads `[whitelist]` from `config/features.toml` ([vanilla Phase 7](missing-vanilla-1.21.4.md)).
 
-[Oyun olayları](../pumpkin/src/plugin/api/events/gameplay.rs) etkileşim, envanter, hareket, komut, kanal, araç, TNT ve spawner yollarına bağlanır. [Paket olayları](../pumpkin/src/plugin/api/events/network.rs) Play aşamasında gelen ve giden paketleri Rust eklentilerine açar. Java eklentileri doğrudan çalışmaz. İmzalı komutların kriptografik doğrulaması eksik olduğundan gerçek imza taşıyan komutlar kabul edilmez. [234 satırlık paket denetimi](protocol-1.21.4.md) kapsamı ayrı ayrı gösterir.
+The [default command registry](../pumpkin/src/command/commands/mod.rs) assigns `/timings` and `/fill` to OP level 2 and `/stop` to OP level 4. It has no `/restart` command. In the [shutdown path](../pumpkin/src/lib.rs), `performance.save_on_restart` controls bulk player saves only when the restart flag is set. Ordinary shutdown still attempts to save all players.
 
-Mob davranışlarında takip, yakın saldırı, menzilli saldırı, kaçma, yem takibi ve yerel engel aşma geliştirildi. Tam yol arama, özel boss davranışları ve türlere özgü tüm hedef kuralları henüz yok.
+## Protocol and Plugin Coverage
 
-## Kapsam Dışı (Bilinçli Olarak Eklenmeyecekler)
+Reviewed against the [Spigot API GitHub repository](https://github.com/SpigotMC/Spigot-API), the [1.21.4 source snapshot](https://hub.spigotmc.org/nexus/content/repositories/snapshots/org/spigotmc/spigot-api/1.21.4-R0.1-SNAPSHOT/) and the [Purpur 1.21.4 source tree](https://github.com/PurpurMC/Purpur/tree/51aafbc731b33dfebc4b6180970570cfbbd14d3c). Spigot `1.21.4-R0.1-20250325.160956-56` contained 281 `*Event.java` files (including superclasses) and Purpur contained 19 direct event classes.
 
-- **Advancement (İlerleme) sistemi** bu çatalın kapsamı dışındadır ve eklenmeyecektir.
-- **`/execute`, `/fill`, `/clone`, `/data`, `/locate`** komutları bu çatalda bilinçli olarak yer almayacaktır.
+[Gameplay events](../pumpkin/src/plugin/api/events/gameplay.rs) hook into interaction, inventory, movement, command, plugin-channel, vehicle, TNT and spawner paths. [Network events](../pumpkin/src/plugin/api/events/network.rs) expose incoming and outgoing Play packets to Rust plugins. Java plugins do not run natively. In online mode, signed chat and signed command arguments are verified using Mojang `playerCertificateKeys` and RSA-SHA256; unverified or offline chat is sent as `disguised_chat`. See [protocol-1.21.4.md](protocol-1.21.4.md) for the full 234-entry packet audit.
+
+3D A* pathfinding, flying/aquatic 3D movement, boss AI and villager professions are configured under `[mob_ai]` above. Phases 1–5 and 7–13 (including Guardian/Elder Guardian, End Crystal, Allay, Sniffer, Piglin bartering, Charged Creeper heads and Skyblock engine polish) are tracked in [missing-vanilla-1.21.4.md](missing-vanilla-1.21.4.md).
+
+## Out of Scope (Intentionally Excluded)
+
+- **Advancements** (full vanilla advancement catalog), **Phase 6 Trial Chambers**, **Village Raids / Raid Omen** and **Phantom mobs / insomnia spawning** are out of scope for this fork.
+- **Nether & End dimensions / portals** and **world & structure generation** are out of scope.
+- The [vanilla backlog](missing-vanilla-1.21.4.md) excludes `/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`, `/item`, `/loot`, `/recipe`, `/spreadplayers`, `/tag`, `/trigger`, `/attribute`, `/ride`, `/tick` and `/random`.

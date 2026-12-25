@@ -1,116 +1,82 @@
 # Project Memory
 
-## Development workflow
+Historical phase logs and earlier isolated test measurements are archived in [phase history](docs/phase-history.md). For workflow, review checks, language policy and commit/push rules, follow [GEMINI.md](GEMINI.md).
 
-- Work on `master` in the Pumpkin fork. The active base is Minecraft Java Edition 1.21.4, protocol 769.
-- Write commit subjects and descriptions in English. Explain what changed and why.
-- After each phase is fully implemented, request an independent review with gpt-6.2-sol at xhigh reasoning effort. Report findings as YÜKSEK, ORTA or DÜŞÜK, explain the fixes and disclose any remaining risks.
-- Commit each completed phase with an English subject and body, push to origin/master and verify the remote commit ID.
-- Keep runtime worlds, server configuration, build output and local test data outside version control.
+## Active baseline & constraints
 
-## Server changes
+- **Target:** `master` branch of the Pumpkin fork, targeting **Minecraft Java Edition 1.21.4 (protocol 769)**.
+- **Protocol coverage:** **234 wired, 0 partial, 0 missing** across all 7 protocol phases (122/122 baseline rows coded). Reference docs: [protocol audit](docs/protocol-1.21.4.md), [packet phases](docs/packet-phases.md), [runtime settings](docs/settings-1.21.4.md).
+- **Vanilla delivery status:** Vanilla Phases 1–5 and 7–13 (Skyblock scope) are implemented (Phase 6 Trial Chambers skipped), along with Paper/Purpur-style TOML settings, TPS hot-path optimizations and the Spark-style `/timings` profiler; see [missing-vanilla-1.21.4.md](docs/missing-vanilla-1.21.4.md).
+- **Build hygiene:** `cargo check --offline -p pumpkin -j 3` passes with 0 errors and 0 code warnings; the dev profile emits only the pre-existing unused-dependency manifest warning for `tauri-winres` (`pumpkin/Cargo.toml:96`), which the [Windows release build](pumpkin/build.rs) uses to embed the application icon. Report warnings for the build profile actually checked.
+- **Testing boundary:** The owner handles all live gameplay and connection testing. Use compilation, formatting and source review only; keep tests, the server and the game stopped unless explicitly requested.
+- **Version control hygiene:** Keep runtime worlds, server configuration, build output and local test data outside git.
 
-- The player list sends game mode before the listed flag. The Turkish `/tps` command reports completed ticks over the available portion of each time window.
-- Fixed tick deadlines prevent late wakes from accumulating. A long stall resets the schedule to avoid a burst of catch-up ticks.
-- Normal furnaces and smokers save their three inventory slots to `pumpkin-furnaces-v1.json` in the world folder on graceful shutdown. Include it in backups. Smelting progress and crash recovery remain open. See Phase 1 for chest persistence.
-- Soul sand creates upward bubble columns through water sources. Removing support restores the water.
-- Chunk read failures leave unreadable data on disk. Missing and unfinished chunks can still generate. This does not repair damaged files.
-- Joining clients receive the current world border diameter and remaining transition time. Spawn selection respects an explicit height when the player fits. The default placeholder uses the surface.
-- Zombies use gravity and block collision shapes while idle and during pursuit. They can climb one-block steps. Ground mobs also use this movement solver. Flying and aquatic species still need separate movement work.
+## Persistence & sidecar files
 
-## Verification
+Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, `level.dat`, `playerdata/` and `region/` together in world backups.
 
-- Six targeted server tests passed for timing, border transitions, bubbles and zombie collisions. A separate world test passed for chunk generation after read errors.
-- A test client observed a zombie land at Y=186, walk off the platform and land at Y=183. The previous build kept it at Y=189.
-- Other isolated checks covered player listing, furnace inventory restarts, unreadable region preservation, spawn height and joining during a border transition.
+| File / Store | Stored state | Save trigger & notes |
+| --- | --- | --- |
+| `.pumpkin-checkpoints-v1/` | Dual-slot SHA-256 checkpoint store + atomic `session.json` manifest (Rayon-parallel hashing/copying/verification) | Periodic world checkpoints & clean shutdown; replays committed generation on crash recovery. |
+| `level.dat` | World border diameter & remaining transition time, world difficulty (`/difficulty`) | Synced atomic write; remaining border transition resumes on restart. |
+| Player NBT | `walkSpeed` (repairs zero written by older builds), recipe book settings + seen/hidden display IDs (`assets/recipes.json` order), `PlayerProgression`, `PumpkinPendingInputs` (cursor & returnable workstation/merchant inputs) | Synced atomic write; fail-closed on unreadable profiles; failed writes retry from memory. |
+| `pumpkin-furnaces-v1.json` | Block inventories sidecar: furnaces, smokers, blast furnaces (slots, timers, per-recipe XP counts), chests (including chest pairs), barrels, hoppers, brewing stands, dispensers, droppers, crafters (slots 0–8 + disabled-slot flags), shulker boxes (component 62) | Synced atomic write & checkpointed; one-time Java 1.21.4 Anvil import via `PUMPKIN_IMPORT_VANILLA=1`. |
+| `pumpkin-interactive-v1.json` | Interactive devices: hives/bees (full occupant NBT), campfires, conduits, lecterns, decorated pots, brushable blocks, copied block components | Synced atomic write & checkpointed; player-leave checkpoints offloaded via `spawn_blocking`. |
+| `pumpkin-signs.json` | Sign text | World sidecar, checkpointed. |
+| `pumpkin-mobs-v1.json` | Supported animals, armor stands, vehicles | Synced atomic write & checkpointed. |
+| `pumpkin-maps-v1.json` | Map scale, lock state, approximate loaded-chunk colors | World sidecar, checkpointed. |
+| `pumpkin-spawners-v1.json` | `BaseSpawner` state (Java 1.21.4 defaults, initial delay 20 ticks) | Synced atomic write & checkpointed. |
+| `pumpkin-scoreboard-v1.json` | Scoreboard objectives, display slots, scores, teams | Synced atomic write & checkpointed; replayed on join. |
+| `pumpkin-bossbars-v1.json` | Custom bossbars | Synced atomic write & checkpointed. |
+| `pumpkin-admin-v1.json` | World admin blocks and biomes | Synced atomic write & checkpointed. |
+| `pumpkin-beacons-v1.json` | [Beacon positions and primary and optional secondary effects](pumpkin/src/world/beacons.rs) | Synced atomic write when configured beacons change or are removed. |
+| `pumpkin-villagers-v1.json` | [Profession, XP, demand and per-offer use counts](pumpkin/src/entity/mob/villager.rs) by villager UUID | Synced atomic write on trade updates/restocks; fail-closed on unreadable records. Active raids are excluded. |
+| `pumpkin-gamerules-v1.json` | [22 boolean and 5 integer rules](pumpkin/src/world/gamerules.rs), including `mobExplosionDropDecay` and `tntExplosionDropDecay` | Synced atomic write & checkpointed. |
 
-## Entity behavior
+## Current architecture & key invariants
 
-- Zombies, husks, zombie villagers and drowned use a shared melee goal. It filters targets by game mode and health, checks line of sight, scales damage by difficulty and waits 20 ticks between attempts.
-- Ground mobs retain knockback across ticks. Dropped items and experience orbs use gravity and collision checks without step climbing. Species-specific abilities and aquatic navigation are still incomplete.
-- Ten targeted unit tests passed. Isolated Java clients verified repeat damage, upward and horizontal knockback, wall and creative protection, and landings for a cow, pig and skeleton.
+### Networking, login & ticking
+- **Login tags:** Verify login configuration after registry changes. The 1.21.4 core pack requires item, entity type, enchantment and block tags; status ping alone cannot detect missing tags.
+- **Tick scheduling & profiling:** Fixed tick deadlines prevent late wakes from accumulating; a long stall resets the schedule to avoid catch-up bursts. `/tps` reports live tick rates and MSPT; `/timings` (`report`, `entities`, `chunks`, `on`, `off`, `reset`, `save`) provides lock-free 14-phase profiling, 1,200-tick MSPT percentiles (`min/avg/p50/p95/p99/max`), lag spike counters and atomic report export to `timings/`.
+- **Player list & info:** Sends game mode before the listed flag. `CPlayerInfoUpdate` implements all 8 Java 1.21.4 actions (`InitializeChat`, `UpdateLatency` on keep-alive RTT, `UpdateDisplayName`, `UpdateListOrder`, `UpdateHat`, etc.). `CServerData` sends MOTD + raw PNG favicon bytes on join.
+- **Chat & signatures:** `chat_session_update` verifies Mojang `playerCertificateKeys` (online mode via `api.minecraftservices.com/publickeys`, RSA-PKCS1v15-SHA1). Signed chat and signed command arguments verify RSA-PKCS1v15-SHA256 with per-player `LastSeenValidator` (20-slot) and `SignatureCache` (128-entry). Unverified or offline chat uses `CDisguisedChatMessage`. `CPlayerChatMessage` holds the recipient chat lock across enqueue so cache indices match wire order. `CResetChat` is sent during Play→Config reconfiguration.
+- **Plugins & events:** Play packet hooks use the Rust event bus (`Lowest` to `Highest` per phase, preserving ties). Native plugins can append `SessionAction` in blocking `SessionEvent` handlers (match cookies by stage/key, login queries by ID, resource-pack states by UUID; keep payload data out of logs) and call `Player::set_recipe_visible`.
 
-## Follow-up checks
+### Chunks, lighting & world physics
+- **Chunk storage & packets:** Uses real `Single`/`Indirect`/`Direct` block-state palettes, zero-allocation `SubchunkRef`, O(1) `STATE_LUMINANCE` & packed `STATE_LIGHT_PROPS` (opacity + luminance), shared `World::chunk_packet_cache`, async chunk batch queueing, watched-chunk `flush_block_updates`, single player snapshot in `World::tick`, and dirty-row `MapPatch`. Chunk read failures leave unreadable data on disk (missing/unfinished chunks still generate; damaged files are not repaired).
+- **Lighting:** `build_chunk_light_with_neighbors` runs 15-level bucketed 3D BFS sky and block light propagation with **cross-chunk border light bleed** across loaded cardinal neighbors (strictly sorted `(x, z)` chunk read locks, zero-BFS empty-void fast path, empty-section bitmask omission and per-tick batched `CLightUpdate` scoped to players watching modified chunks).
+- **Block, fluid & explosion physics:** `FallingBlockEntity` covers sand, red sand, gravel, dragon egg, suspicious sand/gravel, all 16 concrete powders (water hardening) and anvils (fall damage). Scheduled water/lava flow covers downward flow, horizontal spread, Overworld/Nether lava rules, infinite water sources, source-removal draining, cobblestone/obsidian/stone reactions and bucket pour/scoop. Soul sand creates upward bubble columns through water sources and restores water when support is removed. Explosions sample cover before destroying blocks, separate mob griefing from entity damage and consult `mobExplosionDropDecay` (default `true`) and `tntExplosionDropDecay` (default `false`).
+- **Block loot & furnaces:** `pumpkin-data/build/block.rs` preserves quantity functions, tool predicates, pool conditions and probability data evaluated in `pumpkin/src/block/mod.rs` (alternatives, state-dependent counts, shears, Silk Touch, Fortune, explosion decay). Furnace family (`pumpkin/src/block/blocks/furnace.rs`) supports top input, side fuel, bottom extraction (output prioritized over empty buckets), per-recipe XP rounding and consistent timer/slot snapshots.
+- **Spawn & minecarts:** Spawn selection respects an explicit height when the player fits (default placeholder uses surface). `move_minecart_along_track` is gated by `advanced_config().minecart_improvements` (advertised in `CEnabledFeatures`) and clamps step weight above zero.
 
-- Normal hits on a stationary cow moved it 1.88 blocks by landing in the flat-platform test, down from 2.56. Ground friction is applied on the takeoff tick. This is a local comparison, not a full vanilla parity test.
-- Console say and private messages now log console-originated text. Negative XP additions preserve the sign and cannot reduce XP below zero. The XP conversion test covers all complete level boundaries in the signed point range.
-- The world border saves to level.dat on graceful shutdown. A restart test confirmed that the remaining transition resumes. Scoreboard, custom bossbar and command storage persistence are still outstanding.
-- Reviewed upstream issue pages 1 through 5. Page 5 ended at #4076. Continue with page 6 and check for pagination changes.
-- #4137 runs handlers from Lowest to Highest within each phase, preserving ties. #4283 supports all 20 boat and raft variants and matching mob eggs in Creative. Copying block entity data remains open.
-- Player abilities now load walkSpeed and repair the zero written by older builds. Protocol tests verified default, zero and custom speeds through reconnects.
+### Entities, combat & gameplay rules
+- **Entity IDs & spawning:** `CURRENT_ID` starts at 1 (ID 0 is reserved for `set_entity_link` detach). Entity spawn frames send atomically inside `bundle_delimiter` (`Outgoing::Bundle`). `Entity::play_sound` sends `CEntitySoundEffect` (`i64` seed); detonation plays explosion sound before removing the entity.
+- **Mob movement, AI & limits:** Ground mobs use gravity, single-chunk-lock zero-alloc `Navigator::move_body` physics, one-block step climbing, retained knockback and separate ground pursuit. Dropped items and XP orbs use gravity/collision without step climbing. Lock-free `AtomicBool` fast flags (`has_effects`, `has_leash`, `has_riders`) keep `tracker::active()` synchronous and skip idle mutex locks. Advanced AI options (3D A* pathfinding, flying/aquatic 3D AI, boss AI, Warden sonic boom, villager professions/5-level trades/restock/curing) are configured under `[mob_ai]` in `config/features.toml`. Player contact pushes are disabled by default; entity tracking uses non-player ranges; chunk mob limits and `[limits]` per-chunk entity/item caps gate new spawns without deleting restored/migrating mobs (`ZOMBIE` default: 100/chunk).
+- **Special entities:** Shulkers support shell protection, target tracking, homing projectiles, levitation and relocation. Tamed horses use sneak-interact or mounted inventory (mouse clicks supported). All 20 boat/raft variants and matching Creative mob eggs are supported.
+- **Enchanting & repair:** `pumpkin/src/entity/enchanting/repair.rs` computes both preview and transaction for anvils and grindstones under lock. Tools/armor/movement and combat/projectile enchantments are wired across survival, combat and projectile paths (see `docs/missing-vanilla-1.21.4.md` Phase 2 for remaining limits).
+- **Death, XP & gamerules:** Death scatters inventory/cursor/XP (honoring `keepInventory`, `showDeathMessages`, Binding Curse and Vanishing Curse). Negative XP additions preserve sign and cannot reduce XP below zero. Enforced gamerules include `doDaylightCycle`, `doWeatherCycle` (inverted flag fixed), `doMobSpawning`, `doTileDrops`, `naturalRegeneration`, `doImmediateRespawn`, `doLimitedCrafting`, `fallDamage`, `fireDamage`, `drowningDamage`, `freezeDamage`, `pvp`, `mobExplosionDropDecay` and `tntExplosionDropDecay`.
 
-## Gameplay update
-- Added baseline mob drops and XP, food use, rocket and fishing interactions, selected Java 769 item components, block menus, pressure plates and piston movement.
-- The release built and answered the 1.21.4 status request. The user handles gameplay testing. Avoid running gameplay tests unless necessary or requested.
-- Check phase notes for menu and entity support. Beacon effects, automated processing, advanced piston behavior and full loot conditions still need work. Verify gameplay before claiming vanilla parity.
-- Phase 1 deployed. Sign text is stored in pumpkin-signs.json. Chest pairs and hoppers use the storage sidecar. Gameplay verification remains with the user.
-- Phase 2 adds enchanting, brewing, item effects, bundles, smithing and cartography outputs. See the subsequent map update for scale and lock persistence.
-- Phase 3 adds fishing, arrows, tridents, animal interaction and armor stands. See the subsequent persistence change for supported animals.
+### Menus, commands & hardening
+- **Menus & interactions:** Validate current window, reach and registry identity before menu actions; return cursor and temporary inputs on close; exclude preview slots from saves, transfers and refunds; preserve item component patches. Crafter disabled-slot flags are shared across viewers, hoppers and comparators. Villager trades revalidate shared stock, price, output and count before payment. `SInteract` validates client load, hand range, finite coordinates and spectator state. Spectator camera resets on sneak/input, target loss, death, gamemode change, world transfer and `request_teleport`. `handle_player_action` validates gamemode, worldborder/Y bounds, Creative sequence ack, unbreakable blocks and survival break timing.
+- **OP level 2 commands & editors:** `/timings`, `/enchant`, `/spawnpoint`, `/setworldspawn`, `/fill`, `/spawner give <player> <mob> <count>` (uses item name component to preserve mob on placement), `/scoreboard`, `/team`, `/difficulty`, `/gamerule`, `/title <targets> times <fadeIn> <stay> <fadeOut>`, difficulty updates/locks, NBT tag queries, debug samples, Creative Ctrl+Middle-Click Pick Block NBT copying/placement and admin block editors (also enforce Creative + worldborder/Y checks). Console `say` logs console-originated text.
+- **Concurrency & panic hardening:** Release `World::players`, `Server::worlds`, `command_dispatcher` (clone `CommandTree` in `run_prepared`/`suggest`) and RCON `checkpoint_gate` locks before awaiting packet delivery, command execution or socket I/O. Maintain panic/DoS guards across `Player::tick`, loot tables, `World` neighbor/block/explosion/tick paths, redstone/block chunk boundaries, `net/query.rs`, `Anvil` `Compression::Custom`, `PluginManager`, `entity/tracker.rs`, `net/packet/play.rs`, `Entity::read_nbt`, and double-encryption upgrades.
 
-- Phase 4 release built and answered the Java 1.21.4 status request. Gameplay remains unverified.
-- Verify login configuration after registry changes. The 1.21.4 core pack needs item, entity type and enchantment tags as well as block tags. Status ping alone cannot detect missing tags.
-- Graceful shutdown saves supported animals, stands and vehicles to pumpkin-mobs-v1.json. Back it up with the world. Use sneak-interact or mounted inventory for tamed horses. Horse menus support mouse clicks.
-- The storage round trip passed in an isolated world. Shulker box storage uses component 62 and the furnace sidecar. Bone meal and daylight calculations approximate vanilla. Gameplay is unverified.
-- Shulkers use shell protection, target tracking, homing projectiles, levitation and relocation. Maps sample loaded chunks with approximate colors. Back up pumpkin-maps-v1.json. Isolated save round trip passed for a shulker and locked map.
-- See docs/settings-1.21.4.md for runtime tuning and docs/protocol-1.21.4.md for the 234-entry protocol audit. Play packet hooks use the Rust event bus. Signed command verification and full Spigot compatibility remain incomplete.
-- Use the Java 1.21.4 BaseSpawner defaults. The initial delay is 20 ticks. Back up pumpkin-spawners-v1.json with the world. The level-two command /spawner give <player> <mob> <count> uses an item name component to preserve the mob on placement.
-- Keep player contact pushes disabled by default. Entity tracking uses non-player ranges. Chunk mob limits gate new spawns without deleting restored or migrating mobs. ZOMBIE defaults to 100 per chunk.
-- Use compilation, formatting and source review only. Do not run tests or launch the server. The user handles gameplay testing.
-- Track the original 122 incomplete protocol entries in docs/packet-phases.md and maintain current coverage in docs/protocol-1.21.4.md. Phase 1 wires 16 entries for configuration, movement and initial world state. Phase 2 covers sessions, plugin channels, resource packs and configuration transitions. Phase 3 covers inventory, menus, books and recipes. Phase 4 starts with entity tracking, vehicles and camera control.
-- Ground pursuit uses forward input, acceleration and walking drag separate from knockback. At 20 TPS, ordinary flat-ground zombie pursuit approaches 2.28 blocks per second in the model. No in-game speed measurement was made.
+## Out of scope (do not implement)
 
-## Protocol 769 phase 2
+- **Advancements** (protocol hooks exist for root/NBT sync, but full vanilla advancement catalog is explicitly out of scope).
+- **Nether & End dimensions / portals**, **world & structure generation**, **Phase 6 Trial Chambers**, **Village Raids / Raid Omen** and **Phantom mobs / insomnia spawning**.
+- **Excluded or removed commands:** `/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`, `/item`, `/loot`, `/recipe`, `/spreadplayers`, `/tag`, `/trigger`, `/attribute`, `/ride`, `/tick` and `/random`. See the [default command registry](pumpkin/src/command/commands/mod.rs) and [vanilla scope](docs/missing-vanilla-1.21.4.md).
 
-- The packet audit now lists 149 wired, 26 partial and 59 missing entries. Keep the original 122-row baseline in docs/packet-phases.md.
-- Native plugins can append SessionAction values in blocking SessionEvent handlers. Match cookies by stage and key, login queries by ID and resource-pack states by UUID. Keep payload data out of logs.
-- The user handles gameplay and connection tests. Phase 2 has had source review only for runtime behavior.
+## Open work & unverified items
 
-## Protocol 769 phase 3
+- **Live verification backlog:** Protocol phases 2–7, gameplay phases 1–4, vanilla phases 1–5 & 7–13, cross-chunk 3D BFS lighting, crash recovery (`.pumpkin-checkpoints-v1/`), Java 1.21.4 inventory import (`PUMPKIN_IMPORT_VANILLA=1`), Paper/Purpur TOML sections, TPS optimizations and `/timings` have had compilation, formatting and source review only; runtime gameplay, recovery and connection testing remain with the owner.
+- **Independent review backlog:** Independent `GPT-6.2-sol` (`xhigh`) reviews remain pending for Phases 11–13, the cross-phase optimization audit, the TOML expansion and `/timings`.
+- **Remaining minor technical gaps:**
+  - Command storage persistence; full Spigot Java plugin compatibility; exact vanilla bone meal and indirect skylight/weather Frosted Ice math; villager personal gossip discounts; custom entity NBT in dispensed spawn eggs/aquatic buckets.
+- **Upstream issue tracking:** Reviewed through page 5 (ended at `#4076`); resume at page 6 and check for pagination changes.
 
-- The packet audit lists 175 wired, 16 partial and 43 missing entries. These counts describe source paths. The remaining four phases contain 59 entries.
-- Validate the current window and its reach before processing menu actions. On close, return the cursor and temporary inputs. Keep preview slots out of saves and refunds. Preserve item component patches when moving or dropping stacks.
-- Player NBT stores the four recipe book settings and the seen and hidden display IDs. IDs refer to the order of assets/recipes.json. Native plugins can call Player::set_recipe_visible to hide or restore an entry.
-- The book covers ordinary shaped and shapeless crafting. Trade offers are fixed per menu. Beacon effects apply to the payer for a limited time. Crafter toggles are local to the open menu. See docs/packet-phases.md for remaining gameplay limitations.
+## Verified implementation details
 
-## Protocol 769 phase 4
-
-- The packet audit now lists 192 wired, 12 partial and 30 missing entries. The remaining three phases contain 42 entries.
-- Entity spawn frames send atomically inside `bundle_delimiter` via `Outgoing::Bundle`. `CURRENT_ID` starts at 1 so entity ID 0 remains reserved for `set_entity_link` detach.
-- Spectator camera tracking resets on sneak/input, target loss, death, gamemode change, world transfer and `request_teleport`. `SInteract` validates client load, hand range, finite target coordinates and spectator state before emitting interact events.
-- `Entity::play_sound` sends `CEntitySoundEffect` to tracked viewers (`i64` seed). Detonation plays explosion sound before removing the entity so viewers receive it.
-- `move_minecart_along_track` is gated behind `advanced_config().minecart_improvements` (advertised in `CEnabledFeatures`) and clamps step weight above zero.
-- Phase 4 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
-
-## Protocol 769 phase 5
-
-- The packet audit now lists 205 wired, 5 partial and 24 missing entries. All 17 clientbound config packets are wired; 29 entries remain across phases 6–7.
-- `chat_session_update` verifies Mojang `playerCertificateKeys` (fetched in online mode from `api.minecraftservices.com/publickeys`) using RSA-PKCS1v15-SHA1 over `(uuid || expires_at || public_key_der)`. Signed chat and signed command arguments verify RSA-PKCS1v15-SHA256 against the verified session and per-player `LastSeenValidator` (20-slot ack window) and `SignatureCache` (128-entry cache). Unverified or offline chat uses `CDisguisedChatMessage`.
-- `CPlayerChatMessage` fixes `PreviousMessage` wire encoding (no stray boolean before inline 256-byte signatures) and holds the recipient chat lock across enqueue so cache indices match wire order. `CResetChat` is sent during Play→Config reconfiguration.
-- `CPlayerInfoUpdate` implements all 8 Java 1.21.4 actions (including `InitializeChat`, `UpdateLatency` on keep-alive RTT, `UpdateDisplayName`, `UpdateListOrder`, `UpdateHat`). `CCommands` removes `unimplemented!` and supports `redirect_node`. `Scoreboard` now tracks objectives, display slots, scores (`CResetScore`), teams (`CSetPlayerTeam` all 5 modes) and replays state + `CTabList` + `CCustomChatCompletions` on join.
-- Phase 5 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
-
-## Protocol 769 phase 6
-
-- The packet audit now lists 227 wired, 1 partial and 6 missing entries. Only phase 7 (7 entries) remains.
-- Difficulty updates/locks, NBT tag queries (`block_entity_tag_query` / `entity_tag_query` → `tag_query`), debug sample subscriptions (`debug_sample`) and admin block editors (`set_command_block`, `set_command_minecart`, `set_jigsaw_block`, `jigsaw_generate`, `set_structure_block`) enforce OP level 2 (plus Creative and worldborder/Y checks for block editors).
-- `CChunkData` now writes per-subchunk biomes, block entities and computed sky/block light sections; `CChunksBiomes`, `CLightUpdate` (triggered on luminance changes), `CPlayUpdateTags`, `CPlayPing`↔`PLAY_PONG` RTT matching, `CTickingState`/`CTickingStep` and multi-decoration/patch `CMapPixels` are wired.
-- `handle_player_action` now validates gamemode, worldborder/Y bounds, Creative sequence ack, unbreakable blocks and survival break timing before breaking blocks.
-- Phase 6 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
-
-## Protocol 769 phase 7
-
-- The packet audit now lists 234 wired, 0 partial and 0 missing entries across all 7 phases (122/122 baseline rows coded).
-- `PlayerProgression` stores player statistics (`PumpkinStats`), advancement progress timestamps (`PumpkinAdvancements`) and selected tab (`PumpkinAdvancementTab`) in player NBT and restores them on reconnect.
-- `SClientCommand` action 1 responds with `CAwardStats`; `PLAY_SEEN_ADVANCEMENTS` updates the persisted tab; `CUpdateAdvancements` and `CSelectAdvancementsTab` sync on join; `CServerData` sends MOTD + raw PNG favicon bytes on join; `CSetTitleAnimation` is wired into `/title <targets> times <fadeIn> <stay> <fadeOut>`.
-- Phase 7 passed `cargo check --offline -p pumpkin` (with pre-existing crate warnings) and `rustfmt --edition 2024 --check`. Gameplay and connection testing remain with the user.
-
-## Audit hardening, optimizations, persistence and commands
-
-- Removed duplicate `pub mod` declarations and duplicate `PLUGIN_MANAGER` static from `pumpkin/src/main.rs`, cutting `cargo check` time roughly in half and eliminating split-static risk.
-- Guarded high-risk panic/DoS paths across `Player::tick`, loot tables, `World` neighbor/block/explosion/tick paths, redstone/block chunk boundaries, `net/query.rs`, `Anvil` `Compression::Custom`, `PluginManager`, `entity/tracker.rs`, `net/packet/play.rs`, `Entity::read_nbt`, and double-encryption upgrades; released `World::players` locks before awaiting packet delivery.
-- Implemented real `Single`/`Indirect`/`Direct` chunk block-state palettes, zero-allocation `SubchunkRef` reading, O(1) `STATE_LUMINANCE` table, shared `World::chunk_packet_cache`, async chunk batch queueing, watched-chunk `flush_block_updates`, single player snapshot in `World::tick`, and dirty-row `MapPatch` updates. Eliminated all Rust compiler warnings across workspace crates (`tauri-winres` kept for Windows release `build.rs`).
-- Added atomic sidecar persistence on graceful shutdown for scoreboard (`pumpkin-scoreboard-v1.json`), custom bossbars (`pumpkin-bossbars-v1.json`, replayed on player join), and world admin blocks/biomes (`pumpkin-admin-v1.json`). Include these files in world backups.
-- Added level-two `/scoreboard` (objectives & players) and `/team` (list, add, remove, empty, join, leave, modify) commands backed by `World::scoreboard`. Gameplay verification remains with the user.
-- Upgraded chunk lighting (`build_chunk_light`) to 15-level bucketed 3D BFS sky and block light propagation using a packed O(1) `STATE_LIGHT_PROPS` (opacity + luminance) table, empty-section bitmask omission, and per-tick batched `CLightUpdate` delivery scoped to players watching modified chunks. Cross-chunk border light bleed remains out of scope.
-- Added level-two `/difficulty` (with `level.dat` persistence and live `World::current_difficulty()` wired into spawners and shulkers) and `/gamerule` (20 bool + 5 int vanilla rules persisted atomically to `pumpkin-gamerules-v1.json`, enforcing `doDaylightCycle`, `doWeatherCycle` including fixing the inverted weather cycle flag, `doMobSpawning`, `doTileDrops`, `naturalRegeneration`, `doImmediateRespawn`, `doLimitedCrafting`, and `fallDamage`/`fireDamage`/`drowningDamage`/`freezeDamage`/`pvp`). Gameplay verification remains with the user.
-- Added death inventory/cursor/XP scatter drops (honoring `keepInventory` and `showDeathMessages`), gravity-driven `FallingBlockEntity` physics (sand, red sand, gravel, dragon egg, suspicious sand/gravel, all 16 concrete powders with water hardening, and anvils with fall damage), and scheduled water/lava flow physics (downward flow, horizontal spread, Overworld/Nether lava rules, infinite water source formation, source-removal draining, cobblestone/obsidian/stone reactions, plus world bucket pour/scoop). Gameplay verification remains with the user.
+- **Enchantment levels:** The [slot decoder](pumpkin-protocol/src/codec/slot.rs) accepts levels through 255. The [gameplay reader](pumpkin/src/entity/enchanting.rs) caps them at 10. The [anvil](pumpkin/src/entity/enchanting/repair.rs) applies each enchantment's registry maximum.
+- **Automatic harvesting:** [AutoPistonConfig](pumpkin-config/src/lib.rs) defaults to disabled, with a 10-tick delay and sticky pistons excluded. The earlier local audit observed harvesting enabled with the same delay.
+- **Whitelist:** [Login](pumpkin/src/net/mod.rs) enforces the configured list when enabled. The level 3 `/whitelist` command manages the live list and its section of `config/features.toml`. Reload reads that section again. Existing sessions remain connected.

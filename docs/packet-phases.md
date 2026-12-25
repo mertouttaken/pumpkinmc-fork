@@ -1,228 +1,230 @@
-# Protokol 769 uygulama planı
+# Protocol 769 Implementation Plan
 
-| Faz | Kapsam                                 | Paket |
-| --- | -------------------------------------- | ----- |
-| ✅ 1 | Bağlantı, hareket ve dünya bilgileri   | 16    |
-| ✅ 2 | Oturum, eklentiler ve kaynak paketleri | 21    |
-| ✅ 3 | Envanter, menüler ve tarifler          | 26    |
-| ✅ 4 | Entity, araçlar ve kamera              | 17    |
-| ✅ 5 | Sohbet, TAB ve scoreboard              | 13    |
-| ✅ 6 | Dünya, yönetim ve tanılama             | 22    |
-| ✅ 7 | İstatistikler ve ilerlemeler           | 7     |
+| Phase | Scope | Packets |
+| --- | --- | --- |
+| ✅ 1 | Connection, movement and initial world state | 16 |
+| ✅ 2 | Sessions, plugins and resource packs | 21 |
+| ✅ 3 | Inventory, menus and recipes | 26 |
+| ✅ 4 | Entities, vehicles and camera | 17 |
+| ✅ 5 | Chat, TAB list and scoreboard | 13 |
+| ✅ 6 | World, administration and diagnostics | 22 |
+| ✅ 7 | Statistics and advancements | 7 |
 
-Başlangıç kapsamı [paket denetimindeki](protocol-1.21.4.md) 75 eksik ve 47 kısmi kayıttır. Paketler yön ve aşamaya göre ayrı sayılır. Bir kaydı kapatmak için kodlama veya çözümleme, gerçek gönderim veya işleme yolu ve gerekli durum kontrolleri bulunmalıdır. Derleme, oyun içi doğrulama yerine geçmez.
+The initial baseline consists of 75 missing and 47 partial entries from the [packet audit](protocol-1.21.4.md). Packets are counted separately by direction and stage. Closing an entry requires encoding or decoding, a real send or receive path and the necessary state checks. Compilation does not replace in-game verification.
 
-## Devralacak geliştirici için
+## For the Next Developer
 
-Minecraft Java 1.21.4, protokol 769, dal `master`. Yedi fazın tamamı (122 başlangıç kaydı, toplam 234/234 paket) kodlandı. Kalan eksik veya kısmi kayıt yok.
+Minecraft Java 1.21.4, protocol 769, branch `master`. All seven phases (122 baseline entries, 234/234 packets total) are coded. No missing or partial entries remain.
 
-**Sıradaki adım** — Oyun içi ve bağlantı testleri kullanıcı tarafından yürütülecek; her fazdaki kapsam sınırları aşağıda ayrı ayrı belirtildi.
+**Next step** — Live gameplay and connection tests will be run by the owner; scope limits for each phase are listed below.
 
-Her faz sonunda bu tablodaki durumları ve denetim raporundaki sayıları birlikte güncelle. Başlangıç sütununu koru. Derleme, bağlantı kontrolü ve oyun içi doğrulamayı ayrı belirt. Kullanıcı oyun içi testleri kendisi yapıyor. Çalışma düzeni için [memory.md](../memory.md) dosyasına bak.
+Keep the baseline column intact and report compilation, connection checks and in-game verification separately. The owner handles in-game testing. See [memory.md](../memory.md) and [GEMINI.md](../GEMINI.md) for workflow rules.
 
-## Faz 1 · Bağlantı, hareket ve ilk dünya bilgileri (16)
+**Archive note** — The *"Scope limits"* and *"Verification"* notes under each phase below reflect the state at the time that protocol phase finished (for example, persistent crafter slots, dynamic difficulty, 5-level villager trading and zero compiler warnings were completed in later updates). Refer to [memory.md](../memory.md) and [missing-vanilla-1.21.4.md](missing-vanilla-1.21.4.md) for current gameplay status.
 
-Yapılandırma sorguları tek kullanımlık kimlikle eşleşmeli. Sunulan çekirdek paket doğrulanmalı, oyuncu tercihleri korunmalı ve ilk dünya bilgileri girişte iletilmeli. Hareketin iki bayrağı birbirinden bağımsız işlenmeli.
+## Phase 1 · Connection, Movement and Initial World State (16)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | config | `0x00` | `client_information` | Kısmi | Kodlandı |
-| Sunucuya | config | `0x04` | `keep_alive` | Eksik | Kodlandı |
-| Sunucuya | config | `0x05` | `pong` | Eksik | Kodlandı |
-| Sunucuya | config | `0x07` | `select_known_packs` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x0C` | `client_information` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x1C` | `move_player_pos` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x1D` | `move_player_pos_rot` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x1E` | `move_player_rot` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x1F` | `move_player_status_only` | Kısmi | Kodlandı |
-| İstemciye | config | `0x04` | `keep_alive` | Eksik | Kodlandı |
-| İstemciye | config | `0x05` | `ping` | Eksik | Kodlandı |
-| İstemciye | config | `0x0C` | `update_enabled_features` | Eksik | Kodlandı |
-| İstemciye | play | `0x0B` | `change_difficulty` | Kısmi | Kodlandı |
-| İstemciye | play | `0x59` | `set_chunk_cache_radius` | Eksik | Kodlandı |
-| İstemciye | play | `0x5B` | `set_default_spawn_position` | Eksik | Kodlandı |
-| İstemciye | play | `0x69` | `set_simulation_distance` | Eksik | Kodlandı |
+Configuration queries must match one-time IDs. The offered core pack must be verified, player preferences preserved and initial world state sent on join. Both movement flags must be handled independently.
 
-**Kontrol sonucu** — Release derlemesi ve geçici 1.21.4 sunucusuyla bağlantı kontrolü geçti. Test istemcisi yapılandırma sorgularına yanıt verdi, özellik listesini ve etiketleri doğruladı. Oyun aşamasında görüş mesafesi, simülasyon mesafesi, zorluk ve doğma noktası paketlerini okudu. Dört hareket türünün oyun içi davranışı ve mob hızı ölçülmedi.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | config | `0x00` | `client_information` | Partial | Coded |
+| Serverbound | config | `0x04` | `keep_alive` | Missing | Coded |
+| Serverbound | config | `0x05` | `pong` | Missing | Coded |
+| Serverbound | config | `0x07` | `select_known_packs` | Partial | Coded |
+| Serverbound | play | `0x0C` | `client_information` | Partial | Coded |
+| Serverbound | play | `0x1C` | `move_player_pos` | Partial | Coded |
+| Serverbound | play | `0x1D` | `move_player_pos_rot` | Partial | Coded |
+| Serverbound | play | `0x1E` | `move_player_rot` | Partial | Coded |
+| Serverbound | play | `0x1F` | `move_player_status_only` | Partial | Coded |
+| Clientbound | config | `0x04` | `keep_alive` | Missing | Coded |
+| Clientbound | config | `0x05` | `ping` | Missing | Coded |
+| Clientbound | config | `0x0C` | `update_enabled_features` | Missing | Coded |
+| Clientbound | play | `0x0B` | `change_difficulty` | Partial | Coded |
+| Clientbound | play | `0x59` | `set_chunk_cache_radius` | Missing | Coded |
+| Clientbound | play | `0x5B` | `set_default_spawn_position` | Missing | Coded |
+| Clientbound | play | `0x69` | `set_simulation_distance` | Missing | Coded |
 
-## Faz 2 · Oturum, eklentiler ve kaynak paketleri (21)
+**Check result** — Release build and connection check against a temporary 1.21.4 server passed. The test client answered config queries and verified feature flags and tags. During play, it read view distance, simulation distance, difficulty and spawn position packets. In-game behavior of the four movement packets and mob speed were not measured.
 
-Önce cookie isteklerini aşama ve anahtarla ilişkilendir. Ardından kanal verisi, kaynak paketi UUID ve durum geçişleri, yeniden yapılandırma ve sunucu aktarımını bağla. İstemciden gelen içerikleri günlüklere yazma.
+## Phase 2 · Sessions, Plugins and Resource Packs (21)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | login | `0x02` | `custom_query_answer` | Kısmi | Kodlandı |
-| Sunucuya | login | `0x04` | `cookie_response` | Kısmi | Kodlandı |
-| Sunucuya | config | `0x01` | `cookie_response` | Kısmi | Kodlandı |
-| Sunucuya | config | `0x02` | `custom_payload` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x0E` | `configuration_acknowledged` | Eksik | Kodlandı |
-| Sunucuya | play | `0x13` | `cookie_response` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x2F` | `resource_pack` | Kısmi | Kodlandı |
-| İstemciye | login | `0x05` | `cookie_request` | Kısmi | Kodlandı |
-| İstemciye | config | `0x00` | `cookie_request` | Kısmi | Kodlandı |
-| İstemciye | config | `0x08` | `resource_pack_pop` | Eksik | Kodlandı |
-| İstemciye | config | `0x0A` | `store_cookie` | Kısmi | Kodlandı |
-| İstemciye | config | `0x0B` | `transfer` | Kısmi | Kodlandı |
-| İstemciye | config | `0x0F` | `custom_report_details` | Eksik | Kodlandı |
-| İstemciye | play | `0x16` | `cookie_request` | Kısmi | Kodlandı |
-| İstemciye | play | `0x19` | `custom_payload` | Eksik | Kodlandı |
-| İstemciye | play | `0x4A` | `resource_pack_pop` | Eksik | Kodlandı |
-| İstemciye | play | `0x4B` | `resource_pack_push` | Eksik | Kodlandı |
-| İstemciye | play | `0x70` | `start_configuration` | Eksik | Kodlandı |
-| İstemciye | play | `0x72` | `store_cookie` | Kısmi | Kodlandı |
-| İstemciye | play | `0x81` | `custom_report_details` | Eksik | Kodlandı |
-| İstemciye | play | `0x82` | `server_links` | Kısmi | Kodlandı |
+Correlate cookie requests by stage and key first, then wire plugin payloads, resource-pack UUID/state transitions, reconfiguration and server transfers. Keep client payload contents out of logs.
 
-**Kullanım** — Rust eklentileri giriş ve yapılandırma sırasında [SessionEvent](../pumpkin/src/net/session.rs) olayının engelleyici dinleyicisinde `actions` listesine istek ekleyebilir. Oyun sırasında `Client::play_action`, `push_play_pack` ve `start_configuration` kullanılır. Sunucu bağlantıları etkinse oyuncuya girişte gönderilir. Cookie sınırı 5120 bayttır. Yeniden yapılandırma için bekleyen cookie ve kaynak paketi işlemlerinin tamamlanması gerekir.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | login | `0x02` | `custom_query_answer` | Partial | Coded |
+| Serverbound | login | `0x04` | `cookie_response` | Partial | Coded |
+| Serverbound | config | `0x01` | `cookie_response` | Partial | Coded |
+| Serverbound | config | `0x02` | `custom_payload` | Partial | Coded |
+| Serverbound | play | `0x0E` | `configuration_acknowledged` | Missing | Coded |
+| Serverbound | play | `0x13` | `cookie_response` | Partial | Coded |
+| Serverbound | play | `0x2F` | `resource_pack` | Partial | Coded |
+| Clientbound | login | `0x05` | `cookie_request` | Partial | Coded |
+| Clientbound | config | `0x00` | `cookie_request` | Partial | Coded |
+| Clientbound | config | `0x08` | `resource_pack_pop` | Missing | Coded |
+| Clientbound | config | `0x0A` | `store_cookie` | Partial | Coded |
+| Clientbound | config | `0x0B` | `transfer` | Partial | Coded |
+| Clientbound | config | `0x0F` | `custom_report_details` | Missing | Coded |
+| Clientbound | play | `0x16` | `cookie_request` | Partial | Coded |
+| Clientbound | play | `0x19` | `custom_payload` | Missing | Coded |
+| Clientbound | play | `0x4A` | `resource_pack_pop` | Missing | Coded |
+| Clientbound | play | `0x4B` | `resource_pack_push` | Missing | Coded |
+| Clientbound | play | `0x70` | `start_configuration` | Missing | Coded |
+| Clientbound | play | `0x72` | `store_cookie` | Partial | Coded |
+| Clientbound | play | `0x81` | `custom_report_details` | Missing | Coded |
+| Clientbound | play | `0x82` | `server_links` | Partial | Coded |
 
-**Doğrulama** — `cargo check --offline -p pumpkin` uyarılarla tamamlandı. Değişen Rust dosyalarında `rustfmt --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi kontroller kullanıcıya ait.
+**Usage** — Rust plugins can append requests to `actions` in a blocking [SessionEvent](../pumpkin/src/net/session.rs) handler during login and config. During play, use `Client::play_action`, `push_play_pack` and `start_configuration`. Server links are sent on join when enabled. Cookie size limit is 5120 bytes. Reconfiguration waits for pending cookie and resource-pack operations.
 
-## Faz 3 · Envanter, menüler ve tarifler (26)
+**Verification** — `cargo check --offline -p pumpkin` completed with warnings; `rustfmt --check` passed on changed Rust files. No tests run; connection and gameplay testing belong to the owner.
 
-Pencere kimliği, imleç, sunucu envanteri, kitaplar, iş istasyonları ve tarifler için 26 paket yolu bağlandı. Kod kapsamı oyun içi uyumluluktan ayrı izlenir.
+## Phase 3 · Inventory, Menus and Recipes (26)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | play | `0x02` | `bundle_item_selected` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x0F` | `container_button_click` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x10` | `container_click` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x11` | `container_close` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x12` | `container_slot_state_changed` | Eksik | Kodlandı |
-| Sunucuya | play | `0x16` | `edit_book` | Eksik | Kodlandı |
-| Sunucuya | play | `0x22` | `pick_item_from_block` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x23` | `pick_item_from_entity` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x25` | `place_recipe` | Eksik | Kodlandı |
-| Sunucuya | play | `0x2C` | `recipe_book_change_settings` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x2D` | `recipe_book_seen_recipe` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x2E` | `rename_item` | Eksik | Kodlandı |
-| Sunucuya | play | `0x31` | `select_trade` | Eksik | Kodlandı |
-| Sunucuya | play | `0x32` | `set_beacon` | Eksik | Kodlandı |
-| Sunucuya | play | `0x3C` | `use_item_on` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x3D` | `use_item` | Kısmi | Kodlandı |
-| İstemciye | play | `0x17` | `cooldown` | Eksik | Kodlandı |
-| İstemciye | play | `0x2E` | `merchant_offers` | Eksik | Kodlandı |
-| İstemciye | play | `0x34` | `open_book` | Eksik | Kodlandı |
-| İstemciye | play | `0x39` | `place_ghost_recipe` | Eksik | Kodlandı |
-| İstemciye | play | `0x44` | `recipe_book_add` | Eksik | Kodlandı |
-| İstemciye | play | `0x45` | `recipe_book_remove` | Eksik | Kodlandı |
-| İstemciye | play | `0x46` | `recipe_book_settings` | Eksik | Kodlandı |
-| İstemciye | play | `0x5A` | `set_cursor_item` | Eksik | Kodlandı |
-| İstemciye | play | `0x66` | `set_player_inventory` | Eksik | Kodlandı |
-| İstemciye | play | `0x7E` | `update_recipes` | Eksik | Kodlandı |
+26 packet paths wired for window IDs, cursor state, server-authoritative inventory, books, workstations and recipes. Code coverage is tracked separately from gameplay parity.
 
-[Menü işlemleri](../pumpkin/src/net/menus.rs) ile [tarif defteri](../pumpkin/src/net/recipes.rs) sunucu verisini kullanır. Oyuncu ayarları, görülen ve eklentilerin gizlediği tarifler oyuncu NBT kaydında tutulur. Tarif kimlikleri depodaki tarif sırasına bağlıdır.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | play | `0x02` | `bundle_item_selected` | Partial | Coded |
+| Serverbound | play | `0x0F` | `container_button_click` | Partial | Coded |
+| Serverbound | play | `0x10` | `container_click` | Partial | Coded |
+| Serverbound | play | `0x11` | `container_close` | Partial | Coded |
+| Serverbound | play | `0x12` | `container_slot_state_changed` | Missing | Coded |
+| Serverbound | play | `0x16` | `edit_book` | Missing | Coded |
+| Serverbound | play | `0x22` | `pick_item_from_block` | Partial | Coded |
+| Serverbound | play | `0x23` | `pick_item_from_entity` | Partial | Coded |
+| Serverbound | play | `0x25` | `place_recipe` | Missing | Coded |
+| Serverbound | play | `0x2C` | `recipe_book_change_settings` | Partial | Coded |
+| Serverbound | play | `0x2D` | `recipe_book_seen_recipe` | Partial | Coded |
+| Serverbound | play | `0x2E` | `rename_item` | Missing | Coded |
+| Serverbound | play | `0x31` | `select_trade` | Missing | Coded |
+| Serverbound | play | `0x32` | `set_beacon` | Missing | Coded |
+| Serverbound | play | `0x3C` | `use_item_on` | Partial | Coded |
+| Serverbound | play | `0x3D` | `use_item` | Partial | Coded |
+| Clientbound | play | `0x17` | `cooldown` | Missing | Coded |
+| Clientbound | play | `0x2E` | `merchant_offers` | Missing | Coded |
+| Clientbound | play | `0x34` | `open_book` | Missing | Coded |
+| Clientbound | play | `0x39` | `place_ghost_recipe` | Missing | Coded |
+| Clientbound | play | `0x44` | `recipe_book_add` | Missing | Coded |
+| Clientbound | play | `0x45` | `recipe_book_remove` | Missing | Coded |
+| Clientbound | play | `0x46` | `recipe_book_settings` | Missing | Coded |
+| Clientbound | play | `0x5A` | `set_cursor_item` | Missing | Coded |
+| Clientbound | play | `0x66` | `set_player_inventory` | Missing | Coded |
+| Clientbound | play | `0x7E` | `update_recipes` | Missing | Coded |
 
-**Kapsam sınırları** — Üretim defteri normal şekilli ve şekilsiz tarifleri içerir. Özel bileşenli sonuçlar, taş kesici kataloğu ve fırına otomatik yerleştirme kapsam dışındadır. Tüccarlar iki sabit teklif kullanır. Örs ad değiştirmeyi destekler. Fener seçilen etkiyi ödeme yapan oyuncuya süreli uygular. Sürekli alan etkisi, üretici bloğunun redstone otomasyonu ve kalıcı üretici yuvaları bekliyor.
+[Menu handling](../pumpkin/src/net/menus.rs) and the [recipe book](../pumpkin/src/net/recipes.rs) use server data. Player settings, seen recipes and plugin-hidden recipes are stored in player NBT. Recipe IDs follow repository recipe order.
 
-**Doğrulama** — `cargo check --offline -p pumpkin` uyarılarla tamamlandı. Değişen Rust dosyalarında `rustfmt --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
+**Scope limits (at Phase 3 completion)** — Recipe book covers ordinary shaped and shapeless recipes. Custom-component outputs, stonecutter catalog and furnace auto-placement are excluded. Merchants used two fixed offers; anvils supported renaming; beacons applied a timed effect to the payer; persistent AoE, crafter redstone automation and persistent crafter slots were pending.
 
-## Faz 4 · Varlıklar, araçlar ve kamera (17)
+**Verification** — `cargo check --offline -p pumpkin` completed with warnings; `rustfmt --check` passed on changed Rust files. No tests run; connection and gameplay verification belong to the owner.
 
-Önce hareket, araç konumu ve kamera takibini bağla. İzleyici hedefi ayrıldığında kamera oyuncuya dönmeli. Ardından varlık nitelikleri, sesler, bağlantılar ve savaş durumunu senkronize et.
+## Phase 4 · Entities, Vehicles and Camera (17)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | play | `0x18` | `interact` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x20` | `move_vehicle` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x28` | `player_command` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x3B` | `teleport_to_entity` | Eksik | Kodlandı |
-| İstemciye | play | `0x00` | `bundle_delimiter` | Eksik | Kodlandı |
-| İstemciye | play | `0x20` | `entity_position_sync` | Eksik | Kodlandı |
-| İstemciye | play | `0x31` | `move_minecart_along_track` | Eksik | Kodlandı |
-| İstemciye | play | `0x33` | `move_vehicle` | Eksik | Kodlandı |
-| İstemciye | play | `0x3C` | `player_combat_end` | Eksik | Kodlandı |
-| İstemciye | play | `0x3D` | `player_combat_enter` | Eksik | Kodlandı |
-| İstemciye | play | `0x41` | `player_look_at` | Eksik | Kodlandı |
-| İstemciye | play | `0x43` | `player_rotation` | Eksik | Kodlandı |
-| İstemciye | play | `0x57` | `set_camera` | Eksik | Kodlandı |
-| İstemciye | play | `0x5E` | `set_entity_link` | Eksik | Kodlandı |
-| İstemciye | play | `0x6E` | `sound_entity` | Kısmi | Kodlandı |
-| İstemciye | play | `0x7C` | `update_attributes` | Eksik | Kodlandı |
-| İstemciye | play | `0x80` | `projectile_power` | Eksik | Kodlandı |
+Wire movement, vehicle position and spectator camera tracking first (returning camera to player on target loss), then sync entity attributes, sounds, links and combat state.
 
-[Varlık eşitleme](../pumpkin/src/entity/sync.rs), [araç hareketi](../pumpkin/src/entity/riding.rs) ve [paket tanımları](../pumpkin-protocol/src/client/play/tracking.rs) üzerinden 17 paket yolu bağlandı. Doğma paketleri `bundle_delimiter` ile atomik kuyruk öğesi olarak gönderilir.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | play | `0x18` | `interact` | Partial | Coded |
+| Serverbound | play | `0x20` | `move_vehicle` | Partial | Coded |
+| Serverbound | play | `0x28` | `player_command` | Partial | Coded |
+| Serverbound | play | `0x3B` | `teleport_to_entity` | Missing | Coded |
+| Clientbound | play | `0x00` | `bundle_delimiter` | Missing | Coded |
+| Clientbound | play | `0x20` | `entity_position_sync` | Missing | Coded |
+| Clientbound | play | `0x31` | `move_minecart_along_track` | Missing | Coded |
+| Clientbound | play | `0x33` | `move_vehicle` | Missing | Coded |
+| Clientbound | play | `0x3C` | `player_combat_end` | Missing | Coded |
+| Clientbound | play | `0x3D` | `player_combat_enter` | Missing | Coded |
+| Clientbound | play | `0x41` | `player_look_at` | Missing | Coded |
+| Clientbound | play | `0x43` | `player_rotation` | Missing | Coded |
+| Clientbound | play | `0x57` | `set_camera` | Missing | Coded |
+| Clientbound | play | `0x5E` | `set_entity_link` | Missing | Coded |
+| Clientbound | play | `0x6E` | `sound_entity` | Partial | Coded |
+| Clientbound | play | `0x7C` | `update_attributes` | Missing | Coded |
+| Clientbound | play | `0x80` | `projectile_power` | Missing | Coded |
 
-**Kapsam sınırları** — İzleyici kamerası hedef öldüğünde, ayrıldığında, oyun modu değiştiğinde veya ışınlanmada oyuncuya döner. Kayış bağlantıları çalışma zamanında izlenir, dünya kaydında kalıcı tutulmaz. `move_minecart_along_track`, `minecart_improvements` yapılandırma bayrağı etkinken gönderilir. Nitelik eşitlemesi canlı varlıklarda `max_health`, oyuncuda `block_interaction_range` ve `max_health` alanlarını kapsar.
+17 packet paths wired via [entity sync](../pumpkin/src/entity/sync.rs), [vehicle movement](../pumpkin/src/entity/riding.rs) and [tracking packets](../pumpkin-protocol/src/client/play/tracking.rs). Spawn packets send atomically inside `bundle_delimiter`.
 
-**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
+**Scope limits (at Phase 4 completion)** — Spectator camera resets on target death, disconnect, gamemode change or teleport. Leash links are tracked at runtime, not persisted. `move_minecart_along_track` sends when `minecart_improvements` is enabled. Attribute sync covers `max_health` for living entities and `block_interaction_range` + `max_health` for players.
 
-## Faz 5 · Sohbet, oyuncu listesi ve skorlar (13)
+**Verification** — `cargo check --offline -p pumpkin` passed with pre-existing crate warnings; `rustfmt --edition 2024 --check` passed. No tests run; connection and gameplay verification belong to the owner.
 
-Önce profil ve sohbet oturumu doğrulamasını tamamla. Onay zinciri ve imzalar doğrulanmadan güvenli sohbet bildirme. Ardından komutlar, takım üyeliği, skorlar ve oyuncu listesini bağla.
+## Phase 5 · Chat, Player List and Scoreboard (13)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | play | `0x04` | `chat_ack` | Eksik | Kodlandı |
-| Sunucuya | play | `0x06` | `chat_command_signed` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x07` | `chat` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x08` | `chat_session_update` | Eksik | Kodlandı |
-| İstemciye | config | `0x06` | `reset_chat` | Eksik | Kodlandı |
-| İstemciye | play | `0x11` | `commands` | Kısmi | Kodlandı |
-| İstemciye | play | `0x18` | `custom_chat_completions` | Eksik | Kodlandı |
-| İstemciye | play | `0x1C` | `delete_chat` | Eksik | Kodlandı |
-| İstemciye | play | `0x3B` | `player_chat` | Kısmi | Kodlandı |
-| İstemciye | play | `0x40` | `player_info_update` | Kısmi | Kodlandı |
-| İstemciye | play | `0x49` | `reset_score` | Kısmi | Kodlandı |
-| İstemciye | play | `0x67` | `set_player_team` | Kısmi | Kodlandı |
-| İstemciye | play | `0x74` | `tab_list` | Eksik | Kodlandı |
+Complete profile and chat session verification first—never advertise secure chat without verified certificate chains and signatures—then wire commands, teams, scores and player info updates.
 
-[Sohbet doğrulama](../pumpkin/src/net/chat.rs), [skor tablosu](../pumpkin/src/world/scoreboard.rs) ve [sohbet/TAB paketleri](../pumpkin-protocol/src/client/play/chat.rs) üzerinden 13 paket yolu bağlandı. `chat_session_update` çevrimiçi modda Mojang `playerCertificateKeys` ile RSA-SHA1 doğrulaması yapar; doğrulanmamış imzalar hiçbir zaman güvenli sohbet olarak iletilmez ve çevrimdışı/imzasız mesajlar `disguised_chat` üzerinden gönderilir.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | play | `0x04` | `chat_ack` | Missing | Coded |
+| Serverbound | play | `0x06` | `chat_command_signed` | Partial | Coded |
+| Serverbound | play | `0x07` | `chat` | Partial | Coded |
+| Serverbound | play | `0x08` | `chat_session_update` | Missing | Coded |
+| Clientbound | config | `0x06` | `reset_chat` | Missing | Coded |
+| Clientbound | play | `0x11` | `commands` | Partial | Coded |
+| Clientbound | play | `0x18` | `custom_chat_completions` | Missing | Coded |
+| Clientbound | play | `0x1C` | `delete_chat` | Missing | Coded |
+| Clientbound | play | `0x3B` | `player_chat` | Partial | Coded |
+| Clientbound | play | `0x40` | `player_info_update` | Partial | Coded |
+| Clientbound | play | `0x49` | `reset_score` | Partial | Coded |
+| Clientbound | play | `0x67` | `set_player_team` | Partial | Coded |
+| Clientbound | play | `0x74` | `tab_list` | Missing | Coded |
 
-**Kapsam sınırları** — Güvenli sohbet sertifika doğrulaması `online_mode` ve `api.minecraftservices.com/publickeys` erişimine bağlıdır. Skor tablosu, hedefler, gösterim yuvaları ve takımlar dünya klasöründe `pumpkin-scoreboard-v1.json` olarak kalıcı tutulur; `/scoreboard` ve `/team` komutları (seviye 2) etkindir.
+13 packet paths wired via [chat verification](../pumpkin/src/net/chat.rs), [scoreboard](../pumpkin/src/world/scoreboard.rs) and [chat/TAB packets](../pumpkin-protocol/src/client/play/chat.rs). `chat_session_update` performs RSA-SHA1 verification against Mojang `playerCertificateKeys` in online mode; unverified signatures are never relayed as secure chat and unsigned/offline messages use `disguised_chat`.
 
-**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
+**Scope limits** — Secure chat certificate verification requires `online_mode` and access to `api.minecraftservices.com/publickeys`. Scoreboard objectives, display slots, scores and teams persist in `pumpkin-scoreboard-v1.json`; `/scoreboard` and `/team` (OP level 2) are active.
 
-## Faz 6 · Dünya, yönetim ve tanılama (22)
+**Verification** — `cargo check --offline -p pumpkin` passed with pre-existing crate warnings; `rustfmt --edition 2024 --check` passed. No tests run; connection and gameplay verification belong to the owner.
 
-Önce yetki ve dünya sınırı denetimlerini uygula. Sorgularda işlem kimliklerini eşleştir. Ardından chunk ışığı, biyom, blok verileri, yönetim blokları ve tick durum geçişlerini ele al.
+## Phase 6 · World, Administration and Diagnostics (22)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | play | `0x01` | `block_entity_tag_query` | Eksik | Kodlandı |
-| Sunucuya | play | `0x03` | `change_difficulty` | Eksik | Kodlandı |
-| Sunucuya | play | `0x15` | `debug_sample_subscription` | Eksik | Kodlandı |
-| Sunucuya | play | `0x17` | `entity_tag_query` | Eksik | Kodlandı |
-| Sunucuya | play | `0x19` | `jigsaw_generate` | Eksik | Kodlandı |
-| Sunucuya | play | `0x1B` | `lock_difficulty` | Eksik | Kodlandı |
-| Sunucuya | play | `0x27` | `player_action` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x2B` | `pong` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x34` | `set_command_block` | Eksik | Kodlandı |
-| Sunucuya | play | `0x35` | `set_command_minecart` | Eksik | Kodlandı |
-| Sunucuya | play | `0x37` | `set_jigsaw_block` | Eksik | Kodlandı |
-| Sunucuya | play | `0x38` | `set_structure_block` | Eksik | Kodlandı |
-| İstemciye | play | `0x0E` | `chunks_biomes` | Eksik | Kodlandı |
-| İstemciye | play | `0x1B` | `debug_sample` | Eksik | Kodlandı |
-| İstemciye | play | `0x28` | `level_chunk_with_light` | Kısmi | Kodlandı |
-| İstemciye | play | `0x2B` | `light_update` | Eksik | Kodlandı |
-| İstemciye | play | `0x2D` | `map_item_data` | Kısmi | Kodlandı |
-| İstemciye | play | `0x37` | `ping` | Eksik | Kodlandı |
-| İstemciye | play | `0x75` | `tag_query` | Eksik | Kodlandı |
-| İstemciye | play | `0x78` | `ticking_state` | Eksik | Kodlandı |
-| İstemciye | play | `0x79` | `ticking_step` | Eksik | Kodlandı |
-| İstemciye | play | `0x7F` | `update_tags` | Eksik | Kodlandı |
+Enforce OP permissions and worldborder bounds first, match query transaction IDs, then handle chunk light, biomes, block entities, admin blocks and tick state transitions.
 
-[Dünya/yönetim işleyicileri](../pumpkin/src/net/world_admin.rs), [chunk/ışık paketleri](../pumpkin-protocol/src/client/play/chunk_data.rs) ve [yönetim paketleri](../pumpkin-protocol/src/client/play/world_admin.rs) üzerinden 22 paket yolu bağlandı. Yönetim blokları, NBT sorguları, zorluk ve tanılama abonelikleri seviye-2 yetki ve dünya sınırı denetiminden geçer.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | play | `0x01` | `block_entity_tag_query` | Missing | Coded |
+| Serverbound | play | `0x03` | `change_difficulty` | Missing | Coded |
+| Serverbound | play | `0x15` | `debug_sample_subscription` | Missing | Coded |
+| Serverbound | play | `0x17` | `entity_tag_query` | Missing | Coded |
+| Serverbound | play | `0x19` | `jigsaw_generate` | Missing | Coded |
+| Serverbound | play | `0x1B` | `lock_difficulty` | Missing | Coded |
+| Serverbound | play | `0x27` | `player_action` | Partial | Coded |
+| Serverbound | play | `0x2B` | `pong` | Partial | Coded |
+| Serverbound | play | `0x34` | `set_command_block` | Missing | Coded |
+| Serverbound | play | `0x35` | `set_command_minecart` | Missing | Coded |
+| Serverbound | play | `0x37` | `set_jigsaw_block` | Missing | Coded |
+| Serverbound | play | `0x38` | `set_structure_block` | Missing | Coded |
+| Clientbound | play | `0x0E` | `chunks_biomes` | Missing | Coded |
+| Clientbound | play | `0x1B` | `debug_sample` | Missing | Coded |
+| Clientbound | play | `0x28` | `level_chunk_with_light` | Partial | Coded |
+| Clientbound | play | `0x2B` | `light_update` | Missing | Coded |
+| Clientbound | play | `0x2D` | `map_item_data` | Partial | Coded |
+| Clientbound | play | `0x37` | `ping` | Missing | Coded |
+| Clientbound | play | `0x75` | `tag_query` | Missing | Coded |
+| Clientbound | play | `0x78` | `ticking_state` | Missing | Coded |
+| Clientbound | play | `0x79` | `ticking_step` | Missing | Coded |
+| Clientbound | play | `0x7F` | `update_tags` | Missing | Coded |
 
-**Kapsam sınırları** — Yönetim bloğu NBT verileri (komut, jigsaw, yapı bloğu, komut vagonu) ve özel chunk biyomları dünya klasöründe `pumpkin-admin-v1.json` olarak kalıcı tutulur. Işık hesaplaması chunk içinde tam 3B BFS blok ve gökyüzü ışık yayılımı (opaklık/parlaklık tablolu) üretir ve blok değişikliklerinde tick başına tek `CLightUpdate` ile izleyen oyunculara yayınlanır; chunk sınırları arası ışık geçişi kapsam dışındadır. Yapı/jigsaw şablon dosyası üretimi ve otomatik redstone komut bloğu yürütmesi ayrıca geliştirilebilir.
+22 packet paths wired via [world/admin handlers](../pumpkin/src/net/world_admin.rs), [chunk/light packets](../pumpkin-protocol/src/client/play/chunk_data.rs) and [admin packets](../pumpkin-protocol/src/client/play/world_admin.rs). Admin blocks, NBT queries, difficulty and debug subscriptions enforce OP level 2 and worldborder bounds.
 
-**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
+**Scope limits** — Admin block NBT data (command, jigsaw, structure, command minecart) and custom chunk biomes persist in `pumpkin-admin-v1.json`. Lighting runs full in-chunk 3D BFS sky/block propagation (opacity/luminance tables) and broadcasts batched `CLightUpdate` per tick to watching players; cross-chunk border light bleed is out of scope. Structure/jigsaw template generation and automatic redstone command-block execution can be extended separately.
 
-## Faz 7 · İlerleme, istatistik ve arayüz (7)
+**Verification** — `cargo check --offline -p pumpkin` passed with pre-existing crate warnings; `rustfmt --edition 2024 --check` passed. No tests run; connection and gameplay verification belong to the owner.
 
-İstatistikleri ve ilerlemeleri oyuncu verisine bağla. Yeniden girişte durum korunmalı. Ardından başlık sürelerini ve sunucu bilgilerini destekle.
+## Phase 7 · Progression, Statistics and UI (7)
 
-| Yön | Aşama | ID | Paket | Başlangıç | Durum |
-|---|---|---|---|---|---|
-| Sunucuya | play | `0x0A` | `client_command` | Kısmi | Kodlandı |
-| Sunucuya | play | `0x30` | `seen_advancements` | Eksik | Kodlandı |
-| İstemciye | play | `0x04` | `award_stats` | Eksik | Kodlandı |
-| İstemciye | play | `0x4F` | `select_advancements_tab` | Eksik | Kodlandı |
-| İstemciye | play | `0x50` | `server_data` | Eksik | Kodlandı |
-| İstemciye | play | `0x6D` | `set_titles_animation` | Eksik | Kodlandı |
-| İstemciye | play | `0x7B` | `update_advancements` | Eksik | Kodlandı |
+Bind statistics and advancements to player data so state survives reconnects, then wire title animation timings and server metadata.
 
-[İlerleme ve istatistik modülü](../pumpkin/src/net/progression.rs), [protokol tanımları](../pumpkin-protocol/src/client/play/progression.rs), [sunucu önbelleği](../pumpkin/src/server/connection_cache.rs) ve [`/title` komutu](../pumpkin/src/command/commands/title.rs) üzerinden son 7 paket yolu bağlandı. İstatistikler (`PumpkinStats`), ilerleme kriter zamanları (`PumpkinAdvancements`) ve seçili ilerleme sekmesi (`PumpkinAdvancementTab`) oyuncu NBT verisinde saklanır ve yeniden girişte geri yüklenir.
+| Direction | Stage | ID | Packet | Baseline | Status |
+| --- | --- | --- | --- | --- | --- |
+| Serverbound | play | `0x0A` | `client_command` | Partial | Coded |
+| Serverbound | play | `0x30` | `seen_advancements` | Missing | Coded |
+| Clientbound | play | `0x04` | `award_stats` | Missing | Coded |
+| Clientbound | play | `0x4F` | `select_advancements_tab` | Missing | Coded |
+| Clientbound | play | `0x50` | `server_data` | Missing | Coded |
+| Clientbound | play | `0x6D` | `set_titles_animation` | Missing | Coded |
+| Clientbound | play | `0x7B` | `update_advancements` | Missing | Coded |
 
-**Kapsam sınırları** — Varsayılan ilerleme ağacı kök ilerlemeyi (`minecraft:story/root`) otomatik verir; tam vanilla ilerleme kataloğu ve tüm istatistik kategorilerinin tetikleyicileri eklentiler veya sonraki içerik güncellemeleriyle genişletilebilir.
+The final 7 packet paths are wired via [progression](../pumpkin/src/net/progression.rs), [progression packets](../pumpkin-protocol/src/client/play/progression.rs), [connection cache](../pumpkin/src/server/connection_cache.rs) and [`/title`](../pumpkin/src/command/commands/title.rs). Statistics (`PumpkinStats`), advancement timestamps (`PumpkinAdvancements`) and selected tab (`PumpkinAdvancementTab`) persist in player NBT and restore on reconnect.
 
-**Doğrulama** — `cargo check --offline -p pumpkin` mevcut paket uyarılarıyla hatasız tamamlandı. Değişen Rust dosyalarında `rustfmt --edition 2024 --check` geçti. Test çalıştırılmadı. Bağlantı ve oyun içi doğrulamayı kullanıcı yapacak.
+**Scope limits** — The default advancement tree auto-grants the root advancement (`minecraft:story/root`); the full vanilla advancement catalog is out of scope, and additional statistic triggers can be extended via plugins or future updates.
+
+**Verification** — `cargo check --offline -p pumpkin` passed with pre-existing crate warnings; `rustfmt --edition 2024 --check` passed. No tests run; connection and gameplay verification belong to the owner.
