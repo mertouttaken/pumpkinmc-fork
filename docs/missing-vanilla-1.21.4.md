@@ -28,12 +28,12 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 8 | Save safety and vanilla NBT compatibility | Implemented, source review complete, gameplay and recovery verification pending |
 | 9 | Mob, fishing and trading rewards | Implemented for Skyblock, gameplay verification pending |
 | 10 | Enchantments, projectiles and dispensers | Implemented for Skyblock, gameplay verification pending |
-| 11 | Bees, archaeology and block drops | Planned |
+| 11 | Bees, archaeology and block drops | Implemented for Skyblock, independent review and gameplay verification pending |
 | 12 | Weather and special mob behavior | Planned |
 
 ### Remaining work after the first review
 
-The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8–10 implement 12 of them for Skyblock, leaving 12 in phases 11–12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
+The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8–11 implement 19 of them for Skyblock, leaving 5 in phase 12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
 
 #### Phase 8 — Save safety and vanilla NBT compatibility
 
@@ -119,13 +119,20 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 
 #### Phase 11 — Bees, archaeology and block drops
 
-- [ ] Preserve complete hive occupant NBT.
-- [ ] Transport occupants in Silk Touch hive drops and restore them on placement.
-- [ ] Refine bee flight, weather and return behavior.
-- [ ] Resolve dynamic decorated pot drops.
-- [ ] Copy block state and components according to loot functions.
-- [ ] Read brushable block NBT and use structure-specific archaeology loot.
-- [ ] Decay interrupted brushing progress gradually.
+- [x] Preserve complete hive occupant NBT.
+- [x] Transport occupants in Silk Touch hive drops and restore them on placement.
+- [x] Refine bee flight, weather and return behavior.
+- [x] Resolve dynamic decorated pot drops.
+- [x] Copy block state and components according to loot functions.
+- [x] Read brushable block NBT and use structure-specific archaeology loot.
+- [x] Decay interrupted brushing progress gradually.
+
+**Implementation and self-review notes**
+
+- **Hives and bees:** `pumpkin/src/block/interactive/hive.rs`, `interactive.rs`, `entity/animals.rs`, `entity/persistence.rs` and `pumpkin-protocol/src/codec/slot.rs` preserve raw occupant NBT (`entity_data`, `ticks_in_hive`, `min_ticks_in_hive`, `InLove`, `HivePos`, `FlowerPos`, `Health`, `Age`, `HasNectar`). Silk Touch breaks capture bees (component `64`) and `honey_level` (component `63`) under the block write lock (`write_block_state`) and clear released bees only after encoding succeeds; placement restores them atomically via `place_with_contents`. Bees seek shelter at night or in rain, hover over flowers for pollination, remember home hives and gate flower/hive lookups on `loaded_state` to avoid loading unwatched chunks.
+- **Block loot, components and decorated pots:** `pumpkin-data/build/block.rs`, `pumpkin-util/src/loot_table.rs` and `pumpkin/src/block/mod.rs` wire `CopyState`, `CopyComponents` and `Dynamic("minecraft:sherds")` end-to-end. Component storage on placement is restricted to blocks that actually copy components so named ordinary blocks, slabs and spawners do not pollute `pumpkin-interactive-v1.json`. Decorated pots broadcast `CBlockEntityData` sherds on placement and chunk load, shatter into sherds on projectiles or `#minecraft:breaks_decorated_pots` tools without Silk Touch, and preserve `pot_decorations` otherwise.
+- **Archaeology and gradual brushing:** `pumpkin/src/block/interactive/archaeology.rs` and `entity/use_item.rs` store shared `Brush` progress in `World::devices`, parse `block_entity_data` (component `49`) and Java 1.21.4 `vanilla_import` block entities (`brushable_block`, `beehive`, `decorated_pot`) for `LootTable`, `LootTableSeed` and `item`, and evaluate weighted vanilla 1.21.4 structure tables (`desert_well`, `desert_pyramid`, `ocean_ruin_cold`, `ocean_ruin_warm`, `trail_ruins_common`, `trail_ruins_rare`) with biome fallback. Interrupted brushing retains progress for 40 ticks before decaying by 2 strokes every 4 ticks in `tick_devices`.
+- **Verification & limits:** `cargo check --offline -p pumpkin -j 3` (only pre-existing `tauri-winres` manifest warning), `rustfmt --edition 2024 --config skip_children=true --check` and `git diff --check` passed. Independent `GPT-6.2-sol` (`xhigh`) review and live in-game verification remain pending. Check Silk Touch hive transport with 1–3 bees, night/rain shelter, decorated pot sherd visuals and breaking, concurrent two-player brushing, gradual dust decay after interruption and Java NBT import of brushable blocks.
 
 #### Phase 12 — Weather and special mobs
 

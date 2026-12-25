@@ -255,12 +255,18 @@ impl Explosion {
             } else {
                 pumpkin_data::block::Block::AIR.default_state_id
             };
+            let mut context = DropContext {
+                explosion_radius: decay.then_some(self.power),
+                ..Default::default()
+            };
             let (_, changed, paired) = world
                 .write_block_state(
                     &pos,
                     replacement,
                     BlockFlags::NOTIFY_ALL,
                     Some(block_state.id),
+                    None,
+                    Some(&mut context),
                 )
                 .await;
             if !changed {
@@ -268,19 +274,8 @@ impl Explosion {
             }
 
             if drops && pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
-                drop_with_context(
-                    world,
-                    &block,
-                    &pos,
-                    false,
-                    block_state.id,
-                    DropContext {
-                        explosion_radius: decay.then_some(self.power),
-                        matching_half: Some(paired),
-                        ..Default::default()
-                    },
-                )
-                .await;
+                context.matching_half = Some(paired);
+                drop_with_context(world, &block, &pos, false, block_state.id, context).await;
             }
             if let Some(pumpkin_block) = pumpkin_block {
                 pumpkin_block.explode(&block, world, pos).await;

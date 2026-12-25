@@ -451,8 +451,22 @@ impl ToTokens for LootFunctionStruct {
                 other => panic!("Unknown loot formula {other}"),
             },
             "minecraft:explosion_decay" => quote! {LootAction::ExplosionDecay},
-            // Block entity components and state are handled separately from stack counts.
-            "minecraft:copy_components" | "minecraft:copy_state" => return,
+            "minecraft:copy_components" => {
+                let names = data["include"]
+                    .as_array()
+                    .expect("component whitelist")
+                    .iter()
+                    .map(|v| v.as_str().unwrap());
+                quote! {LootAction::CopyComponents(&[#(#names),*])}
+            }
+            "minecraft:copy_state" => {
+                let names = data["properties"]
+                    .as_array()
+                    .expect("state whitelist")
+                    .iter()
+                    .map(|v| v.as_str().unwrap());
+                quote! {LootAction::CopyState(&[#(#names),*])}
+            }
             other => panic!("Unknown loot function {other}"),
         };
         tokens.extend(quote! {LootFunction{conditions:&[#(#conditions),*],action:#action}});
@@ -591,7 +605,7 @@ pub enum LootPoolEntryTypesStruct {
     #[serde(rename = "minecraft:loot_table")]
     LootTable,
     #[serde(rename = "minecraft:dynamic")]
-    Dynamic,
+    Dynamic { name: String },
     #[serde(rename = "minecraft:tag")]
     Tag,
     #[serde(rename = "minecraft:alternatives")]
@@ -614,8 +628,8 @@ impl ToTokens for LootPoolEntryTypesStruct {
             LootPoolEntryTypesStruct::LootTable => {
                 tokens.extend(quote! { LootPoolEntryTypes::LootTable });
             }
-            LootPoolEntryTypesStruct::Dynamic => {
-                tokens.extend(quote! { LootPoolEntryTypes::Dynamic });
+            LootPoolEntryTypesStruct::Dynamic { name } => {
+                tokens.extend(quote! { LootPoolEntryTypes::Dynamic(#name) });
             }
             LootPoolEntryTypesStruct::Tag => {
                 tokens.extend(quote! { LootPoolEntryTypes::Tag });

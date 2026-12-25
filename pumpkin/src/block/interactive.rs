@@ -42,10 +42,14 @@ impl Stack {
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
 struct Occupant {
+    #[serde(default)]
+    data: Vec<u8>,
+    #[serde(default)]
+    elapsed: u32,
     uuid: String,
     health: f32,
     age: i32,
-    remaining: u16,
+    remaining: u32,
     nectar: bool,
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -53,6 +57,10 @@ pub(crate) struct Contents {
     items: Vec<(Stack, u16)>,
     page: u16,
     bees: Vec<Occupant>,
+    #[serde(default)]
+    copied: Vec<(i32, Vec<u8>)>,
+    #[serde(default)]
+    brush: Option<archaeology::Brush>,
     #[serde(default)]
     pulse: u8,
 }
@@ -109,6 +117,116 @@ impl Contents {
         })
     }
 }
+mod archaeology;
+mod hive;
+pub(crate) use hive::{bees_from_nbt, copy_components, copy_state, sherds};
+
+pub(crate) fn import_interactive_entry(
+    block_name: &str,
+    tag: &pumpkin_nbt::compound::NbtCompound,
+) -> Option<Contents> {
+    match block_name {
+        "suspicious_sand" | "suspicious_gravel" => {
+            let brush = archaeology::from_nbt(tag)?;
+            Some(Contents {
+                brush: Some(brush),
+                ..Contents::default()
+            })
+        }
+        "beehive" | "bee_nest" => {
+            let list = tag.get_list("bees")?;
+            let bees = hive::occupants_from_nbt(list)?;
+            if bees.is_empty() {
+                return None;
+            }
+            Some(Contents {
+                bees,
+                ..Contents::default()
+            })
+        }
+        "decorated_pot" => {
+            let mut contents = Contents::default();
+            if let Some(parts) = tag.get_list("sherds")
+                && parts.len() <= 4
+            {
+                let mut out = Vec::new();
+                let mut valid = true;
+                out.push(parts.len() as u8);
+                for part in parts {
+                    let Some(name) = part.extract_string() else {
+                        valid = false;
+                        break;
+                    };
+                    let key = name.strip_prefix("minecraft:").unwrap_or(name);
+                    let Some(item) = Item::from_registry_key(key) else {
+                        valid = false;
+                        break;
+                    };
+                    if item.registry_key != "brick"
+                        && !item.registry_key.ends_with("_pottery_sherd")
+                    {
+                        valid = false;
+                        break;
+                    }
+                    let mut n = usize::from(item.id);
+                    while n >= 128 {
+                        out.push((n as u8) | 128);
+                        n >>= 7;
+                    }
+                    out.push(n as u8);
+                }
+                if valid {
+                    contents.copied.push((61, out));
+                }
+            }
+            if let Some(item_tag) = tag.get_compound("item")
+                && let Some(stack) = crate::server::furnaces::import_stack(item_tag)
+            {
+                contents.items.push((
+                    Stack(
+                        stack.item.registry_key.into(),
+                        stack.item_count,
+                        stack.patch,
+                    ),
+                    0,
+                ));
+            }
+            (contents.has_data() || !contents.items.is_empty()).then_some(contents)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn merge_imported_devices(
+    root: &Path,
+    imported: std::collections::BTreeMap<[i32; 3], (String, Contents)>,
+) -> io::Result<usize> {
+    if imported.is_empty() {
+        return Ok(0);
+    }
+    let devices = Devices::load(root);
+    if devices.failed {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Cannot merge interactive blocks into unreadable pumpkin-interactive-v1.json",
+        ));
+    }
+    let mut added = 0;
+    {
+        let mut entries = devices.entries.lock().unwrap();
+        for ([x, y, z], entry) in imported {
+            let pos = BlockPos::new(x, y, z);
+            if let std::collections::hash_map::Entry::Vacant(slot) = entries.entry(pos) {
+                slot.insert(entry);
+                added += 1;
+            }
+        }
+    }
+    if added > 0 {
+        devices.save(root)?;
+    }
+    Ok(added)
+}
 const FILE: &str = "pumpkin-interactive-v1.json";
 type Records = HashMap<BlockPos, (String, Contents)>;
 #[derive(Default)]
@@ -164,28 +282,21 @@ impl Devices {
         drop(entries);
         pumpkin_world::data::write_bytes_atomic(&path.join(FILE), &bytes)
     }
-    pub(crate) fn replace(&self, pos: BlockPos, old: &Block, new: &Block) -> Option<Contents> {
+    pub(crate) fn replace(
+        &self,
+        pos: BlockPos,
+        old: &Block,
+        new: &Block,
+        placed: Option<Contents>,
+    ) -> Option<Contents> {
         if old.id == new.id {
-            return None;
-        }
-        let relevant = |name: &str| {
-            matches!(
-                name,
-                "decorated_pot"
-                    | "campfire"
-                    | "soul_campfire"
-                    | "lectern"
-                    | "beehive"
-                    | "bee_nest"
-                    | "conduit"
-            )
-        };
-        if !relevant(old.name) && !relevant(new.name) {
             return None;
         }
         let mut entries = self.entries.lock().unwrap();
         let previous = entries.remove(&pos);
-        if matches!(new.name, "conduit" | "beehive" | "bee_nest") {
+        if let Some(contents) = placed {
+            entries.insert(pos, (new.name.into(), contents));
+        } else if matches!(new.name, "conduit" | "beehive" | "bee_nest") {
             entries.insert(pos, (new.name.into(), Contents::default()));
         }
         previous.filter(|(k, _)| k == old.name).map(|(_, v)| v)
@@ -195,20 +306,30 @@ impl Devices {
             log::error!("Cannot save {FILE}: {e}");
         }
     }
-    pub(crate) fn campfires(
+    pub(crate) fn chunk_entities(
         &self,
         chunk: pumpkin_util::math::vector2::Vector2<i32>,
-    ) -> Vec<(BlockPos, pumpkin_nbt::compound::NbtCompound)> {
+    ) -> Vec<(BlockPos, String, pumpkin_nbt::compound::NbtCompound)> {
         self.entries
             .lock()
             .unwrap()
             .iter()
-            .filter(|(p, (name, s))| {
-                name.ends_with("campfire")
-                    && !s.items.is_empty()
-                    && p.chunk_and_chunk_relative_position().0 == chunk
+            .filter(|(p, _)| p.chunk_and_chunk_relative_position().0 == chunk)
+            .filter_map(|(p, (name, s))| {
+                let nbt = if name.ends_with("campfire") && !s.items.is_empty() {
+                    Some(s.campfire_nbt())
+                } else if name == "decorated_pot" {
+                    s.pot_nbt()
+                } else if matches!(name.as_str(), "suspicious_sand" | "suspicious_gravel") {
+                    s.brush
+                        .as_ref()
+                        .filter(|b| b.progress > 0)
+                        .and_then(archaeology::Brush::block_entity_nbt)
+                } else {
+                    None
+                }?;
+                Some((*p, name.clone(), nbt))
             })
-            .map(|(p, (_, s))| (*p, s.campfire_nbt()))
             .collect()
     }
     pub(crate) fn signal(&self, pos: BlockPos) -> u8 {
@@ -304,7 +425,19 @@ async fn release(w: &Arc<World>, pos: BlockPos, stored: Occupant) {
     let bee = crate::entity::mob::from_entity(entity).await;
     if let Some(m) = bee.mob() {
         m.living_entity.health.store(stored.health);
-        m.animal.lock().await.age = stored.age;
+        let tag = stored.tag();
+        let mut a = m.animal.lock().await;
+        a.age = stored.age;
+        a.love = tag.get_int("InLove").unwrap_or(0).max(0) as u32;
+        a.bee_data = stored.data;
+        a.hive_cooldown = 200;
+        a.nectar = stored.nectar;
+        if let Some([x, y, z]) = tag.get_int_array("FlowerPos") {
+            a.flower = Some(BlockPos::new(*x, *y, *z));
+        }
+        if let Some([x, y, z]) = tag.get_int_array("HivePos") {
+            a.hive = Some(BlockPos::new(*x, *y, *z));
+        }
     }
     w.insert_entity(bee, true).await;
 }
@@ -359,6 +492,32 @@ impl World {
         ))
         .await;
     }
+    pub(crate) async fn show_pot(&self, pos: BlockPos) {
+        self.invalidate_chunk_cache(pos.chunk_and_chunk_relative_position().0);
+        let Ok((block, s)) = self.get_block_and_block_state(&pos).await else {
+            return;
+        };
+        if block.name != "decorated_pot" {
+            return;
+        }
+        let Some(kind) = s.block_entity_type else {
+            return;
+        };
+        let Some(tag) = self
+            .edit_device(pos, block.name, |s, _| s.pot_nbt())
+            .await
+            .flatten()
+        else {
+            return;
+        };
+        let raw = pumpkin_nbt::Nbt::new(String::new(), tag).write_unnamed();
+        self.broadcast_packet_all(&pumpkin_protocol::client::play::CBlockEntityData::new(
+            pos,
+            (kind as i32).into(),
+            raw.to_vec().into_boxed_slice(),
+        ))
+        .await;
+    }
     pub(crate) async fn discover_device(&self, pos: BlockPos, name: &str) {
         self.edit_device(pos, name, |_, _| ()).await;
     }
@@ -375,6 +534,9 @@ impl World {
                 "bee_nest" | "beehive" => tick % 20 == 0,
                 "lectern" => s.pulse > 0,
                 "campfire" | "soul_campfire" => !s.items.is_empty(),
+                "suspicious_sand" | "suspicious_gravel" => {
+                    s.brush.as_ref().is_some_and(|b| b.progress > 0)
+                }
                 _ => false,
             })
             .map(|(p, (name, _))| (*p, name.clone()))
@@ -396,6 +558,7 @@ impl World {
             match b.name {
                 "conduit" => self.conduit_tick(pos).await,
                 "beehive" | "bee_nest" => self.hive_tick(pos, &b).await,
+                "suspicious_sand" | "suspicious_gravel" => self.brush_tick(pos, &b).await,
                 "lectern" => {
                     let _guard = self.devices.lecterns.lock().await;
                     if self
@@ -805,6 +968,7 @@ impl World {
         let Some(id) = self
             .edit_device(pos, b.name, |s, id| {
                 for bee in &mut s.bees {
+                    bee.elapsed = bee.elapsed.saturating_add(20).min(i32::MAX as u32);
                     bee.remaining = bee.remaining.saturating_sub(20);
                     bee.age -= bee.age.clamp(-20, 20);
                 }
@@ -815,6 +979,9 @@ impl World {
         else {
             return;
         };
+        if shelter(self).await {
+            return;
+        }
         let Some(exit) = hive_exit(self, pos, b, id).await else {
             return;
         };
@@ -835,7 +1002,7 @@ impl World {
         else {
             return;
         };
-        for bee in ready {
+        for mut bee in ready {
             if bee.nectar
                 && let Ok((current, old)) = self.get_block_and_block_state(&pos).await
                 && current.id == b.id
@@ -845,6 +1012,7 @@ impl World {
                 self.replace_block_state(&pos, old.id, next, BlockFlags::NOTIFY_ALL)
                     .await;
             }
+            bee.nectar = false;
             release(self, exit, bee).await;
         }
     }
@@ -936,17 +1104,22 @@ impl World {
         }
     }
 }
+async fn shelter(w: &World) -> bool {
+    let time = w.level_time.lock().await.query_daytime().rem_euclid(24000);
+    (12542..23460).contains(&time) || w.weather.lock().await.raining
+}
 impl crate::entity::mob::MobEntity {
     pub(crate) async fn bee_step(&self) -> bool {
         use crate::entity::ai::path::NavigatorGoal;
         let e = &self.living_entity.entity;
         let w = e.world.read().await.clone();
         let pos = e.pos.load();
-        let (anger, nectar) = {
+        let (anger, nectar, home, cooldown, flower) = {
             let mut a = self.animal.lock().await;
             let anger = a.angry_at;
             a.angry_at = anger.and_then(|(id, time)| (time > 1).then(|| (id, time - 1)));
-            (anger, a.nectar)
+            a.hive_cooldown = a.hive_cooldown.saturating_sub(1);
+            (anger, a.nectar, a.hive, a.hive_cooldown, a.flower)
         };
         let mut destination = None;
         if let Some((id, time)) = anger {
@@ -965,7 +1138,7 @@ impl crate::entity::mob::MobEntity {
                 }
                 destination = Some(p.position().add_raw(0., 1., 0.));
             }
-        } else if nectar {
+        } else if nectar || shelter(&w).await {
             let hive = w
                 .devices
                 .entries
@@ -976,12 +1149,60 @@ impl crate::entity::mob::MobEntity {
                     matches!(name.as_str(), "beehive" | "bee_nest") && s.bees.len() < 3
                 })
                 .map(|(p, (name, _))| (*p, name.clone(), p.to_f64().squared_distance_to_vec(pos)))
-                .filter(|x| x.2 < 256.)
-                .min_by(|a, b| a.2.total_cmp(&b.2));
+                .filter(|x| x.2 < 1024.)
+                .min_by(|a, b| {
+                    (Some(a.0) != home)
+                        .cmp(&(Some(b.0) != home))
+                        .then(a.2.total_cmp(&b.2))
+                });
             if let Some((p, name, d)) = hive {
-                if d <= 5. {
+                let Some(state_id) = crate::entity::ai::path::loaded_state(&w, p).await else {
+                    return false;
+                };
+                let Some(b) = Block::from_state_id(state_id) else {
+                    return false;
+                };
+                if b.name != name {
+                    return false;
+                }
+                let entrance = p.offset(dir(&prop(&b, state_id, "facing")).to_offset());
+                let approach = entrance.to_f64().add_raw(0., 0.4, 0.);
+                if d <= 6.
+                    && cooldown == 0
+                    && pos.squared_distance_to_vec(approach) < 2.25
+                    && crate::entity::ai::goal::target_goal::visible(
+                        &w,
+                        pos.add_raw(0., 0.25, 0.),
+                        approach,
+                    )
+                    .await
+                {
                     let _transfer = w.devices.transfer.lock().await;
-                    let age = self.animal.lock().await.age;
+                    let mut a = self.animal.lock().await;
+                    a.hive = Some(p);
+                    let age = a.age;
+                    let mut tag = pumpkin_nbt::Nbt::read_unnamed(
+                        &mut pumpkin_nbt::deserializer::NbtReadHelper::new(a.bee_data.as_slice()),
+                    )
+                    .map(|n| n.root_tag)
+                    .unwrap_or_default();
+                    tag.child_tags
+                        .retain(|(k, _)| !matches!(k.as_str(), "InLove" | "HivePos" | "FlowerPos"));
+                    tag.put_int("InLove", a.love as i32);
+                    for (key, point) in [("HivePos", a.hive), ("FlowerPos", a.flower)] {
+                        if let Some(pt) = point {
+                            tag.put(
+                                key,
+                                pumpkin_nbt::tag::NbtTag::IntArray(
+                                    vec![pt.0.x, pt.0.y, pt.0.z].into_boxed_slice(),
+                                ),
+                            );
+                        }
+                    }
+                    drop(a);
+                    let data = pumpkin_nbt::Nbt::new(String::new(), tag)
+                        .write_unnamed()
+                        .to_vec();
                     let health = self.living_entity.health.load();
                     if health > 0.
                         && w.edit_device(p, &name, |s, _| {
@@ -992,8 +1213,10 @@ impl crate::entity::mob::MobEntity {
                                 uuid: e.entity_uuid.to_string(),
                                 health,
                                 age,
-                                remaining: 2400,
-                                nectar: true,
+                                remaining: if nectar { 2400 } else { 600 },
+                                nectar,
+                                elapsed: 0,
+                                data,
                             });
                             true
                         })
@@ -1004,26 +1227,68 @@ impl crate::entity::mob::MobEntity {
                         return true;
                     }
                 }
-                destination = Some(p.to_f64().add_raw(0., 1., 0.));
+                destination = Some(approach);
             }
-        } else if w.devices.clock.load(Relaxed) % 20 == 0 {
-            let at = e.block_pos.load();
-            'search: for y in -2..=1 {
-                for x in -1..=1 {
-                    for z in -1..=1 {
-                        let p = BlockPos::new(at.0.x + x, at.0.y + y, at.0.z + z);
-                        if w.get_block(&p).await.is_ok_and(|b| {
-                            pumpkin_data::tag::get_tag_values(
-                                pumpkin_data::tag::RegistryKey::Block,
-                                "minecraft:flowers",
-                            )
-                            .is_some_and(|values| values.contains(&b.name))
-                        }) {
-                            self.animal.lock().await.nectar = true;
-                            break 'search;
+        } else {
+            let is_flower = |name: &str| {
+                pumpkin_data::tag::get_tag_values(
+                    pumpkin_data::tag::RegistryKey::Block,
+                    "minecraft:flowers",
+                )
+                .is_some_and(|values| values.contains(&name))
+            };
+            let tick = w
+                .devices
+                .clock
+                .load(Relaxed)
+                .wrapping_add(e.entity_id as u32);
+            let mut goal = flower;
+            if let Some(p) = goal
+                && (p.to_f64().squared_distance_to_vec(pos) > 1024.
+                    || !crate::entity::ai::path::loaded_state(&w, p)
+                        .await
+                        .and_then(Block::from_state_id)
+                        .is_some_and(|b| is_flower(b.name)))
+            {
+                goal = None;
+            }
+            if goal.is_none() && tick % 20 == 0 {
+                let at = e.block_pos.load();
+                let mut best = f64::INFINITY;
+                for y in -3..=1 {
+                    for x in -3..=3 {
+                        for z in -3..=3 {
+                            let p = at.offset(pumpkin_util::math::vector3::Vector3::new(x, y, z));
+                            let d = p.to_f64().squared_distance_to_vec(pos);
+                            if d < best
+                                && let Some(id) = crate::entity::ai::path::loaded_state(&w, p).await
+                                && Block::from_state_id(id).is_some_and(|b| is_flower(b.name))
+                            {
+                                goal = Some(p);
+                                best = d;
+                            }
                         }
                     }
                 }
+            }
+            let mut a = self.animal.lock().await;
+            a.flower = goal;
+            if let Some(p) = goal {
+                let hover = p
+                    .to_f64()
+                    .add_raw(0., 1.1 + 0.15 * (f64::from(tick) * 0.15).sin(), 0.);
+                destination = Some(hover);
+                if pos.squared_distance_to_vec(hover) < 2.25 {
+                    a.pollen_ticks += 1;
+                    if a.pollen_ticks >= 400 {
+                        a.nectar = true;
+                        a.pollen_ticks = 0;
+                    }
+                } else {
+                    a.pollen_ticks = 0;
+                }
+            } else {
+                a.pollen_ticks = 0;
             }
         }
         if let Some(destination) = destination {

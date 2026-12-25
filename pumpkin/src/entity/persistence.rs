@@ -62,6 +62,16 @@ struct Saved {
     sit: bool,
     sheared: u32,
     age: i32,
+    #[serde(default)]
+    bee_data: Vec<u8>,
+    #[serde(default)]
+    nectar: bool,
+    #[serde(default)]
+    hive: Option<pumpkin_util::math::position::BlockPos>,
+    #[serde(default)]
+    flower: Option<pumpkin_util::math::position::BlockPos>,
+    #[serde(default)]
+    hive_cooldown: u16,
     love: u32,
     temper: u8,
     gear: [Option<Stack>; 6],
@@ -130,6 +140,11 @@ impl World {
                 sit: a.sit,
                 sheared: a.sheared,
                 age: a.age,
+                bee_data: a.bee_data.clone(),
+                nectar: a.nectar,
+                hive: a.hive,
+                flower: a.flower,
+                hive_cooldown: a.hive_cooldown,
                 love: a.love,
                 temper: a.temper,
                 gear: a.gear.each_ref().map(|s| s.as_ref().map(Stack::save)),
@@ -208,6 +223,11 @@ impl World {
                 rotation: s.rotation,
                 sheared: s.sheared,
                 age: s.age,
+                bee_data: s.bee_data,
+                nectar: s.nectar,
+                hive: s.hive,
+                flower: s.flower,
+                hive_cooldown: s.hive_cooldown,
                 love: s.love,
                 temper: s.temper,
                 ..Default::default()

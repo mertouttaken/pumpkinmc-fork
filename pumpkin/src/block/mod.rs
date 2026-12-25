@@ -154,6 +154,8 @@ pub async fn drop_loot(
 #[derive(Default)]
 pub(crate) struct DropContext {
     pub tool: Option<ItemStack>,
+    pub copied: Vec<(i32, Vec<u8>)>,
+    pub projectile: bool,
     pub player: bool,
     pub explosion_radius: Option<f32>,
     // Captured by the block write before either half disappears.
@@ -172,8 +174,23 @@ pub(crate) async fn drop_with_context(
         return;
     }
     if let Some(table) = &block.loot_table {
-        let props =
+        let mut props =
             Block::properties(block, state_id).map_or_else(Vec::new, |props| props.to_props());
+        if block.name == "decorated_pot"
+            && context.enchantment("silk_touch") == 0
+            && (context.projectile
+                || context.tool.as_ref().is_some_and(|tool| {
+                    pumpkin_data::tag::get_tag_values(
+                        pumpkin_data::tag::RegistryKey::Item,
+                        "minecraft:breaks_decorated_pots",
+                    )
+                    .is_some_and(|keys| keys.contains(&tool.item.registry_key))
+                }))
+        {
+            if let Some((_, v)) = props.iter_mut().find(|(k, _)| k == "cracked") {
+                *v = "true".into();
+            }
+        }
         // The bundled location checks only require the matching half of a
         // two-block plant. An orphaned half must not roll a second drop.
         let matching_half = if let Some(matched) = context.matching_half {
@@ -206,11 +223,18 @@ pub(crate) async fn drop_with_context(
                 let Some(entry) = rules.select(pool.entries) else {
                     continue;
                 };
+                if entry.name == "minecraft:sherds" {
+                    for item in interactive::sherds(&context.copied) {
+                        drop_stack(world, pos, ItemStack::new(1, item)).await;
+                    }
+                    continue;
+                }
                 let Some(item) =
                     Item::from_registry_key(entry.name.trim_start_matches("minecraft:"))
                 else {
                     continue;
                 };
+                let mut copied = Vec::new();
                 let mut count = 1;
                 for function in entry
                     .functions
@@ -219,12 +243,22 @@ pub(crate) async fn drop_with_context(
                     .chain(table.functions)
                 {
                     if rules.matches(function.conditions) {
-                        count = rules.apply(count, function);
+                        match function.action {
+                            LootAction::CopyState(names) => {
+                                interactive::copy_state(&mut copied, &props, names)
+                            }
+                            LootAction::CopyComponents(names) => {
+                                interactive::copy_components(&mut copied, &context.copied, names)
+                            }
+                            _ => count = rules.apply(count, function),
+                        }
                     }
                 }
                 while count > 0 {
                     let amount = count.min(item.components.max_stack_size.max(1));
-                    drop_stack(world, pos, ItemStack::new(amount, item.clone())).await;
+                    let mut stack = ItemStack::new(amount, item.clone());
+                    stack.patch.added.clone_from(&copied);
+                    drop_stack(world, pos, stack).await;
                     count -= amount;
                 }
             }
@@ -281,7 +315,7 @@ impl DropContext {
             .map_or(0, |xp| xp.experience.get().max(0) as u32)
     }
 
-    fn enchantment(&self, name: &str) -> u8 {
+    pub(crate) fn enchantment(&self, name: &str) -> u8 {
         self.tool
             .as_ref()
             .map_or(0, |s| crate::entity::enchanting::level(s, name))
@@ -344,6 +378,12 @@ impl LootRules<'_> {
             }
             match &entry.content {
                 LootPoolEntryTypes::Item(item) => return Some(item),
+                LootPoolEntryTypes::Dynamic("minecraft:sherds") => {
+                    return Some(&ItemEntry {
+                        name: "minecraft:sherds",
+                        functions: &[],
+                    });
+                }
                 LootPoolEntryTypes::Alternatives(alt) => {
                     if let Some(item) = self.select(alt.children) {
                         return Some(item);
@@ -372,6 +412,7 @@ impl LootRules<'_> {
             A::BinomialBonus(n, p) => {
                 count.saturating_add(binomial(n.saturating_add(self.fortune), p))
             }
+            A::CopyState(_) | A::CopyComponents(_) => count,
             A::ExplosionDecay => (0..count).filter(|_| self.survives()).count() as u8,
         }
     }

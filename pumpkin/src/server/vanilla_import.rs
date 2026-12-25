@@ -37,7 +37,7 @@ fn varint(out: &mut Vec<u8>, mut n: usize) {
 mod components;
 
 // Never turn unsupported components into ordinary, stackable items.
-fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack> {
+pub(super) fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack> {
     let name = tag.get_string("id")?;
     let item = Item::from_registry_key(name.strip_prefix("minecraft:").unwrap_or(name))?;
     let count = match tag.get("count") {
@@ -341,6 +341,7 @@ fn collect(
     region: (i32, i32),
     index: usize,
     pending: &mut BTreeMap<Pos, Candidate>,
+    interactive: &mut BTreeMap<Pos, (String, crate::block::interactive::Contents)>,
     seen: &mut HashSet<Pos>,
 ) -> io::Result<()> {
     let root = Nbt::read(&mut NbtReadHelper::new(raw))
@@ -373,7 +374,15 @@ fn collect(
         let tag = entry
             .extract_compound()
             .ok_or_else(|| invalid("Bad block entity"))?;
-        if tag.get("Items").is_none() {
+        let has_items = tag.get("Items").is_some();
+        let block_entity_id = tag
+            .get_string("id")
+            .map(|s| s.strip_prefix("minecraft:").unwrap_or(s));
+        let maybe_interactive = matches!(
+            block_entity_id,
+            Some("brushable_block" | "beehive" | "decorated_pot")
+        );
+        if !has_items && !maybe_interactive {
             continue;
         }
         let coordinate = |key| {
@@ -381,8 +390,8 @@ fn collect(
                 .ok_or_else(|| invalid("Missing block position"))
         };
         let pos = [coordinate("x")?, coordinate("y")?, coordinate("z")?];
-        let (owner, relative) =
-            BlockPos::new(pos[0], pos[1], pos[2]).chunk_and_chunk_relative_position();
+        let block_pos = BlockPos::new(pos[0], pos[1], pos[2]);
+        let (owner, relative) = block_pos.chunk_and_chunk_relative_position();
         if owner != at
             || !(-64..320).contains(&pos[1])
             || !(-30000000..30000000).contains(&pos[0])
@@ -395,10 +404,16 @@ fn collect(
             .get_block(relative.into())
             .ok_or_else(|| invalid("Missing block state"))?;
         let block = Block::from_state_id(state).ok_or_else(|| invalid("Unknown block state"))?;
-        if let Some(candidate) = convert(tag, pos, &block, state) {
-            pending.insert(pos, candidate);
-        } else {
-            log::warn!("Unsupported inventory at {pos:?} retained only in the import archive");
+        if has_items {
+            if let Some(candidate) = convert(tag, pos, &block, state) {
+                pending.insert(pos, candidate);
+            } else {
+                log::warn!("Unsupported inventory at {pos:?} retained only in the import archive");
+            }
+        } else if let Some(contents) =
+            crate::block::interactive::import_interactive_entry(block.name, tag)
+        {
+            interactive.insert(pos, (block.name.to_owned(), contents));
         }
     }
     Ok(())
@@ -430,6 +445,7 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
         .flat_map(|r| std::iter::once(r.pos).chain(r.second))
         .collect();
     let mut pending = BTreeMap::new();
+    let mut interactive = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut regions = 0;
     fs::create_dir_all(&archive)?;
@@ -458,7 +474,14 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
             write_bytes_atomic(&backup, &bytes)?;
         }
         AnvilChunkFile::visit_region(bytes, |index, raw| {
-            collect(raw, region, index, &mut pending, &mut seen)
+            collect(
+                raw,
+                region,
+                index,
+                &mut pending,
+                &mut interactive,
+                &mut seen,
+            )
         })?;
         regions += 1;
     }
@@ -502,8 +525,13 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
     // but before the receipt sees all published positions as already occupied.
     super::restore_records(records)?;
     write_bytes_atomic(&dest, &bytes)?;
-    let summary =
-        serde_json::json!({"regions":regions, "source_inventories":seen.len(), "added":added});
+    let interactive_added = crate::block::interactive::merge_imported_devices(root, interactive)?;
+    let summary = serde_json::json!({
+        "regions": regions,
+        "source_inventories": seen.len(),
+        "added": added,
+        "interactive_added": interactive_added,
+    });
     write_bytes_atomic(&receipt, &serde_json::to_vec(&summary)?)?;
     log::info!("Java inventory import completed: {summary}");
     Ok(())

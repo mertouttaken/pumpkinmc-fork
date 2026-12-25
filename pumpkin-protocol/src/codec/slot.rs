@@ -209,6 +209,22 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
                 byte!();
             }
         }
+        61 => {
+            for _ in 0..var!(4) {
+                var!(i32::MAX as u32);
+            }
+        }
+        64 => {
+            for _ in 0..var!(3) {
+                let start = bytes.len();
+                text_nbt(seq, &mut bytes)?;
+                if bytes.get(start) != Some(&10) {
+                    return Err(de::Error::custom("invalid hive occupant"));
+                }
+                var!(i32::MAX as u32);
+                var!(i32::MAX as u32);
+            }
+        }
         63 => {
             for _ in 0..var!(128) {
                 for _ in 0..2 {

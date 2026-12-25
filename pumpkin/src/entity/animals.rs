@@ -18,6 +18,11 @@ use std::sync::atomic::Ordering::Relaxed;
 pub struct Animal {
     pub(crate) angry_at: Option<(i32, u16)>,
     pub(crate) nectar: bool,
+    pub(crate) bee_data: Vec<u8>,
+    pub(crate) hive: Option<pumpkin_util::math::position::BlockPos>,
+    pub(crate) flower: Option<pumpkin_util::math::position::BlockPos>,
+    pub(crate) pollen_ticks: u16,
+    pub(crate) hive_cooldown: u16,
     pub(crate) ai_ticks: u32,
     pub(crate) panic: u8,
     pub(crate) roam: Option<(pumpkin_util::math::vector3::Vector3<f64>, u8)>,

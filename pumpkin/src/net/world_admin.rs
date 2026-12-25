@@ -267,9 +267,9 @@ impl World {
                 .map(|(pos, data)| (*pos, data.clone()))
                 .collect()
         };
-        for (pos, data) in self.devices.campfires(chunk_pos) {
+        for (pos, name, data) in self.devices.chunk_entities(chunk_pos) {
             if let Ok((block, state)) = self.get_block_and_block_state(&pos).await
-                && block.name.ends_with("campfire")
+                && block.name == name
                 && let Some(kind) = state.block_entity_type
             {
                 out.push(ChunkBlockEntity {

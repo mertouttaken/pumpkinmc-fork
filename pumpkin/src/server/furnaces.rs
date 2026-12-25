@@ -35,6 +35,12 @@ struct SavedFurnace {
 #[path = "vanilla_import.rs"]
 mod vanilla_import;
 
+pub(crate) fn import_stack(
+    tag: &pumpkin_nbt::compound::NbtCompound,
+) -> Option<pumpkin_world::item::ItemStack> {
+    vanilla_import::stack(tag, None)
+}
+
 pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
     if std::env::var_os("PUMPKIN_IMPORT_VANILLA").is_some_and(|v| v == "1") {
         vanilla_import::run(root)?;

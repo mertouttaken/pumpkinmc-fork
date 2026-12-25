@@ -2036,7 +2036,7 @@ impl World {
         block_state_id: u16,
         flags: BlockFlags,
     ) -> u16 {
-        self.write_block_state(position, block_state_id, flags, None)
+        self.write_block_state(position, block_state_id, flags, None, None, None)
             .await
             .0
     }
@@ -2049,17 +2049,37 @@ impl World {
         next: u16,
         flags: BlockFlags,
     ) -> bool {
-        self.write_block_state(position, next, flags, Some(expected))
+        self.write_block_state(position, next, flags, Some(expected), None, None)
             .await
             .1
     }
 
+    pub(crate) async fn place_with_contents(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        next: u16,
+        expected: u16,
+        placed: crate::block::interactive::Contents,
+    ) -> bool {
+        self.write_block_state(
+            pos,
+            next,
+            BlockFlags::NOTIFY_ALL,
+            Some(expected),
+            Some(placed),
+            None,
+        )
+        .await
+        .1
+    }
     async fn write_block_state(
         self: &Arc<Self>,
         position: &BlockPos,
         block_state_id: u16,
         flags: BlockFlags,
         expected: Option<u16>,
+        placed: Option<crate::block::interactive::Contents>,
+        capture: Option<&mut block::DropContext>,
     ) -> (u16, bool, bool) {
         let Ok(chunk) = self.get_chunk(position).await else {
             // No backing chunk was loaded. Never create a replacement on a write.
@@ -2084,10 +2104,13 @@ impl World {
 
         let old_block = Block::from_state_id(replaced_block_state_id);
         let new_block = Block::from_state_id(block_state_id);
-        let released = old_block
+        let mut released = old_block
             .as_ref()
             .zip(new_block.as_ref())
-            .and_then(|(old, new)| self.devices.replace(*position, old, new));
+            .and_then(|(old, new)| self.devices.replace(*position, old, new, placed));
+        if let (Some(contents), Some(context)) = (&mut released, capture) {
+            contents.capture(context);
+        }
         // Both halves share the same column and chunk lock. A concurrent break
         // of the second half must fail its expected-state check, even across sections.
         let paired = old_block
@@ -2371,6 +2394,7 @@ impl World {
         let mut context = block::DropContext {
             tool,
             player: cause.is_some(),
+            projectile: cause.is_none() && expected.is_some() && block.name == "decorated_pot",
             ..Default::default()
         };
         let allowed = !flags.contains(BlockFlags::SKIP_DROPS)
@@ -2393,7 +2417,14 @@ impl World {
             return false;
         }
         let (_, changed, paired) = self
-            .write_block_state(position, replacement, flags, Some(state.id))
+            .write_block_state(
+                position,
+                replacement,
+                flags,
+                Some(state.id),
+                None,
+                (allowed && event.drop).then_some(&mut context),
+            )
             .await;
         if changed {
             context.matching_half = Some(paired);

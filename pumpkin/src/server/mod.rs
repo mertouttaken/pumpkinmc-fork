@@ -39,7 +39,7 @@ use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
 
 mod connection_cache;
-mod furnaces;
+pub(crate) mod furnaces;
 mod key_store;
 pub mod ticker;
 
@@ -121,6 +121,7 @@ impl Server {
         *world.signs.get_mut() =
             crate::block::fixtures::load_signs(&world_path).expect("Cannot load signs");
         let restored = furnaces::load(&world_path).expect("Cannot load furnace inventories safely");
+        world.devices = crate::block::interactive::Devices::load(&world_path);
         // Establish a baseline after a requested migration, before accepting clients.
         pumpkin_world::data::checkpoint::commit(&world_path)
             .expect("Cannot establish initial world checkpoint");

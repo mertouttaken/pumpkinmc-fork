@@ -125,7 +125,7 @@ pub struct Eating {
     slot: usize,
     stack: ItemStack,
     left: i32,
-    brush: Option<(BlockPos, u16, Item, i32)>,
+    brush: Option<(BlockPos, i32)>,
 }
 
 impl Player {
@@ -243,9 +243,6 @@ impl Player {
                     .play_sound(Sound::ItemSpyglassStopUsing)
                     .await;
             }
-            if let Some((pos, id, _, _)) = old.brush {
-                self.reset_dust(pos, id).await;
-            }
             self.hand_animation(0).await;
         }
     }
@@ -279,12 +276,14 @@ impl Player {
         }
         eat.left -= 1;
         if eat.brush.is_some() {
-            if eat.left % 10 == 0 {
+            if eat.left <= 0 {
                 let done = self.brush_step(eat).await;
                 if done {
                     active.take();
                     drop(active);
                     self.hand_animation(0).await;
+                } else {
+                    eat.left = 10;
                 }
             }
             return;
@@ -662,42 +661,14 @@ impl Player {
             }
             "brush" => {
                 let Some((pos, face)) = at else { return };
-                let Ok((block, state)) = w.get_block_and_block_state(&pos).await else {
+                let Ok(block) = w.get_block(&pos).await else {
                     return;
                 };
-                let loot = match block.name {
-                    "suspicious_sand" => [
-                        "angler_pottery_sherd",
-                        "shelter_pottery_sherd",
-                        "snort_pottery_sherd",
-                        "sniffer_egg",
-                        "coal",
-                        "wheat",
-                        "emerald",
-                        "brick",
-                    ],
-                    "suspicious_gravel" => [
-                        "burn_pottery_sherd",
-                        "friend_pottery_sherd",
-                        "host_armor_trim_smithing_template",
-                        "raiser_armor_trim_smithing_template",
-                        "coal",
-                        "wheat",
-                        "emerald",
-                        "brick",
-                    ],
-                    _ => return,
-                };
-                // Releasing and restarting the brush must not reroll the preview.
-                use std::hash::{Hash, Hasher};
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                (w.level.seed.0, pos, block.name).hash(&mut hash);
-                let Some(item) = Item::from_registry_key(loot[hash.finish() as usize % loot.len()])
-                else {
+                if !matches!(block.name, "suspicious_sand" | "suspicious_gravel") {
                     return;
-                };
-                brush = Some((pos, state.id, item, face));
-                100
+                }
+                brush = Some((pos, face));
+                10
             }
             _ => return,
         };
@@ -710,17 +681,6 @@ impl Player {
         drop(active);
         self.hand_animation(if slot == SLOT_OFFHAND { 3 } else { 1 })
             .await;
-    }
-    async fn reset_dust(&self, pos: BlockPos, id: u16) {
-        if let Some(b) = pumpkin_data::block::Block::from_state_id(id) {
-            let next = crate::block::fixtures::state(&b, id, &[("dusted", "0")]);
-            if next != id {
-                self.world()
-                    .await
-                    .replace_block_state(&pos, id, next, crate::world::BlockFlags::NOTIFY_ALL)
-                    .await;
-            }
-        }
     }
     async fn aiming_at(&self, w: &crate::world::World, pos: BlockPos) -> bool {
         let e = &self.living_entity.entity;
@@ -759,80 +719,27 @@ impl Player {
         false
     }
     async fn brush_step(&self, eat: &mut Eating) -> bool {
-        use pumpkin_data::block::Block;
-        let Some((pos, id, loot, face)) = &mut eat.brush else {
+        let Some((pos, face)) = eat.brush else {
             return true;
         };
         let w = self.world().await;
-        if !self.can_interact_with_block_at(pos, 0.5)
-            || !self.aiming_at(&w, *pos).await
+        if !self.can_interact_with_block_at(&pos, 0.5)
+            || !self.aiming_at(&w, pos).await
             || !matches!(
                 self.gamemode.load(),
                 GameMode::Survival | GameMode::Creative
             )
         {
-            self.reset_dust(*pos, *id).await;
             return true;
         }
-        let Ok((block, current)) = w.get_block_and_block_state(pos).await else {
+        let Some(outcome) = w.brush_stroke(pos, face).await else {
             return true;
         };
-        if current.id != *id {
-            return true;
-        }
-        let sand = block.name == "suspicious_sand";
-        let done = eat.left == 0;
-        let next = if done {
-            if sand {
-                Block::SAND.default_state_id
-            } else {
-                Block::GRAVEL.default_state_id
-            }
-        } else {
-            let stage = match eat.left {
-                80.. => "1",
-                50.. => "2",
-                _ => "3",
-            };
-            crate::block::fixtures::state(&block, *id, &[("dusted", stage)])
-        };
-        if next != *id
-            && !w
-                .replace_block_state(pos, *id, next, crate::world::BlockFlags::NOTIFY_ALL)
-                .await
-        {
-            return true;
-        }
-        *id = next;
-        if !done && let Some(kind) = current.block_entity_type {
-            use pumpkin_nbt::compound::NbtCompound;
-            let mut item = NbtCompound::new();
-            item.put_string("id", format!("minecraft:{}", loot.registry_key));
-            item.put_int("count", 1);
-            let mut tag = NbtCompound::new();
-            tag.put("item", pumpkin_nbt::tag::NbtTag::Compound(item));
-            tag.put_int("hit_direction", *face);
-            let data = pumpkin_nbt::Nbt::new(String::new(), tag).write_unnamed();
-            w.broadcast_packet_all(&pumpkin_protocol::client::play::CBlockEntityData::new(
-                *pos,
-                (kind as i32).into(),
-                data.to_vec().into_boxed_slice(),
-            ))
-            .await;
-        }
-        let sound = match (sand, done) {
-            (true, false) => Sound::ItemBrushBrushingSand,
-            (false, false) => Sound::ItemBrushBrushingGravel,
-            (true, true) => Sound::ItemBrushBrushingSandComplete,
-            _ => Sound::ItemBrushBrushingGravelComplete,
-        };
-        w.play_block_sound(sound, pumpkin_data::sound::SoundCategory::Blocks, *pos)
-            .await;
-        if done {
+        if let Some(item) = outcome.drop_item {
             self.wear(eat.slot, &eat.stack).await;
-            crate::block::drop_stack(&w, &pos.up(), ItemStack::new(1, loot.clone())).await;
+            crate::block::drop_stack(&w, &outcome.drop_pos, item).await;
         }
-        done
+        outcome.done
     }
     async fn chorus_teleport(&self) {
         let w = self.world().await;

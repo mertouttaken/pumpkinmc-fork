@@ -239,6 +239,26 @@ pub(super) fn apply(item: &mut ItemStack, key: &str, tag: &Tag, parent: Option<i
             }
             14
         }
+        "bees" => {
+            out = crate::block::interactive::bees_from_nbt(tag.extract_list()?)?;
+            64
+        }
+        "pot_decorations" => {
+            let parts = tag.extract_list()?;
+            if parts.len() > 4 {
+                return None;
+            }
+            varint(&mut out, parts.len());
+            for part in parts {
+                let item =
+                    pumpkin_data::item::Item::from_registry_key(vanilla(part.extract_string()?))?;
+                if item.registry_key != "brick" && !item.registry_key.ends_with("_pottery_sherd") {
+                    return None;
+                }
+                varint(&mut out, usize::from(item.id));
+            }
+            61
+        }
         "block_state" => {
             let pairs = &tag.extract_compound()?.child_tags;
             if pairs.len() > 128 {

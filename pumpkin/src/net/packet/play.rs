@@ -2464,9 +2464,28 @@ impl Player {
                 .can_place_at(world, &block, &final_block_pos)
                 .await
         {
-            let _replaced_id = world
-                .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
-                .await;
+            let Some((new_state, contents)) =
+                crate::block::interactive::Contents::placed(block.name, new_state, stack)
+            else {
+                return Ok(false);
+            };
+            if contents.has_data() {
+                let current = world.get_block_state(&final_block_pos).await?;
+                if !current.replaceable
+                    || !world
+                        .place_with_contents(&final_block_pos, new_state, current.id, contents)
+                        .await
+                {
+                    return Ok(false);
+                }
+                if block.name == "decorated_pot" {
+                    world.show_pot(final_block_pos).await;
+                }
+            } else {
+                world
+                    .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
+                    .await;
+            }
             if block.name == "spawner"
                 && let Some(kind) = crate::block::spawner::placed_kind(stack)
             {

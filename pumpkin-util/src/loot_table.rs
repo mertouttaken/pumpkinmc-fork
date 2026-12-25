@@ -31,7 +31,7 @@ pub enum LootPoolEntryTypes {
     Empty,
     Item(ItemEntry),
     LootTable,
-    Dynamic,
+    Dynamic(&'static str),
     Tag,
     Alternatives(AlternativeEntry),
     Sequence,
@@ -54,6 +54,8 @@ pub enum LootAction {
     UniformBonus(u8),
     BinomialBonus(u8, f32),
     ExplosionDecay,
+    CopyState(&'static [&'static str]),
+    CopyComponents(&'static [&'static str]),
 }
 
 #[derive(Clone, Debug)]
