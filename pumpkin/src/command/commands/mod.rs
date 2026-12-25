@@ -41,6 +41,7 @@ mod summon;
 mod team;
 mod teleport;
 mod time;
+mod timings;
 mod title;
 mod tps;
 mod weather;
@@ -84,6 +85,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(team::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(difficulty::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(gamerule::init_command_tree(), PermissionLvl::Two);
+    dispatcher.register(timings::init_command_tree(), PermissionLvl::Two);
     // Three
     dispatcher.register(whitelist::tree(), PermissionLvl::Three);
     dispatcher.register_console_only(op::init_command_tree(), PermissionLvl::Three);

@@ -195,6 +195,7 @@ impl Player {
         {
             let mut ride = m.ride.lock().await;
             ride.seats.retain(|v| *v != self.entity_id());
+            m.has_riders.store(!ride.seats.is_empty(), Relaxed);
             ride.sync(t.get_entity()).await;
         }
     }
@@ -313,6 +314,7 @@ impl Player {
             return;
         }
         ride.seats.push(self.entity_id());
+        m.has_riders.store(true, Relaxed);
         ride.ticks = 0;
         ride.jumping = false;
         ride.last_move = None;
@@ -498,6 +500,7 @@ impl MobEntity {
                 let _ = p.riding.compare_exchange(e.entity_id, -1, Relaxed, Relaxed);
             }
         }
+        self.has_riders.store(false, Relaxed);
         r.sync(e).await;
         let n = e.entity_type.resource_name;
         if vehicle(n)
@@ -536,6 +539,7 @@ impl MobEntity {
                 passengers.push(p);
             } else {
                 r.seats.retain(|x| *x != id);
+                self.has_riders.store(!r.seats.is_empty(), Relaxed);
                 r.sync(e).await;
             }
         }
@@ -577,6 +581,7 @@ impl MobEntity {
                 } else {
                     a.temper = (a.temper + 10).min(100);
                     r.seats.clear();
+                    self.has_riders.store(false, Relaxed);
                     r.sync(e).await;
                     p.riding.store(-1, Relaxed);
                 }

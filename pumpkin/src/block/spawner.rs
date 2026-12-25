@@ -104,24 +104,28 @@ impl World {
         pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
     pub async fn tick_spawners(self: &Arc<Self>) {
-        if self.spawners.lock().await.is_empty() {
-            return;
-        }
-        let players: Vec<_> = self
-            .players
-            .read()
-            .await
-            .values()
-            .filter(|p| {
-                p.gamemode.load() != GameMode::Spectator && p.living_entity.health.load() > 0.
-            })
-            .map(|p| p.position())
-            .collect();
+        use rand::Rng;
+        let cfg = &pumpkin_config::advanced_config().spawner;
+        let tick_rate = pumpkin_config::advanced_config()
+            .performance
+            .mob_spawner_tick_rate as i16;
+        let players: Vec<_> = {
+            if self.spawners.lock().await.is_empty() {
+                return;
+            }
+            self.players
+                .read()
+                .await
+                .values()
+                .filter(|p| {
+                    p.gamemode.load() != GameMode::Spectator && p.living_entity.health.load() > 0.
+                })
+                .map(|p| p.position())
+                .collect()
+        };
         if players.is_empty() {
             return;
         }
-        use rand::Rng;
-        let cfg = &pumpkin_config::advanced_config().spawner;
         let next_delay = || {
             if cfg.max_spawn_delay == cfg.min_spawn_delay {
                 cfg.min_spawn_delay
@@ -129,32 +133,50 @@ impl World {
                 rand::thread_rng().gen_range(cfg.min_spawn_delay..cfg.max_spawn_delay)
             }
         };
+        let req_range_sq = f64::from(cfg.required_player_range).powi(2);
         let mut ready = vec![];
         for (&pos, s) in self.spawners.lock().await.iter_mut() {
             let center = pos.0.to_f64().add_raw(0.5, 0.5, 0.5);
-            if !players.iter().any(|p| {
-                p.squared_distance_to_vec(center) < f64::from(cfg.required_player_range).powi(2)
-            }) {
+            if !players
+                .iter()
+                .any(|p| p.squared_distance_to_vec(center) < req_range_sq)
+            {
                 continue;
             }
             if s.delay == -1 {
                 s.delay = next_delay();
             }
             if s.delay > 0 {
-                s.delay = (s.delay
-                    - pumpkin_config::advanced_config()
-                        .performance
-                        .mob_spawner_tick_rate as i16)
-                    .max(0);
+                s.delay = (s.delay - tick_rate).max(0);
                 continue;
             }
             ready.push((pos, s.kind.clone()));
         }
+        if ready.is_empty() {
+            return;
+        }
+        // Snapshot live mob positions once per tick across all ready spawners.
+        let mut live_mobs: Vec<(EntityType, pumpkin_util::math::vector3::Vector3<f64>)> = self
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|e| e.mob().is_some())
+            .map(|e| {
+                let ent = e.get_entity();
+                (ent.entity_type, ent.pos.load())
+            })
+            .collect();
+        let daytime = self.level_time.lock().await.query_daytime();
+        let difficulty = self.current_difficulty();
+        let ignore_light = pumpkin_config::advanced_config()
+            .entities
+            .spawner_ignore_light_level;
         for (pos, name) in ready {
-            if !self
-                .get_block(&pos)
+            if !crate::entity::ai::path::loaded_state(self, pos)
                 .await
-                .is_ok_and(|b| b.name == "spawner")
+                .and_then(pumpkin_data::block::Block::from_state_id)
+                .is_some_and(|b| b.name == "spawner")
             {
                 continue;
             }
@@ -180,23 +202,20 @@ impl World {
                     | "magma_cube"
                     | "zombie_villager"
             );
-            if hostile && self.current_difficulty() == Difficulty::Peaceful {
+            if hostile && difficulty == Difficulty::Peaceful {
                 continue;
             }
             let center = pos.0.to_f64().add_raw(0.5, 0.5, 0.5);
             let extent = f64::from(cfg.spawn_range) + 0.5;
-            let near: Vec<_> = self
-                .entities
-                .read()
-                .await
-                .values()
-                .filter(|e| e.get_entity().entity_type == kind)
-                .map(|e| e.get_entity().pos.load())
-                .filter(|v| {
-                    (v.x - center.x).abs() <= extent
+            let near: Vec<_> = live_mobs
+                .iter()
+                .filter(|(t, v)| {
+                    *t == kind
+                        && (v.x - center.x).abs() <= extent
                         && (v.z - center.z).abs() <= extent
                         && (v.y - center.y).abs() <= extent
                 })
+                .map(|(_, v)| *v)
                 .collect();
             let mut count = near.len();
             let mut occupied = near;
@@ -226,10 +245,13 @@ impl World {
                 }
                 let mut free = true;
                 for y in 0..(kind.dimension[1].ceil() as i32).max(1) {
-                    if !self
-                        .get_block_state(&BlockPos::new(p.0.x, p.0.y + y, p.0.z))
-                        .await
-                        .is_ok_and(|s| s.air)
+                    if !crate::entity::ai::path::loaded_state(
+                        self,
+                        BlockPos::new(p.0.x, p.0.y + y, p.0.z),
+                    )
+                    .await
+                    .and_then(pumpkin_world::block::registry::get_state_by_state_id)
+                    .is_some_and(|s| s.air)
                     {
                         free = false;
                         break;
@@ -239,9 +261,7 @@ impl World {
                     continue;
                 }
                 if hostile
-                    && !pumpkin_config::advanced_config()
-                        .entities
-                        .spawner_ignore_light_level
+                    && !ignore_light
                     && matches!(
                         name.as_str(),
                         "zombie"
@@ -253,11 +273,11 @@ impl World {
                             | "enderman"
                             | "zombie_villager"
                     )
-                    && !(12542..=23459).contains(&self.level_time.lock().await.query_daytime())
+                    && !(12542..=23459).contains(&daytime)
                     && self
-                        .get_top_block(pumpkin_util::math::vector2::Vector2::new(p.0.x, p.0.z))
+                        .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(p.0.x, p.0.z))
                         .await
-                        < p.0.y
+                        .is_none_or(|top| top < p.0.y)
                 {
                     continue;
                 }
@@ -279,6 +299,7 @@ impl World {
                 if !self.spawn_entity(spawned_mob).await {
                     break;
                 }
+                live_mobs.push((kind, point));
                 occupied.push(point);
                 count += 1;
                 spawned = true;

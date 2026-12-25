@@ -50,7 +50,9 @@ impl Entity {
                 acceleration: 0.,
             }));
         }
-        if let Some((holder, _)) = *self.leash.lock().await {
+        if self.has_leash.load(std::sync::atomic::Ordering::Relaxed)
+            && let Some((holder, _)) = *self.leash.lock().await
+        {
             frames.push(frame(&CEntityLink {
                 id: self.entity_id,
                 holder,
@@ -59,15 +61,22 @@ impl Entity {
         frames
     }
     pub(crate) async fn release_leash(&self, expected: Option<i32>) {
+        if !self.has_leash.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let paid = {
             let mut link = self.leash.lock().await;
             let Some((holder, paid)) = *link else {
+                self.has_leash
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
                 return;
             };
             if expected.is_some_and(|id| id != holder) {
                 return;
             }
             *link = None;
+            self.has_leash
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             paid
         };
         let world = self.world.read().await.clone();
@@ -93,6 +102,9 @@ impl Entity {
 impl MobEntity {
     pub(super) async fn follow_leash(&self) {
         let e = &self.living_entity.entity;
+        if !e.has_leash.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let link = *e.leash.lock().await;
         let Some((holder, _)) = link else {
             return;
@@ -134,6 +146,8 @@ impl Player {
             return;
         }
         *link = Some((self.entity_id(), self.gamemode.load() != GameMode::Creative));
+        e.has_leash
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         drop(link);
         e.tracked(
             &*self.world().await,

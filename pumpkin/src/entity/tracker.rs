@@ -174,19 +174,19 @@ pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
     }
 }
 impl World {
-    pub(crate) async fn refresh_viewers(&self, entities: &[Arc<dyn EntityBase>]) {
-        let players: Vec<_> = self
-            .players
-            .read()
-            .await
-            .values()
+    pub(crate) async fn refresh_viewers(
+        &self,
+        entities: &[Arc<dyn EntityBase>],
+        active_players: &[Arc<Player>],
+    ) {
+        let players: Vec<&Arc<Player>> = active_players
+            .iter()
             .filter(|p| p.has_client_loaded())
-            .cloned()
             .collect();
         let cfg = &advanced_config().entity_tracking_range;
         let mut grid: HashMap<(i32, i32), Vec<&Arc<Player>>> = HashMap::new();
         let cell = |v: f64| (v.floor() as i32) >> 6;
-        for p in &players {
+        for &p in &players {
             let pos = p.position();
             grid.entry((cell(pos.x), cell(pos.z))).or_default().push(p);
         }
@@ -224,7 +224,7 @@ impl World {
             let range = f64::from(e.tracking_distance());
             let pos = e.pos.load();
             if !cfg.enabled || players.len() < 8 {
-                for p in &players {
+                for &p in &players {
                     if !known.contains(&p.client.id) {
                         watch(target.as_ref(), p, true).await;
                     }
@@ -233,7 +233,7 @@ impl World {
                 for x in cell(pos.x - range)..=cell(pos.x + range) {
                     for z in cell(pos.z - range)..=cell(pos.z + range) {
                         if let Some(group) = grid.get(&(x, z)) {
-                            for p in group {
+                            for &p in group {
                                 if !known.contains(&p.client.id) {
                                     watch(target.as_ref(), p, true).await;
                                 }
@@ -248,15 +248,21 @@ impl World {
         }
     }
 }
-pub(crate) async fn active(t: &dyn EntityBase, tick: i64, players: &[Arc<Player>]) -> bool {
+pub(crate) fn active(
+    t: &dyn EntityBase,
+    tick: i64,
+    player_positions: &[pumpkin_util::math::vector3::Vector3<f64>],
+) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
     let Some(m) = t.mob() else {
         return true;
     };
     let e = t.get_entity();
     let name = e.entity_type.resource_name;
-    if e.leash.lock().await.is_some()
+    if e.has_leash.load(Relaxed)
+        || m.has_riders.load(Relaxed)
         || m.living_entity.health.load() <= 0.
-        || !e.on_ground.load(std::sync::atomic::Ordering::Relaxed)
+        || !e.on_ground.load(Relaxed)
     {
         return true;
     }
@@ -270,13 +276,16 @@ pub(crate) async fn active(t: &dyn EntityBase, tick: i64, players: &[Arc<Player>
     } else {
         return true;
     };
-    range == 0
-        || players
-            .iter()
-            .any(|p| p.position().squared_distance_to_vec(e.pos.load()) <= f64::from(range).powi(2))
+    if range == 0 {
+        return true;
+    }
+    let range_sq = f64::from(range) * f64::from(range);
+    let pos = e.pos.load();
+    player_positions
+        .iter()
+        .any(|p| p.squared_distance_to_vec(pos) <= range_sq)
         || (every > 0
             && (tick + i64::from(e.entity_id)).rem_euclid(i64::from(every)) < i64::from(duration))
-        || !m.ride.lock().await.seats.is_empty()
 }
 impl World {
     pub(crate) async fn merge_drop(&self, t: &dyn EntityBase) -> bool {

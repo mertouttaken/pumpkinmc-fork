@@ -74,6 +74,7 @@ pub struct MobEntity {
     pub(crate) special: super::special::Special,
     pub(crate) fuse: std::sync::atomic::AtomicU8,
     pub(crate) from_spawner: std::sync::atomic::AtomicBool,
+    pub(crate) has_riders: std::sync::atomic::AtomicBool,
     pub shell: super::shulker::Shell,
     pub ride: Mutex<super::riding::Ride>,
     pub animal: Mutex<super::animals::Animal>,
@@ -213,7 +214,7 @@ impl EntityBase for MobEntity {
             }
             return;
         }
-        {
+        if living.has_effects.load(Relaxed) {
             let mut effects = living.active_effects.lock().await;
             let mut change = 0.;
             effects.retain(|kind, e| {
@@ -233,6 +234,7 @@ impl EntityBase for MobEntity {
                 }
                 e.duration != 0
             });
+            living.has_effects.store(!effects.is_empty(), Relaxed);
             drop(effects);
             if change != 0. {
                 living
@@ -481,6 +483,7 @@ pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
         special: Default::default(),
         fuse: Default::default(),
         from_spawner: std::sync::atomic::AtomicBool::new(false),
+        has_riders: std::sync::atomic::AtomicBool::new(false),
         shell: Default::default(),
         ride: Default::default(),
         animal: Default::default(),

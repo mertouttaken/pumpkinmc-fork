@@ -116,6 +116,7 @@ pub struct Entity {
     /// A unique identifier for the entity
     pub spawn_data: AtomicI32,
     pub(crate) leash: tokio::sync::Mutex<Option<(i32, bool)>>,
+    pub(crate) has_leash: AtomicBool,
     pub entity_id: EntityId,
     /// A persistent, unique identifier for the entity
     pub entity_uuid: uuid::Uuid,
@@ -183,6 +184,7 @@ impl Entity {
             tracker: Default::default(),
             spawn_data: AtomicI32::new(0),
             leash: Default::default(),
+            has_leash: AtomicBool::new(false),
             entity_id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             entity_uuid,
             entity_type,

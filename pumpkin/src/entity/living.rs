@@ -42,6 +42,7 @@ pub struct LivingEntity {
     /// The distance the entity has been falling.
     pub fall_distance: AtomicCell<f32>,
     pub active_effects: Mutex<HashMap<EffectType, Effect>>,
+    pub(crate) has_effects: std::sync::atomic::AtomicBool,
 }
 impl LivingEntity {
     pub fn new(entity: Entity) -> Self {
@@ -58,6 +59,7 @@ impl LivingEntity {
             burning: std::sync::atomic::AtomicU16::new(0),
             player_hit_ticks: AtomicU8::new(0),
             active_effects: Mutex::new(HashMap::new()),
+            has_effects: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -151,6 +153,9 @@ impl LivingEntity {
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type) {
             return None;
+        }
+        if !self.has_effects.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(amount);
         }
 
         let effects = self.active_effects.lock().await;
@@ -248,15 +253,23 @@ impl LivingEntity {
             return;
         }
         effects.insert(effect.r#type, effect);
+        self.has_effects
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         // TODO broadcast metadata
     }
 
     pub async fn has_effect(&self, effect: EffectType) -> bool {
+        if !self.has_effects.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         let effects = self.active_effects.lock().await;
         effects.contains_key(&effect)
     }
 
     pub async fn get_effect(&self, effect: EffectType) -> Option<Effect> {
+        if !self.has_effects.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
         let effects = self.active_effects.lock().await;
         effects.get(&effect).cloned()
     }

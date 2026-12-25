@@ -298,14 +298,15 @@ impl Player {
     }
     pub async fn clear_potion_effects(&self) {
         self.sync_absorption(0.).await;
-        let kinds: Vec<_> = self
-            .living_entity
-            .active_effects
-            .lock()
-            .await
-            .drain()
-            .map(|(e, _)| e)
-            .collect();
+        if !self.living_entity.has_effects.load(Relaxed) {
+            return;
+        }
+        let kinds: Vec<_> = {
+            let mut active = self.living_entity.active_effects.lock().await;
+            let list = active.drain().map(|(e, _)| e).collect();
+            self.living_entity.has_effects.store(false, Relaxed);
+            list
+        };
         for kind in kinds {
             self.remove_visual(kind).await;
         }
@@ -359,8 +360,12 @@ impl Player {
         }
     }
     pub async fn tick_potions(&self) {
+        if !self.living_entity.has_effects.load(Relaxed) {
+            return;
+        }
         let mut active = self.living_entity.active_effects.lock().await;
         if active.is_empty() {
+            self.living_entity.has_effects.store(false, Relaxed);
             return;
         }
         let mut expired = vec![];
@@ -388,6 +393,9 @@ impl Player {
                 true
             }
         });
+        self.living_entity
+            .has_effects
+            .store(!active.is_empty(), Relaxed);
         drop(active);
         for k in expired {
             if k == E::Absorption {

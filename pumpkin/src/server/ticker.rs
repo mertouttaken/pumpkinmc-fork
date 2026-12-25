@@ -186,6 +186,7 @@ impl Ticker {
                 .lock()
                 .unwrap()
                 .record(started_at, finished_at, work);
+            server.timings.record_tick(work);
             server
                 .broadcast_debug_sample([total_ns, work_ns, 0, idle_ns])
                 .await;

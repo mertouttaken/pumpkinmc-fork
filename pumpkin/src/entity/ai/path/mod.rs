@@ -26,6 +26,7 @@ pub struct Navigator {
     repath_cooldown: u8,
     cached_dest: Option<BlockPos>,
     idle_target: Option<Vector3<f64>>,
+    shapes_scratch: Vec<BoundingBox>,
 }
 
 pub struct NavigatorGoal {
@@ -380,8 +381,16 @@ impl Navigator {
         }
         motion.x = motion.x.clamp(-1., 1.);
         motion.z = motion.z.clamp(-1., 1.);
-        let Some((pos, grounded, vy)) =
-            resolve_loaded(&world, entity, start, motion, can_step).await
+        let Some((pos, grounded, vy)) = resolve_loaded_into(
+            &world,
+            entity,
+            start,
+            motion,
+            can_step,
+            started_grounded,
+            &mut self.shapes_scratch,
+        )
+        .await
         else {
             return;
         };
@@ -457,40 +466,91 @@ pub(crate) async fn resolve_loaded(
     motion: Vector3<f64>,
     can_step: bool,
 ) -> Option<(Vector3<f64>, bool, f64)> {
+    let mut shapes = Vec::new();
+    resolve_loaded_into(world, entity, start, motion, can_step, false, &mut shapes).await
+}
+
+async fn resolve_loaded_into(
+    world: &crate::world::World,
+    entity: &Entity,
+    start: Vector3<f64>,
+    motion: Vector3<f64>,
+    can_step: bool,
+    started_grounded: bool,
+    shapes: &mut Vec<BoundingBox>,
+) -> Option<(Vector3<f64>, bool, f64)> {
     let size = entity.bounding_box_size.load();
     let radius = f64::from(size.width) * 0.5;
     let end = start + motion;
-    let mut shapes = Vec::new();
+    shapes.clear();
+    let horizontal_idle = motion.x == 0.0 && motion.z == 0.0;
     // Include tall shapes below the feet and headroom for a one-block step.
     let bottom = (start.y.min(end.y).floor() as i32 - 1).max(-64);
-    let top = (((start.y + 1.).max(end.y) + f64::from(size.height)).floor() as i32).min(319);
-    for x in
-        (start.x.min(end.x) - radius).floor() as i32..=(start.x.max(end.x) + radius).floor() as i32
-    {
-        for z in (start.z.min(end.z) - radius).floor() as i32
-            ..=(start.z.max(end.z) + radius).floor() as i32
-        {
-            let (key, relative) = BlockPos::new(x, 0, z).chunk_and_chunk_relative_position();
-            let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
-                return None;
-            };
-            let chunk = chunk.read().await;
-            for y in bottom..=top {
-                let at =
-                    ChunkRelativeBlockCoordinates::from(Vector3::new(relative.x, y, relative.z));
-                if let Some(state) = chunk.blocks.get_block(at) {
-                    if state == 0 {
-                        continue;
-                    }
-                    let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
-                    for shape in get_block_collision_shapes(state).unwrap_or_default() {
-                        shapes.push(base.offset(BoundingBox::new_array(shape.min, shape.max)));
+    let top = if horizontal_idle && motion.y <= 0.0 && started_grounded {
+        // Resting grounded entity with zero horizontal velocity only needs floor support check.
+        (start.y.floor() as i32).min(319)
+    } else {
+        (((start.y + 1.).max(end.y) + f64::from(size.height)).floor() as i32).min(319)
+    };
+    let min_x = (start.x.min(end.x) - radius).floor() as i32;
+    let max_x = (start.x.max(end.x) + radius).floor() as i32;
+    let min_z = (start.z.min(end.z) - radius).floor() as i32;
+    let max_z = (start.z.max(end.z) + radius).floor() as i32;
+
+    let mut collect_column = |chunk: &pumpkin_world::chunk::ChunkData, x: i32, z: i32| {
+        let rx = x.rem_euclid(16);
+        let rz = z.rem_euclid(16);
+        for y in bottom..=top {
+            let at = ChunkRelativeBlockCoordinates::from(Vector3::new(rx, y, rz));
+            if let Some(state) = chunk.blocks.get_block(at) {
+                if state == 0 {
+                    continue;
+                }
+                let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
+                for shape in get_block_collision_shapes(state).unwrap_or_default() {
+                    shapes.push(base.offset(BoundingBox::new_array(shape.min, shape.max)));
+                }
+            }
+        }
+    };
+
+    let min_cx = min_x.div_euclid(16);
+    let max_cx = max_x.div_euclid(16);
+    let min_cz = min_z.div_euclid(16);
+    let max_cz = max_z.div_euclid(16);
+    if min_cx == max_cx && min_cz == max_cz {
+        // Fast path (~99% of ticks): entire entity footprint fits inside a single chunk lock.
+        let key = pumpkin_util::math::vector2::Vector2::new(min_cx, min_cz);
+        let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+            return None;
+        };
+        let chunk = chunk.read().await;
+        for x in min_x..=max_x {
+            for z in min_z..=max_z {
+                collect_column(&chunk, x, z);
+            }
+        }
+    } else {
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                let key = pumpkin_util::math::vector2::Vector2::new(cx, cz);
+                let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+                    return None;
+                };
+                let chunk = chunk.read().await;
+                let x0 = min_x.max(cx * 16);
+                let x1 = max_x.min(cx * 16 + 15);
+                let z0 = min_z.max(cz * 16);
+                let z1 = max_z.min(cz * 16 + 15);
+                for x in x0..=x1 {
+                    for z in z0..=z1 {
+                        collect_column(&chunk, x, z);
                     }
                 }
             }
         }
     }
-    Some(resolve(start, motion, &size, &shapes, can_step))
+    Some(resolve(start, motion, &size, shapes, can_step))
 }
 
 fn resolve(

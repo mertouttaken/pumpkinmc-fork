@@ -75,9 +75,7 @@ impl BeaconStore {
             .collect();
         let data = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
         let path = Self::path(world_path);
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, data)?;
-        fs::rename(&tmp, &path)
+        pumpkin_world::data::write_bytes_atomic(&path, &data)
     }
 }
 

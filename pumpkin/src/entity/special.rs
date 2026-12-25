@@ -56,14 +56,19 @@ impl LivingEntity {
         }
     }
     pub(crate) async fn death_effects(&self) {
+        if !self.has_effects.load(Relaxed) {
+            return;
+        }
         // Consume triggers before awaiting world writes so repeated death callbacks cannot pay out twice.
         let (gust, web, ooze) = {
             let mut effects = self.active_effects.lock().await;
-            (
+            let res = (
                 effects.remove(&E::WindCharged).is_some(),
                 effects.remove(&E::Weaving).is_some(),
                 effects.remove(&E::Oozing).is_some(),
-            )
+            );
+            self.has_effects.store(!effects.is_empty(), Relaxed);
+            res
         };
         if !gust && !web && !ooze {
             return;
@@ -308,7 +313,9 @@ impl MobEntity {
                     m.living_entity
                         .burning
                         .store(self.living_entity.burning.load(Relaxed), Relaxed);
+                    let has_old_effects = !old_effects.is_empty();
                     *m.living_entity.active_effects.lock().await = old_effects;
+                    m.living_entity.has_effects.store(has_old_effects, Relaxed);
                     if is_pig && old_age < 0 {
                         m.animal.lock().await.age = old_age;
                     }

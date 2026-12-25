@@ -42,6 +42,7 @@ mod connection_cache;
 pub(crate) mod furnaces;
 mod key_store;
 pub mod ticker;
+pub(crate) mod timings;
 
 pub const CURRENT_MC_VERSION: &str = "1.21.4";
 
@@ -85,6 +86,7 @@ pub struct Server {
     pub player_data_storage: ServerPlayerData,
     pub(crate) tick_metrics: std::sync::Mutex<ticker::TickMetrics>,
     pub(crate) tick_control: std::sync::Mutex<ticker::TickControl>,
+    pub(crate) timings: timings::TimingsProfiler,
     tasks: TaskTracker,
 }
 
@@ -174,6 +176,7 @@ impl Server {
             ),
             tick_metrics: Default::default(),
             tick_control: Default::default(),
+            timings: Default::default(),
             tasks: TaskTracker::new(),
         }
     }

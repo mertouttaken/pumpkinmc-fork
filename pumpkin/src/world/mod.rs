@@ -284,6 +284,13 @@ impl World {
             .remove(&pos);
     }
 
+    pub(crate) fn chunk_packet_cache_len(&self) -> usize {
+        self.chunk_packet_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub fn get_comparator_output(&self, pos: &BlockPos) -> u8 {
         self.comparator_outputs
             .read()
@@ -675,9 +682,17 @@ impl World {
     }
 
     pub async fn tick(self: &Arc<Self>, server: &Server) {
+        use crate::server::timings::TimingsPhase;
+        use std::time::Instant;
+
+        let t0 = Instant::now();
         self.flush_block_updates().await;
+        server
+            .timings
+            .record_phase(TimingsPhase::FlushBlocksAndLight, t0.elapsed());
 
         // world ticks
+        let t_world = Instant::now();
         {
             let advance_daylight = self
                 .gamerules
@@ -695,18 +710,37 @@ impl World {
             let mut weather = self.weather.lock().await;
             weather.tick_weather(self).await;
         };
+        let mut world_ns = t_world.elapsed();
 
+        let t_sched = Instant::now();
         self.tick_scheduled_block_ticks().await;
+        server
+            .timings
+            .record_phase(TimingsPhase::ScheduledTicks, t_sched.elapsed());
+
+        let t_rand = Instant::now();
         self.tick_random_blocks().await;
+        server
+            .timings
+            .record_phase(TimingsPhase::RandomTicks, t_rand.elapsed());
+
+        let t_sleep = Instant::now();
         self.tick_sleep().await;
+        world_ns += t_sleep.elapsed();
+
         let tick = self.level_time.lock().await.world_age;
         let cfg = pumpkin_config::advanced_config();
         let rate = cfg.performance.mob_spawner_tick_rate;
         if rate > 0 && tick % i64::from(rate) == 0 {
+            let t_spw = Instant::now();
             self.tick_spawners().await;
+            server
+                .timings
+                .record_phase(TimingsPhase::Spawners, t_spw.elapsed());
         }
         let gc = cfg.chunk_gc.period_in_ticks;
         if gc > 0 && tick % i64::from(gc) == 0 {
+            let t_gc = Instant::now();
             let stale: Vec<_> = self
                 .level
                 .loaded_chunks
@@ -719,19 +753,37 @@ impl World {
                 self.level.clean_chunks(&stale).await;
                 self.invalidate_chunk_caches(&stale);
             }
+            server
+                .timings
+                .record_phase(TimingsPhase::ChunkGc, t_gc.elapsed());
         }
         let limit = pumpkin_config::advanced_config()
             .hopper
             .budget(tick, pumpkin_config::BASIC_CONFIG.tps);
         if limit > 0 {
+            let t_hop = Instant::now();
             self.tick_hoppers(limit).await;
+            server
+                .timings
+                .record_phase(TimingsPhase::Hoppers, t_hop.elapsed());
         }
 
+        let t_fur = Instant::now();
         self.tick_furnaces().await;
+        server
+            .timings
+            .record_phase(TimingsPhase::Furnaces, t_fur.elapsed());
+
+        let t_dev = Instant::now();
         self.tick_devices().await;
         self.tick_brewing(server).await;
+        server
+            .timings
+            .record_phase(TimingsPhase::DevicesAndBrewing, t_dev.elapsed());
+
         // Avoid holding the player map across effect and fishing broadcasts.
         let ticking_players: Vec<_> = self.players.read().await.values().cloned().collect();
+        let t_env = Instant::now();
         if tick % 200 == 0 {
             self.records.lock().await.retain(|_, until| *until > tick);
         }
@@ -743,11 +795,21 @@ impl World {
         if tick % 40 == 0 {
             self.tick_villages(&ticking_players).await;
         }
+        world_ns += t_env.elapsed();
+        server
+            .timings
+            .record_phase(TimingsPhase::WeatherAndWorld, world_ns);
+
+        let t_players = Instant::now();
         for player in &ticking_players {
             player.follow_camera().await;
             player.tick(server).await;
         }
+        server
+            .timings
+            .record_phase(TimingsPhase::Players, t_players.elapsed());
 
+        let active_players: Vec<_> = self.players.read().await.values().cloned().collect();
         let entities_to_tick: Vec<_> = self.entities.read().await.values().cloned().collect();
         let tracking_interval = i64::from(
             pumpkin_config::advanced_config()
@@ -756,61 +818,130 @@ impl World {
         )
         .max(1);
         if tick % tracking_interval == 0 {
-            self.refresh_viewers(&entities_to_tick).await;
+            let t_trk = Instant::now();
+            self.refresh_viewers(&entities_to_tick, &active_players)
+                .await;
+            server
+                .timings
+                .record_phase(TimingsPhase::EntityTracking, t_trk.elapsed());
         }
 
-        let active_players: Vec<_> = self.players.read().await.values().cloned().collect();
-        let mut contacts = std::collections::HashSet::new();
+        // Batch grounded contact positions by chunk so each chunk is read-locked once per tick.
+        let t_plates = Instant::now();
+        let mut contacts_by_chunk: HashMap<Vector2<i32>, Vec<BlockPos>> = HashMap::new();
+        let mut push_contact = |pos: BlockPos| {
+            let chunk = pos.chunk_and_chunk_relative_position().0;
+            let list = contacts_by_chunk.entry(chunk).or_default();
+            if !list.contains(&pos) {
+                list.push(pos);
+            }
+        };
+        let mut player_positions = Vec::with_capacity(active_players.len());
+        let mut pickup_players = Vec::with_capacity(active_players.len());
         for player in &active_players {
             let p = player.position();
+            player_positions.push(p);
+            if player.gamemode.load() != pumpkin_util::GameMode::Spectator
+                && player.living_entity.health.load() > 0.0
+            {
+                pickup_players.push((
+                    player,
+                    player
+                        .living_entity
+                        .entity
+                        .bounding_box
+                        .load()
+                        .expand(1.0, 0.5, 1.0),
+                ));
+            }
             for x in [-0.23, 0.23] {
                 for z in [-0.23, 0.23] {
-                    contacts.insert(BlockPos::floored(p.x + x, p.y, p.z + z));
+                    push_contact(BlockPos::floored(p.x + x, p.y, p.z + z));
                 }
             }
         }
         for e in &entities_to_tick {
             let entity = e.get_entity();
             if entity.on_ground.load(std::sync::atomic::Ordering::Relaxed) {
-                contacts.insert(entity.block_pos.load());
+                push_contact(entity.block_pos.load());
             }
         }
-        for pos in contacts {
-            crate::block::blocks::redstone::plates::touch(self, pos).await;
+        let mut plate_hits = Vec::new();
+        for (chunk_pos, positions) in contacts_by_chunk {
+            let Some(chunk) = self
+                .level
+                .try_get_chunk(chunk_pos)
+                .map(|c| c.value().clone())
+            else {
+                continue;
+            };
+            let guard = chunk.read().await;
+            for pos in positions {
+                let rel = pos.chunk_and_chunk_relative_position().1;
+                if let Some(id) = guard
+                    .blocks
+                    .get_block(ChunkRelativeBlockCoordinates::from(rel))
+                    && id != 0
+                {
+                    plate_hits.push((pos, id));
+                }
+            }
         }
+        for (pos, id) in plate_hits {
+            crate::block::blocks::redstone::plates::touch_state(self, pos, id).await;
+        }
+        server
+            .timings
+            .record_phase(TimingsPhase::PressurePlates, t_plates.elapsed());
+
         // Entity ticks
+        let t_spawn = Instant::now();
         self.natural_spawns(tick, &active_players, &entities_to_tick)
             .await;
+        server
+            .timings
+            .record_phase(TimingsPhase::NaturalSpawns, t_spawn.elapsed());
+
+        let t_ent = Instant::now();
+        let detailed = server.timings.detailed_enabled();
+        let mut entity_batch: HashMap<&'static str, (u64, u64, u64)> = HashMap::new();
         for entity in entities_to_tick {
-            if !crate::entity::tracker::active(entity.as_ref(), tick, &active_players).await {
+            if !crate::entity::tracker::active(entity.as_ref(), tick, &player_positions) {
                 continue;
             }
+            let e_start = detailed.then(Instant::now);
             entity.tick(server).await;
-            let entity_box = entity.get_entity().bounding_box.load();
-            let mut collied_player = None;
-            for player in &active_players {
-                if player.gamemode.load() == pumpkin_util::GameMode::Spectator
-                    || player.living_entity.health.load() <= 0.0
-                {
-                    continue;
+            if !pickup_players.is_empty()
+                && (entity.dropped_item().is_some() || entity.exp_orb().is_some())
+            {
+                let entity_box = entity.get_entity().bounding_box.load();
+                let mut collided_player = None;
+                for (player, expanded_box) in &pickup_players {
+                    if expanded_box.intersects(&entity_box) {
+                        collided_player = Some((*player).clone());
+                        break;
+                    }
                 }
-                if player
-                    .living_entity
-                    .entity
-                    .bounding_box
-                    .load()
-                    // This is vanilla, but TODO: change this when is in a vehicle
-                    .expand(1.0, 0.5, 1.0)
-                    .intersects(&entity_box)
-                {
-                    collied_player = Some(player.clone());
-                    break;
+                if let Some(player) = collided_player {
+                    entity.on_player_collision(player).await;
                 }
             }
-            if let Some(player) = collied_player {
-                entity.on_player_collision(player).await;
+            if let Some(start) = e_start {
+                let ns = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+                let entry = entity_batch
+                    .entry(entity.get_entity().entity_type.resource_name)
+                    .or_insert((0, 0, 0));
+                entry.0 = entry.0.saturating_add(ns);
+                entry.1 = entry.1.max(ns);
+                entry.2 += 1;
             }
         }
+        if detailed && !entity_batch.is_empty() {
+            server.timings.record_entity_batch(entity_batch);
+        }
+        server
+            .timings
+            .record_phase(TimingsPhase::Entities, t_ent.elapsed());
     }
 
     pub async fn flush_block_updates(&self) {
@@ -913,6 +1044,14 @@ impl World {
         }
 
         let mut to_tick = Vec::new();
+        // Fast local xorshift64 seeded once per tick avoids thousands of thread_rng TLS lookups.
+        let mut rng_state = rand::random::<u64>() | 1;
+        let mut next_block_idx = || -> usize {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            (rng_state as usize) & 0x0FFF
+        };
         for (chunk_pos, chunk) in watched_chunks {
             let chunk_guard = chunk.read().await;
             if let pumpkin_world::chunk::ChunkBlocks::Subchunks(subchunks) = &chunk_guard.blocks {
@@ -920,7 +1059,7 @@ impl World {
                     if let pumpkin_world::chunk::SubchunkBlocks::Heterogeneous(blocks) = subchunk {
                         let base_y = (section_idx as i32) * 16 - 64;
                         for _ in 0..samples {
-                            let idx = (rand::random::<u16>() as usize) & 0x0FFF;
+                            let idx = next_block_idx();
                             let state_id = blocks[idx];
                             if state_id == 0 {
                                 continue;
@@ -949,10 +1088,10 @@ impl World {
         }
 
         for (pos, block) in to_tick {
-            if !self
-                .get_block(&pos)
+            if !crate::entity::ai::path::loaded_state(self, pos)
                 .await
-                .is_ok_and(|current| current.id == block.id)
+                .and_then(Block::from_state_id)
+                .is_some_and(|current| current.id == block.id)
             {
                 continue;
             }
