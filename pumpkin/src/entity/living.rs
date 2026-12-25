@@ -213,6 +213,13 @@ impl LivingEntity {
         let new_health = (self.health.load() - amount).max(0.0);
 
         if new_health == 0.0 {
+            if matches!(
+                damage_type,
+                DamageType::LAVA | DamageType::IN_FIRE | DamageType::ON_FIRE
+            ) {
+                self.burning
+                    .fetch_max(1, std::sync::atomic::Ordering::Relaxed);
+            }
             self.kill().await;
         } else {
             self.set_health(new_health).await;
@@ -222,7 +229,11 @@ impl LivingEntity {
     }
 
     pub(super) async fn ignite_mob(&self, ticks: u16) {
-        if !self.entity.entity_type.fire_immune && self.health.load() > 0. {
+        // Flame and Fire Aspect are applied after an accepted hit, even if it killed the mob.
+        if ticks > 0
+            && !self.entity.entity_type.fire_immune
+            && self.death_time.load(std::sync::atomic::Ordering::Relaxed) == 0
+        {
             self.burning
                 .fetch_max(ticks, std::sync::atomic::Ordering::Relaxed);
             self.entity.set_on_fire(true).await;

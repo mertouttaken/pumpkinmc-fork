@@ -1,6 +1,128 @@
 use crate::entity::{Entity, experience_orb::ExperienceOrbEntity, item::ItemEntity};
 use pumpkin_data::{entity::EntityType, item::Item};
-use rand::Rng;
+use pumpkin_protocol::client::play::EquipmentSlot;
+use pumpkin_util::Difficulty;
+use pumpkin_world::item::ItemStack;
+use rand::{Rng, SeedableRng};
+
+pub(super) fn equipment(
+    entity: &Entity,
+    difficulty: Difficulty,
+) -> Vec<(EquipmentSlot, ItemStack)> {
+    use EquipmentSlot::*;
+    let mut rng = rand::rngs::StdRng::from_seed({
+        let mut bytes = [0; 32];
+        bytes[..16].copy_from_slice(entity.entity_uuid.as_bytes());
+        bytes
+    });
+    let mut gear = Vec::new();
+    let name = entity.entity_type.resource_name;
+    let hard = matches!(difficulty, Difficulty::Hard);
+    let weapon = match name {
+        "skeleton" | "stray" | "bogged" => Some(Item::BOW),
+        "pillager" => Some(Item::CROSSBOW),
+        "wither_skeleton" => Some(Item::STONE_SWORD),
+        "vindicator" => Some(Item::IRON_AXE),
+        "piglin_brute" => Some(Item::GOLDEN_AXE),
+        "piglin" if rng.gen_bool(0.5) => Some(Item::CROSSBOW),
+        "piglin" | "zombified_piglin" => Some(Item::GOLDEN_SWORD),
+        "drowned" if rng.gen_bool(0.1) => Some(if rng.gen_ratio(10, 16) {
+            Item::TRIDENT
+        } else {
+            Item::FISHING_ROD
+        }),
+        "zombie" | "zombie_villager" | "husk" if rng.gen_bool(if hard { 0.05 } else { 0.01 }) => {
+            Some(if rng.gen_ratio(1, 3) {
+                Item::IRON_SWORD
+            } else {
+                Item::IRON_SHOVEL
+            })
+        }
+        _ => None,
+    };
+    if let Some(item) = weapon {
+        gear.push((MainHand, ItemStack::new(1, item)));
+    }
+    if name == "drowned" && rng.gen_bool(0.03) {
+        gear.push((OffHand, ItemStack::new(1, Item::NAUTILUS_SHELL)));
+    }
+    if matches!(
+        name,
+        "zombie" | "husk" | "zombie_villager" | "skeleton" | "stray" | "bogged"
+    ) && rng.gen_bool(match difficulty {
+        Difficulty::Hard => 0.15,
+        Difficulty::Normal => 0.075,
+        _ => 0.0,
+    }) {
+        let mut material = rng.gen_range(0..=1);
+        for _ in 0..3 {
+            material += usize::from(rng.gen_bool(0.095));
+        }
+        let material = ["leather", "golden", "chainmail", "iron", "diamond"][material];
+        for (slot, part) in [
+            (Feet, "boots"),
+            (Legs, "leggings"),
+            (Chest, "chestplate"),
+            (Head, "helmet"),
+        ] {
+            if let Some(item) = Item::from_registry_key(&format!("{material}_{part}")) {
+                gear.push((slot, ItemStack::new(1, item)));
+            }
+            if rng.gen_bool(if hard { 0.1 } else { 0.25 }) {
+                break;
+            }
+        }
+    }
+    gear
+}
+
+fn gear_rewards(
+    gear: &[(EquipmentSlot, ItemStack)],
+    player: bool,
+    looting: u8,
+) -> (Vec<ItemStack>, u32) {
+    let mut rng = rand::thread_rng();
+    let mut drops = Vec::new();
+    let mut xp = 0;
+    for (_, stack) in gear {
+        let guaranteed = stack.item.id == Item::NAUTILUS_SHELL.id;
+        if player && !guaranteed {
+            xp += rng.gen_range(1..=3);
+        }
+        if !guaranteed && (!player || !rng.gen_bool(0.085 + 0.01 * f64::from(looting.min(3)))) {
+            continue;
+        }
+        if crate::entity::enchanting::level(stack, "vanishing_curse") != 0 {
+            continue;
+        }
+        let mut item = stack.clone();
+        if let Some(max) = crate::entity::survival::durability_limit(&item) {
+            let upper = rng.gen_range(0..max.saturating_sub(3).max(1));
+            let left = (3 + rng.gen_range(0..=upper)).min(max);
+            crate::entity::survival::set_item_damage(&mut item, max - left);
+        }
+        drops.push(item);
+    }
+    (drops, xp)
+}
+
+fn cooked(id: u16) -> u16 {
+    for (raw, done) in [
+        (Item::BEEF, Item::COOKED_BEEF),
+        (Item::MUTTON, Item::COOKED_MUTTON),
+        (Item::CHICKEN, Item::COOKED_CHICKEN),
+        (Item::PORKCHOP, Item::COOKED_PORKCHOP),
+        (Item::RABBIT, Item::COOKED_RABBIT),
+        (Item::COD, Item::COOKED_COD),
+        (Item::SALMON, Item::COOKED_SALMON),
+        (Item::POTATO, Item::BAKED_POTATO),
+    ] {
+        if id == raw.id {
+            return done.id;
+        }
+    }
+    id
+}
 use std::sync::Arc;
 
 // Preserve the unenchanted baseline for existing reward range checks.
@@ -108,7 +230,7 @@ fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16,
             );
         }
         "chicken" => {
-            add(Item::CHICKEN, 1);
+            add(Item::CHICKEN, 1 + rng.gen_range(0..=bonus));
             add(
                 Item::FEATHER,
                 rng.gen_range(0..=2) + rng.gen_range(0..=bonus),
@@ -129,7 +251,10 @@ fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16,
             add(Item::POPPY, rng.gen_range(0..=2));
         }
         "rabbit" => {
-            add(Item::RABBIT, 1);
+            add(
+                Item::RABBIT,
+                rng.gen_range(0..=1) + rng.gen_range(0..=bonus),
+            );
             add(
                 Item::RABBIT_HIDE,
                 rng.gen_range(0..=1) + rng.gen_range(0..=bonus),
@@ -294,7 +419,13 @@ fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16,
     (items, xp)
 }
 
-pub(super) async fn spawn(entity: &Entity, player: bool, looting: u8) {
+pub(super) async fn spawn(
+    entity: &Entity,
+    player: bool,
+    looting: u8,
+    burning: bool,
+    gear: &[(EquipmentSlot, ItemStack)],
+) {
     if entity.entity_type.max_health.is_none() {
         return;
     }
@@ -314,13 +445,24 @@ pub(super) async fn spawn(entity: &Entity, player: bool, looting: u8) {
         return;
     }
     let pos = entity.pos.load();
+    let burning = burning
+        || (!entity.entity_type.fire_immune
+            && world
+                .get_block(&entity.block_pos.load())
+                .await
+                .is_ok_and(|b| matches!(b.name, "fire" | "soul_fire" | "lava")));
+    let (equipment, extra_xp) = gear_rewards(gear, player, looting);
+    for stack in equipment {
+        crate::block::drop_stack(&world, &entity.block_pos.load(), stack).await;
+    }
     for (id, count) in items {
+        let id = if burning { cooked(id) } else { id };
         let item =
             Arc::new(ItemEntity::new(world.create_entity(pos, EntityType::ITEM), id, count).await);
         world.spawn_entity(item.clone()).await;
         item.send_meta_packet().await;
     }
-    ExperienceOrbEntity::spawn(&world, pos, xp).await;
+    ExperienceOrbEntity::spawn(&world, pos, xp + extra_xp).await;
 }
 
 #[cfg(test)]

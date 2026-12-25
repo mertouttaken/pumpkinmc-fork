@@ -4,9 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pumpkin_data::{entity::EntityType, item::Item};
+use super::trades::Trade;
+use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_world::item::ItemStack;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -71,438 +71,23 @@ impl Profession {
         ];
         ALL[id.unsigned_abs() as usize % ALL.len()]
     }
-
-    /// Returns dynamic profession trades unlocked up to `level` (1..=5).
-    pub fn trades(self, level: u8) -> Vec<(ItemStack, ItemStack)> {
-        self.offers(level, Uuid::nil())
-    }
-    pub fn offers(self, level: u8, uuid: Uuid) -> Vec<(ItemStack, ItemStack)> {
-        let mut out = Vec::with_capacity(8);
-        match self {
-            Self::Farmer => {
-                out.push((
-                    ItemStack::new(20, Item::WHEAT),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(1, Item::EMERALD),
-                    ItemStack::new(6, Item::BREAD),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(6, Item::PUMPKIN),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(4, Item::APPLE),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(4, Item::MELON),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(3, Item::EMERALD),
-                        ItemStack::new(18, Item::COOKIE),
-                    ));
-                }
-                if level >= 4 {
-                    out.push((
-                        ItemStack::new(3, Item::EMERALD),
-                        ItemStack::new(3, Item::GOLDEN_CARROT),
-                    ));
-                }
-                if level >= 5 {
-                    out.push((
-                        ItemStack::new(4, Item::EMERALD),
-                        ItemStack::new(3, Item::GLISTERING_MELON_SLICE),
-                    ));
-                }
-            }
-            Self::Librarian => {
-                out.push((
-                    ItemStack::new(24, Item::PAPER),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(9, Item::EMERALD),
-                    ItemStack::new(1, Item::BOOKSHELF),
-                ));
-                out.push(crate::entity::enchanting::librarian_book(
-                    uuid.as_u128() as u64
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(4, Item::BOOK),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(1, Item::LANTERN),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(5, Item::EMERALD),
-                        ItemStack::new(1, Item::CLOCK),
-                    ));
-                    out.push((
-                        ItemStack::new(4, Item::EMERALD),
-                        ItemStack::new(1, Item::COMPASS),
-                    ));
-                }
-                if level >= 4 {
-                    out.push((
-                        ItemStack::new(20, Item::EMERALD),
-                        ItemStack::new(1, Item::NAME_TAG),
-                    ));
-                }
-            }
-            Self::Armorer => {
-                out.push((
-                    ItemStack::new(15, Item::COAL),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(5, Item::EMERALD),
-                    ItemStack::new(1, Item::IRON_HELMET),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(4, Item::IRON_INGOT),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(9, Item::EMERALD),
-                        ItemStack::new(1, Item::IRON_CHESTPLATE),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(1, Item::DIAMOND),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(5, Item::EMERALD),
-                        ItemStack::new(1, Item::SHIELD),
-                    ));
-                }
-                if level >= 4 {
-                    out.push((
-                        ItemStack::new(14, Item::EMERALD),
-                        ItemStack::new(1, Item::DIAMOND_LEGGINGS),
-                    ));
-                }
-                if level >= 5 {
-                    out.push((
-                        ItemStack::new(16, Item::EMERALD),
-                        ItemStack::new(1, Item::DIAMOND_CHESTPLATE),
-                    ));
-                }
-            }
-            Self::Weaponsmith => {
-                out.push((
-                    ItemStack::new(15, Item::COAL),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(3, Item::EMERALD),
-                    ItemStack::new(1, Item::IRON_AXE),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(4, Item::IRON_INGOT),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(7, Item::EMERALD),
-                        ItemStack::new(1, Item::IRON_SWORD),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(1, Item::DIAMOND),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(12, Item::EMERALD),
-                        ItemStack::new(1, Item::DIAMOND_AXE),
-                    ));
-                }
-                if level >= 4 {
-                    out.push((
-                        ItemStack::new(15, Item::EMERALD),
-                        ItemStack::new(1, Item::DIAMOND_SWORD),
-                    ));
-                }
-            }
-            Self::Toolsmith => {
-                out.push((
-                    ItemStack::new(15, Item::COAL),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(1, Item::EMERALD),
-                    ItemStack::new(1, Item::STONE_PICKAXE),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(4, Item::IRON_INGOT),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(4, Item::EMERALD),
-                        ItemStack::new(1, Item::IRON_PICKAXE),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(1, Item::DIAMOND),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(12, Item::EMERALD),
-                        ItemStack::new(1, Item::DIAMOND_PICKAXE),
-                    ));
-                }
-            }
-            Self::Cleric => {
-                out.push((
-                    ItemStack::new(32, Item::ROTTEN_FLESH),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(1, Item::EMERALD),
-                    ItemStack::new(2, Item::REDSTONE),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(3, Item::GOLD_INGOT),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(1, Item::LAPIS_LAZULI),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(4, Item::EMERALD),
-                        ItemStack::new(1, Item::GLOWSTONE),
-                    ));
-                    out.push((
-                        ItemStack::new(5, Item::EMERALD),
-                        ItemStack::new(1, Item::ENDER_PEARL),
-                    ));
-                }
-                if level >= 4 {
-                    out.push((
-                        ItemStack::new(3, Item::EMERALD),
-                        ItemStack::new(1, Item::EXPERIENCE_BOTTLE),
-                    ));
-                }
-            }
-            Self::Butcher => {
-                out.push((
-                    ItemStack::new(14, Item::CHICKEN),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(1, Item::EMERALD),
-                    ItemStack::new(5, Item::COOKED_PORKCHOP),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(15, Item::COAL),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(8, Item::COOKED_CHICKEN),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(10, Item::BEEF),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                }
-            }
-            Self::Shepherd => {
-                out.push((
-                    ItemStack::new(18, Item::WHITE_WOOL),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(2, Item::EMERALD),
-                    ItemStack::new(1, Item::SHEARS),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(1, Item::WHITE_WOOL),
-                    ));
-                    out.push((
-                        ItemStack::new(3, Item::EMERALD),
-                        ItemStack::new(1, Item::WHITE_BED),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(2, Item::EMERALD),
-                        ItemStack::new(3, Item::PAINTING),
-                    ));
-                }
-            }
-            Self::Fletcher => {
-                out.push((
-                    ItemStack::new(32, Item::STICK),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(1, Item::EMERALD),
-                    ItemStack::new(16, Item::ARROW),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(26, Item::FLINT),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(2, Item::EMERALD),
-                        ItemStack::new(1, Item::BOW),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(14, Item::STRING),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(3, Item::EMERALD),
-                        ItemStack::new(1, Item::CROSSBOW),
-                    ));
-                }
-            }
-            Self::Cartographer => {
-                out.push((
-                    ItemStack::new(24, Item::PAPER),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(7, Item::EMERALD),
-                    ItemStack::new(1, Item::MAP),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(11, Item::GLASS_PANE),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(7, Item::EMERALD),
-                        ItemStack::new(1, Item::ITEM_FRAME),
-                    ));
-                }
-            }
-            Self::Mason => {
-                out.push((
-                    ItemStack::new(10, Item::CLAY_BALL),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(1, Item::EMERALD),
-                    ItemStack::new(10, Item::BRICK),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(20, Item::STONE),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(4, Item::CHISELED_STONE_BRICKS),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(12, Item::QUARTZ),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(1, Item::EMERALD),
-                        ItemStack::new(1, Item::QUARTZ_BLOCK),
-                    ));
-                }
-            }
-            Self::Fisherman => {
-                out.push((
-                    ItemStack::new(20, Item::STRING),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(3, Item::EMERALD),
-                    ItemStack::new(1, Item::COD_BUCKET),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(15, Item::COD),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(2, Item::EMERALD),
-                        ItemStack::new(1, Item::CAMPFIRE),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(13, Item::SALMON),
-                        ItemStack::new(1, Item::EMERALD),
-                    ));
-                    out.push((
-                        ItemStack::new(7, Item::EMERALD),
-                        ItemStack::new(1, Item::FISHING_ROD),
-                    ));
-                }
-            }
-            Self::Leatherworker => {
-                out.push((
-                    ItemStack::new(6, Item::LEATHER),
-                    ItemStack::new(1, Item::EMERALD),
-                ));
-                out.push((
-                    ItemStack::new(3, Item::EMERALD),
-                    ItemStack::new(1, Item::LEATHER_LEGGINGS),
-                ));
-                if level >= 2 {
-                    out.push((
-                        ItemStack::new(7, Item::EMERALD),
-                        ItemStack::new(1, Item::LEATHER_CHESTPLATE),
-                    ));
-                }
-                if level >= 3 {
-                    out.push((
-                        ItemStack::new(6, Item::EMERALD),
-                        ItemStack::new(1, Item::SADDLE),
-                    ));
-                }
-            }
-        }
-        out
-    }
 }
 
 /// Scans within 6 blocks of a villager to detect its claimed workstation profession.
 pub async fn detect_villager_profession(world: &World, entity_id: i32) -> Profession {
-    let pos = {
+    let target = {
         let entities = world.entities.read().await;
         entities
             .values()
             .find(|e| e.get_entity().entity_id == entity_id)
-            .map(|e| e.get_entity().block_pos.load())
+            .map(|e| {
+                (
+                    e.get_entity().block_pos.load(),
+                    e.get_entity().entity_uuid.as_u128() as i32,
+                )
+            })
     };
-    if let Some(center) = pos {
+    if let Some((center, seed)) = target {
         for dy in -1..=2 {
             for dx in -5..=5 {
                 for dz in -5..=5 {
@@ -515,6 +100,7 @@ pub async fn detect_villager_profession(world: &World, entity_id: i32) -> Profes
                 }
             }
         }
+        return Profession::from_entity_id(seed);
     }
     Profession::from_entity_id(entity_id)
 }
@@ -524,6 +110,10 @@ pub struct VillagerRecord {
     pub profession: Profession,
     pub xp: u32,
     pub uses: Vec<i32>,
+    #[serde(default)]
+    pub demand: Vec<i32>,
+    #[serde(default)]
+    pub restock_window: Option<i64>,
 }
 
 #[derive(Default)]
@@ -553,7 +143,12 @@ impl VillagerManager {
         let path = Self::path(world_path);
         let raw = match fs::read_to_string(&path) {
             Ok(data) => data,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    last_restock_window: -1,
+                    ..Self::default()
+                });
+            }
             Err(err) => return Err(err),
         };
         let villagers: HashMap<Uuid, VillagerRecord> = serde_json::from_str(&raw)
@@ -587,66 +182,72 @@ impl VillagerManager {
         }
     }
 
-    pub fn get_or_init_villager(
+    fn snapshot(rec: &mut VillagerRecord, uuid: Uuid) -> (Vec<Trade>, u8, u32, Vec<i32>) {
+        let level = Self::level_for_xp(rec.xp);
+        let n = rec.profession.offer_count(level);
+        rec.uses.resize(n, 0);
+        rec.demand.resize(n, 0);
+        (
+            rec.profession.offers(level, uuid, &rec.demand),
+            level,
+            rec.xp,
+            rec.uses.clone(),
+        )
+    }
+
+    pub(crate) fn get_or_init_villager(
         &mut self,
         uuid: Uuid,
         detected_profession: Profession,
-    ) -> (Profession, u8, u32, Vec<i32>) {
-        let rec = self.villagers.entry(uuid).or_insert_with(|| {
-            let count = detected_profession.trades(1).len();
-            VillagerRecord {
+    ) -> (Vec<Trade>, u8, u32, Vec<i32>) {
+        let window = self.last_restock_window;
+        let rec = self
+            .villagers
+            .entry(uuid)
+            .or_insert_with(|| VillagerRecord {
                 profession: detected_profession,
                 xp: 0,
-                uses: vec![0; count],
-            }
-        });
+                uses: vec![],
+                demand: vec![],
+                restock_window: Some(window),
+            });
         if rec.xp == 0 && rec.profession != detected_profession {
             rec.profession = detected_profession;
-            rec.uses = vec![0; detected_profession.trades(1).len()];
+            rec.uses.clear();
+            rec.demand.clear();
         }
-        let level = Self::level_for_xp(rec.xp);
-        let needed = rec.profession.trades(level).len();
-        if rec.uses.len() < needed {
-            rec.uses.resize(needed, 0);
-        }
-        (rec.profession, level, rec.xp, rec.uses.clone())
+        Self::snapshot(rec, uuid)
     }
 
-    pub fn record_trade(
+    pub(crate) fn record_trade(
         &mut self,
         uuid: Uuid,
-        trade: Option<(usize, &ItemStack, &ItemStack)>,
+        trade: Option<(usize, &Trade)>,
         xp_gain: u32,
-    ) -> Option<(Profession, u8, u32, Vec<i32>)> {
+    ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
         let rec = self.villagers.get_mut(&uuid)?;
-        if let Some((index, cost, result)) = trade {
-            // Open menus are snapshots. Revalidate the shared offer before taking payment.
-            let offers = rec.profession.offers(Self::level_for_xp(rec.xp), uuid);
-            let (price, reward) = offers.get(index)?;
+        let before = rec.clone();
+        let gain = if let Some((index, snapshot)) = trade {
+            // A different viewer may have consumed the last use or changed the price.
+            let offers = rec
+                .profession
+                .offers(Self::level_for_xp(rec.xp), uuid, &rec.demand);
+            let actual = offers.get(index)?;
             let used = rec.uses.get_mut(index)?;
-            if *used
-                >= pumpkin_config::advanced_config()
-                    .mob_ai
-                    .villager_trade_limit
-                || cost != price
-                || cost.item_count != price.item_count
-                || result != reward
-                || result.item_count != reward.item_count
-            {
+            if *used >= actual.limit || !actual.same_as(snapshot) {
                 return None;
             }
-            *used = used.saturating_add(1);
-        }
-        rec.xp = rec.xp.saturating_add(xp_gain);
-        let level = Self::level_for_xp(rec.xp);
-        let needed = rec.profession.trades(level).len();
-        if rec.uses.len() < needed {
-            rec.uses.resize(needed, 0);
-        }
-        let out = (rec.profession, level, rec.xp, rec.uses.clone());
-        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
-        if let Err(err) = self.save(&world_path) {
+            *used += 1;
+            actual.xp
+        } else {
+            xp_gain
+        };
+        rec.xp = rec.xp.saturating_add(gain);
+        let out = Self::snapshot(rec, uuid);
+        if let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
+            self.villagers.insert(uuid, before);
             log::error!("Failed to save villager state: {err}");
+            return None;
         }
         Some(out)
     }
@@ -662,18 +263,27 @@ impl VillagerManager {
         } else {
             return;
         };
-        if slot <= self.last_restock_window {
+        if slot == self.last_restock_window {
             return;
         }
         self.last_restock_window = slot;
         let mut changed = false;
-        for rec in self.villagers.values_mut() {
-            for u in &mut rec.uses {
-                if *u != 0 {
-                    *u = 0;
-                    changed = true;
-                }
+        for (&uuid, rec) in &mut self.villagers {
+            if rec.restock_window == Some(slot) {
+                continue;
             }
+            rec.restock_window = Some(slot);
+            if rec.uses.iter().all(|&u| u == 0) {
+                continue;
+            }
+            let (offers, _, _, _) = Self::snapshot(rec, uuid);
+            for (i, offer) in offers.iter().enumerate() {
+                let limit = offer.limit.max(0);
+                let used = rec.uses[i].clamp(0, limit);
+                rec.demand[i] = rec.demand[i].saturating_add(2 * used - limit);
+                rec.uses[i] = 0;
+            }
+            changed = true;
         }
         if changed {
             let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();

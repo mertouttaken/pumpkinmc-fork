@@ -15,6 +15,7 @@ use super::{
 };
 
 mod drops;
+pub(crate) mod trades;
 pub mod villager;
 pub mod zombie;
 
@@ -65,6 +66,11 @@ fn ground_physics_excludes_fliers_fish_and_players() {
 }
 
 pub struct MobEntity {
+    // Natural gear is rolled once, separately from items entrusted by players.
+    pub(crate) natural_gear: Vec<(
+        pumpkin_protocol::client::play::EquipmentSlot,
+        pumpkin_world::item::ItemStack,
+    )>,
     pub(crate) special: super::special::Special,
     pub(crate) fuse: std::sync::atomic::AtomicU8,
     pub shell: super::shulker::Shell,
@@ -177,7 +183,9 @@ impl EntityBase for MobEntity {
                         crate::block::drop_stack(&world, &pos, stack).await;
                     }
                 }
-                if a.age < 0 {
+                let baby = a.age < 0;
+                drop(a);
+                if baby {
                     return;
                 }
                 if living.entity.entity_type == EntityType::ARMOR_STAND {
@@ -196,6 +204,8 @@ impl EntityBase for MobEntity {
                     &living.entity,
                     living.player_hit_ticks.load(Relaxed) > 0,
                     living.looting.load(Relaxed),
+                    living.burning.load(Relaxed) > 0,
+                    &self.natural_gear,
                 )
                 .await;
             }
@@ -470,7 +480,9 @@ pub async fn from_type(
 }
 pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
+    let difficulty = entity.world.read().await.current_difficulty();
     let mob = MobEntity {
+        natural_gear: drops::equipment(&entity, difficulty),
         special: Default::default(),
         fuse: Default::default(),
         shell: Default::default(),

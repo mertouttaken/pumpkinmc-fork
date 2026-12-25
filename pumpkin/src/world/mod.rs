@@ -234,6 +234,7 @@ impl World {
             BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z),
             info.spawn_angle,
         ));
+        let day_time = info.day_time;
         let saved_difficulty_locked = level.level_info.difficulty_locked;
         Self {
             level: Arc::new(level),
@@ -259,7 +260,10 @@ impl World {
             villager_trades: Mutex::new(villager_trades),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
-            level_time: Mutex::new(LevelTime::new()),
+            level_time: Mutex::new(LevelTime {
+                time_of_day: day_time,
+                ..LevelTime::new()
+            }),
             dimension_type,
             weather: Mutex::new(Weather::new()),
             records: Default::default(),
@@ -435,6 +439,7 @@ impl World {
             log::error!("Cannot save gamerules: {err}");
         }
         let mut info = self.level.level_info.clone();
+        info.day_time = self.level_time.lock().await.time_of_day;
         if let Some((pos, yaw)) = self.custom_spawn.load() {
             info.spawn_x = pos.0.x;
             info.spawn_y = pos.0.y;

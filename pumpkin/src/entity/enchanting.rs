@@ -29,7 +29,9 @@ static ENCHANTABILITY: LazyLock<std::collections::HashMap<String, i32>> = LazyLo
 });
 
 mod repair;
-pub(crate) use repair::{apply_command_enchantment, fishing_loot, librarian_book, repair};
+pub(crate) use repair::{
+    apply_command_enchantment, fishing_loot, librarian_book, repair, trade_equipment,
+};
 
 pub fn level(stack: &ItemStack, name: &str) -> u8 {
     let Some(id) = pumpkin_registry::SYNCED_REGISTRIES
@@ -76,6 +78,18 @@ fn tagged(reg: &str, tag: &str, key: &str) -> bool {
 }
 
 fn roll(name: &str, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
+    roll_from(
+        name,
+        cost,
+        seed,
+        if treasure {
+            "#minecraft:on_random_loot"
+        } else {
+            "#minecraft:in_enchanting_table"
+        },
+    )
+}
+fn roll_from(name: &str, cost: i32, seed: u64, pool: &str) -> Vec<(u8, u8)> {
     let mut rng = StdRng::seed_from_u64(seed);
     let book = name == "book";
     let value = ENCHANTABILITY.get(name).copied().unwrap_or(0);
@@ -93,15 +107,7 @@ fn roll(name: &str, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
         .enumerate()
     {
         let rule = &RULES[key];
-        if !tagged(
-            "enchantment",
-            if treasure {
-                "#minecraft:on_random_loot"
-            } else {
-                "#minecraft:in_enchanting_table"
-            },
-            key,
-        ) {
+        if !tagged("enchantment", pool, key) {
             continue;
         }
         let target = rule["primary_items"]
@@ -148,7 +154,7 @@ fn roll(name: &str, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
         choices.retain(|c| c.0 != id && !conflict(key, c.2) && !conflict(c.2, key));
         power /= 2;
     }
-    if book && !treasure && selected.len() > 1 {
+    if book && pool == "#minecraft:in_enchanting_table" && selected.len() > 1 {
         selected.remove(rng.gen_range(0..selected.len()));
     }
     selected

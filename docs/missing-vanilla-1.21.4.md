@@ -26,14 +26,14 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 6 | Trial Chambers mechanics | Skipped for Skyblock |
 | 7 | Four administration commands | Implemented, source review complete, gameplay verification pending |
 | 8 | Save safety and vanilla NBT compatibility | Implemented, source review complete, gameplay and recovery verification pending |
-| 9 | Mob, fishing and trading rewards | Planned |
+| 9 | Mob, fishing and trading rewards | Implemented for Skyblock, gameplay verification pending |
 | 10 | Enchantments, projectiles and dispensers | Planned |
 | 11 | Bees, archaeology and block drops | Planned |
 | 12 | Weather and special mob behavior | Planned |
 
 ### Remaining work after the first review
 
-The 33 reviewed fixes are separate from these 24 follow-up items. Phase 8 implements two of them, leaving 22 in phases 9–12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
+The 33 reviewed fixes are separate from these 24 follow-up items. Phases 8 and 9 implement six of them, leaving 18 in phases 10–12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
 
 #### Phase 8 — Save safety and vanilla NBT compatibility
 
@@ -72,10 +72,23 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 
 #### Phase 9 — Rewards
 
-- [ ] Apply Looting to equipment drop tables.
-- [ ] Convert eligible meat drops when a mob dies burning.
-- [ ] Complete the fishing loot tables.
-- [ ] Complete villager trade pools, prices and progression.
+- [x] Apply Looting to equipment drop tables.
+- [x] Convert eligible meat drops when a mob dies burning.
+- [x] Complete the fishing loot tables.
+- [x] Complete villager trade pools, prices and progression.
+
+**Scope and review notes**
+
+- Natural gear is selected from the mob UUID and world difficulty. Each eligible piece rolls separately for a credited kill. Player-supplied gear stays on its existing return path. This approximates armor frequency without simulating regional difficulty. Fire damage, burning status and fire at the death position select cooked drops.
+- Fishing weights use Luck of the Sea and active luck effects. Closed water removes treasure before the draw. Jungle variants add bamboo to junk. Only treasure equipment and books use the level 30 enchantment roll.
+- Each of 13 professions has five tiers. A UUID selects up to two offers per tier. Prices use demand from restocks and the configured use cap. Shared stock, XP, demand and the last restock window persist. Older records start with zero demand. Offer indices from the old pools can point to different items until restock.
+- Skyblock omits explorer maps with no destination and uses oak for boat purchases. Personal reputation discounts and biome-specific variants are outside this implementation.
+
+| Severity | Source review finding and fix | Pending gameplay check |
+| --- | --- | --- |
+| High | A fixed one-item secondary debit would undercharge multi-item trades. The server checks both stacks, quantities, output and current stock before accepting a sale. Failed villager saves roll back the record. | Have two players attempt the last use. Check balances, including the second input, and reopen after restart. |
+| Medium | A lethal enchanted hit could lose its fire state before rewards. Death now preserves the burn marker. | Compare normal kills, Fire Aspect, Flame and water extinguishing. |
+| Low | Equipment from the junk pool could receive treasure enchantments. The rolls are now separate. | Compare worn junk rods and enchanted treasure rods in open water. |
 
 #### Phase 10 — Enchantments and projectiles
 
@@ -154,7 +167,7 @@ The second review identified one high and seven medium severity issues. The foll
 The local Gemini report lists 22 missing effects and partial Frost Walker support at baseline. Phase 1 covered Silk Touch and Fortune for block drops. The following paths cover the remaining 20 effects and Frost Walker. Gameplay verification is still open.
 
 - **Anvil and grindstone** — `pumpkin/src/entity/enchanting/repair.rs` computes both the preview and the transaction. Anvils use repair materials, combining, book compatibility, prior work penalties, level costs and degradation. Grindstones remove non-curse enchantments, refund experience and combine matching items with a 5% durability bonus. Both menus reserve the output destination before taking inputs. Closing a temporary menu returns only the inputs.
-- **Treasure** — A librarian offers a book selected from the tradeable tag using its UUID. The trade consumes a book and emeralds. Fishing rolls level 30 enchantments from the random loot tag for books, bows and rods. This uses the existing simplified fishing and villager tables.
+- **Treasure** — A librarian offers a book selected from the tradeable tag using its UUID. The trade consumes a book and emeralds. Fishing rolls level 30 enchantments from the random loot tag for books, bows and rods. Phase 9 expands the fishing and villager tables.
 - **Tools, armor and movement** — Aqua Affinity changes mining under water. Swift Sneak, Depth Strider and Soul Speed update movement attributes. Frost Walker freezes exposed water sources and schedules thawing. Binding Curse restricts armor removal and Vanishing Curse filters death drops when inventory is lost.
 - **Combat** — Smite, Bane of Arthropods and Impaling use entity tags. Knockback, Fire Aspect, Sweeping Edge, Looting and Thorns affect combat or rewards. The projectile path handles Punch, Flame, Multishot, Piercing, Riptide, Channeling and thrown Impaling.
 
@@ -183,7 +196,7 @@ The source review confirmed three reported issues and found two more in combat a
 
 ### Remaining limits
 
-- Looting modifies the existing mob reward tables. Equipment drop tables and cooked meat conversion still need separate coverage. Bane slows navigation directly. Frosted ice uses a timed thaw without the light and neighbor aging model.
+- Looting modifies the existing mob reward tables. Phase 9 adds equipment drops and cooked meat conversion. Bane slows navigation directly. Frosted ice uses a timed thaw without the light and neighbor aging model.
 - Riptide uses a timed collision check. Channeling covers exposed impacts and rods in thunderstorms. Full weather behavior, lightning transformations and rod power belong to phase 5. The `/enchant` command remains in phase 7.
 
 ### Manual verification for the server owner

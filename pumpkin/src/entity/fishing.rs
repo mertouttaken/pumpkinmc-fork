@@ -22,12 +22,41 @@ pub struct Hook {
 fn delay(lure: u8) -> i32 {
     (rand::thread_rng().gen_range(100..=600) - i32::from(lure) * 100).max(20)
 }
-fn catch(luck: u8, open: bool) -> Item {
+// Java fishing uses adjusted weights, not independent percentage checks.
+fn catch(luck: i32, open: bool, jungle: bool) -> ItemStack {
     let mut rng = rand::thread_rng();
-    let n = rng.gen_range(0..100);
-    let bonus = i32::from(luck.min(3)) * 2;
-    if open && n < 5 + bonus {
-        return [
+    let junk = (10 - 2 * luck).max(0);
+    let treasure = if open { (5 + 2 * luck).max(0) } else { 0 };
+    let fish = (85 - luck).max(0);
+    let total = junk + treasure + fish;
+    let roll = rng.gen_range(0..total.max(1));
+    if roll < junk {
+        let item = match rng.gen_range(0..if jungle { 110 } else { 100 }) {
+            0..=16 => Item::LILY_PAD,
+            17..=26 => Item::LEATHER_BOOTS,
+            27..=36 => Item::LEATHER,
+            37..=46 => Item::BONE,
+            47..=56 => Item::POTION,
+            57..=61 => Item::STRING,
+            62..=63 => Item::FISHING_ROD,
+            64..=73 => Item::BOWL,
+            74..=78 => Item::STICK,
+            79 => Item::INK_SAC,
+            80..=89 => Item::TRIPWIRE_HOOK,
+            90..=99 => Item::ROTTEN_FLESH,
+            _ => Item::BAMBOO,
+        };
+        let mut stack = ItemStack::new(if item.id == Item::INK_SAC.id { 10 } else { 1 }, item);
+        if stack.item.id == Item::POTION.id {
+            stack.patch.added.push((41, vec![1, 0, 0, 0, 0]));
+        }
+        if let Some(max) = super::survival::durability_limit(&stack) {
+            super::survival::set_item_damage(&mut stack, rng.gen_range((max / 10).max(1)..max));
+        }
+        return stack;
+    }
+    if roll < junk + treasure {
+        let item = [
             Item::BOW,
             Item::FISHING_ROD,
             Item::NAME_TAG,
@@ -36,28 +65,17 @@ fn catch(luck: u8, open: bool) -> Item {
             Item::BOOK,
         ][rng.gen_range(0..6)]
         .clone();
+        return super::enchanting::fishing_loot(ItemStack::new(1, item));
     }
-    if n >= 90 + bonus {
-        return [
-            Item::LILY_PAD,
-            Item::LEATHER,
-            Item::LEATHER_BOOTS,
-            Item::STICK,
-            Item::BOWL,
-            Item::STRING,
-            Item::ROTTEN_FLESH,
-            Item::BONE,
-            Item::TRIPWIRE_HOOK,
-            Item::INK_SAC,
-        ][rng.gen_range(0..10)]
-        .clone();
-    }
-    match rng.gen_range(0..100) {
-        0..=59 => Item::COD,
-        60..=84 => Item::SALMON,
-        85..=97 => Item::PUFFERFISH,
-        _ => Item::TROPICAL_FISH,
-    }
+    ItemStack::new(
+        1,
+        match rng.gen_range(0..100) {
+            0..=59 => Item::COD,
+            60..=84 => Item::SALMON,
+            85..=97 => Item::PUFFERFISH,
+            _ => Item::TROPICAL_FISH,
+        },
+    )
 }
 // Each 5x5 layer must be uniform. Air (including lily pads) may only follow water.
 async fn open_water(world: &crate::world::World, center: BlockPos) -> bool {
@@ -113,12 +131,29 @@ impl Player {
             if h.bite > 0 && self.position().squared_distance_to_vec(h.entity.pos.load()) <= 1024. {
                 let p = h.entity.block_pos.load();
                 let open = open_water(&world, p).await;
-                let item = catch(level(rod, "luck_of_the_sea"), open);
-                self.return_stack(super::enchanting::fishing_loot(ItemStack::new(
-                    if item.id == Item::INK_SAC.id { 10 } else { 1 },
-                    item,
-                )))
-                .await;
+                use pumpkin_data::entity::EffectType;
+                let effects = self.living_entity.active_effects.lock().await;
+                let amp = |kind| effects.get(&kind).map_or(0, |e| 1 + i32::from(e.amplifier));
+                let luck = i32::from(level(rod, "luck_of_the_sea")) + amp(EffectType::Luck)
+                    - amp(EffectType::Unluck);
+                drop(effects);
+                let (chunk, _) = p.chunk_and_chunk_relative_position();
+                let section = (p.0.y.div_euclid(16) + 4) as usize;
+                let jungle = world
+                    .admin
+                    .read()
+                    .await
+                    .chunk_biomes
+                    .get(&chunk)
+                    .and_then(|ids| ids.get(section))
+                    .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
+                    .is_some_and(|name| {
+                        matches!(
+                            name.trim_start_matches("minecraft:"),
+                            "jungle" | "sparse_jungle" | "bamboo_jungle"
+                        )
+                    });
+                self.return_stack(catch(luck, open, jungle)).await;
                 let amount = rand::thread_rng().gen_range(1..=6);
                 ExperienceOrbEntity::spawn(&world, self.position(), amount).await;
                 self.wear(slot, rod).await;

@@ -66,6 +66,14 @@ pub enum DimensionType {
     TheNether,
 }
 
+impl SyncedRegistry {
+    pub fn biome_name(&self, id: i32) -> Option<&str> {
+        self.biome
+            .get_index(usize::try_from(id).ok()?)
+            .map(|(name, _)| name.as_str())
+    }
+}
+
 impl DimensionType {
     pub fn name(&self) -> Identifier {
         match self {

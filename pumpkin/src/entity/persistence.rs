@@ -87,6 +87,7 @@ impl World {
                     | "piglin"
                     | "end_crystal"
                     | "zombified_piglin"
+                    | "villager"
                     | "witch"
             ) && !super::animals::frame(kind)
                 && !vehicle(kind)
@@ -166,6 +167,7 @@ impl World {
                         | "piglin"
                         | "end_crystal"
                         | "zombified_piglin"
+                        | "villager"
                         | "witch"
                 ) && !super::animals::frame(n)
                     && !vehicle(n)
@@ -250,7 +252,11 @@ impl MobEntity {
         let n = e.entity_type.resource_name;
         let a = self.animal.lock().await;
         let mut buf = vec![];
-        let mut equipment = vec![];
+        let mut equipment: Vec<_> = self
+            .natural_gear
+            .iter()
+            .map(|(slot, item)| (*slot, Slot::from(item)))
+            .collect();
         if a.age < 0 {
             meta(&mut buf, 16, MetaDataType::Boolean, true);
         }

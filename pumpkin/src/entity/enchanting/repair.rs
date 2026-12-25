@@ -350,3 +350,19 @@ pub(crate) fn librarian_book(seed: u64) -> (ItemStack, ItemStack) {
     put(&mut s, BTreeMap::from([(id, level)]));
     (ItemStack::new(price.min(64), Item::EMERALD), s)
 }
+
+pub(crate) fn trade_equipment(stack: &mut ItemStack, power: u8, seed: u64) {
+    let entries = super::roll_from(
+        stack.item.registry_key,
+        i32::from(power),
+        seed,
+        "#minecraft:on_traded_equipment",
+    );
+    put(
+        stack,
+        entries
+            .into_iter()
+            .map(|(k, l)| (usize::from(k), l))
+            .collect(),
+    );
+}

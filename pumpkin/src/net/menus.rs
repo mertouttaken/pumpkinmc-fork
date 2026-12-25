@@ -35,7 +35,7 @@ struct Local {
     trader: Option<i32>,
     trader_uuid: Option<uuid::Uuid>,
     trade: usize,
-    offers: Vec<(ItemStack, ItemStack)>,
+    offers: Vec<crate::entity::mob::trades::Trade>,
     uses: Vec<i32>,
     level: u8,
     xp: u32,
@@ -387,6 +387,10 @@ impl Player {
 
     pub(crate) async fn open_trader(&self, server: &Server, entity: i32) {
         let world = self.world().await;
+        let Some(target) = world.get_entity_by_id(entity).await else {
+            return;
+        };
+        let uid = target.get_entity().entity_uuid;
         if !world.villager_trades.lock().await.available() {
             return;
         }
@@ -399,29 +403,20 @@ impl Player {
         server.open_containers.write().await.insert(key, view);
         self.open_container.store(Some(key));
         let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
-        let trader_uuid = world
-            .get_entity_by_id(entity)
-            .await
-            .map(|e| e.get_entity().entity_uuid);
-        let (profession, level, xp, uses) = if ai_cfg.villager_professions_and_leveling {
+        let trader_uuid = Some(uid);
+        let (offers, level, xp, uses) = if ai_cfg.villager_professions_and_leveling {
             let detected =
                 crate::entity::mob::villager::detect_villager_profession(&world, entity).await;
-            if let Some(uid) = trader_uuid {
-                world
-                    .villager_trades
-                    .lock()
-                    .await
-                    .get_or_init_villager(uid, detected)
-            } else {
-                let count = detected.trades(1).len();
-                (detected, 1, 0, vec![0; count])
-            }
+            world
+                .villager_trades
+                .lock()
+                .await
+                .get_or_init_villager(uid, detected)
         } else {
-            let prof = crate::entity::mob::villager::Profession::Farmer;
-            let count = prof.trades(1).len();
-            (prof, 1, 0, vec![0; count])
+            let offers = crate::entity::mob::villager::Profession::Farmer.offers(1, uid, &[]);
+            let uses = vec![0; offers.len()];
+            (offers, 1, 0, uses)
         };
-        let offers = profession.offers(level, trader_uuid.unwrap_or_default());
         {
             let mut local = self.menus.local.lock().await;
             local.trader = Some(entity);
@@ -446,31 +441,30 @@ impl Player {
                 local.xp,
             )
         };
-        let limit = pumpkin_config::advanced_config()
-            .mob_ai
-            .villager_trade_limit;
         let offers = offer_list
             .into_iter()
             .enumerate()
-            .map(|(i, (cost, result))| {
+            .map(|(i, t)| {
                 let used = uses.get(i).copied().unwrap_or(0);
                 Offer {
-                    payment: VarInt(cost.item.id.into()),
-                    quantity: VarInt(cost.item_count.into()),
+                    payment: VarInt(t.cost.item.id.into()),
+                    quantity: VarInt(t.base.into()),
                     components: VarInt(0),
-                    result: Slot::from(&result),
-                    second_payment: (result.item.id == Item::ENCHANTED_BOOK.id).then_some((
-                        VarInt(Item::BOOK.id.into()),
-                        VarInt(1),
-                        VarInt(0),
-                    )),
-                    disabled: used >= limit,
+                    result: Slot::from(&t.result),
+                    second_payment: t.second.as_ref().map(|s| {
+                        (
+                            VarInt(s.item.id.into()),
+                            VarInt(s.item_count.into()),
+                            VarInt(0),
+                        )
+                    }),
+                    disabled: used >= t.limit,
                     uses: used,
-                    limit,
-                    xp: 5,
+                    limit: t.limit,
+                    xp: t.xp as i32,
                     special_price: 0,
-                    multiplier: 0.,
-                    demand: 0,
+                    multiplier: t.multiplier,
+                    demand: t.demand,
                 }
             })
             .collect::<Vec<_>>();
@@ -487,13 +481,13 @@ impl Player {
             .await;
     }
     async fn choose_trade(&self, menu: &mut dyn Container, index: usize) {
-        let (cost, book) = {
+        let (cost, second) = {
             let mut local = self.menus.local.lock().await;
-            let Some((cost, result)) = local.offers.get(index).cloned() else {
+            let Some(t) = local.offers.get(index).cloned() else {
                 return;
             };
             local.trade = index;
-            (cost, result.item.id == Item::ENCHANTED_BOOK.id)
+            (t.cost, t.second)
         };
         let slots = menu.all_slots();
         let mut inv = self.inventory.lock().await;
@@ -508,34 +502,31 @@ impl Player {
             }
         }
 
-        let mut moved = cost.clone();
-        moved.item_count = 0;
-        for slot in &mut items {
-            if let Some(s) = slot
-                && *s == cost
-            {
-                let n = s
-                    .item_count
-                    .min(cost.item.components.max_stack_size - moved.item_count);
-                s.item_count -= n;
-                moved.item_count += n;
-                if s.item_count == 0 {
-                    *slot = None;
+        let mut gather = |cost: ItemStack| {
+            let mut moved = cost.clone();
+            moved.item_count = 0;
+            for slot in &mut items {
+                if let Some(s) = slot
+                    && *s == cost
+                {
+                    let n = s
+                        .item_count
+                        .min(cost.item.components.max_stack_size - moved.item_count);
+                    s.item_count -= n;
+                    moved.item_count += n;
+                    if s.item_count == 0 {
+                        *slot = None;
+                    }
                 }
             }
-        }
-        let mut payment = None;
-        if book
-            && let Some(slot) = items
-                .iter_mut()
-                .find(|s| s.as_ref().is_some_and(|s| s.item.id == Item::BOOK.id))
-        {
-            payment = slot.take();
-        }
+            (moved.item_count > 0).then_some(moved)
+        };
+        let primary = gather(cost);
+        let payment = second.and_then(gather);
         for (dest, src) in inv.iter_items_mut().zip(items) {
             *dest = src;
         }
-        *slots[0] = (moved.item_count > 0).then_some(moved);
+        *slots[0] = primary;
         *slots[1] = payment;
     }
     pub(super) async fn refresh_special(&self, menu: &mut Box<dyn Container>) {
@@ -578,13 +569,19 @@ impl Player {
                     let world = self.world().await;
                     let villager_trades = world.villager_trades.lock().await;
                     if let Some(record) = villager_trades.villagers.get(&uid)
-                        && (record.uses != state.uses || state.xp != record.xp)
+                        && (record.uses != state.uses
+                            || state.xp != record.xp
+                            || state
+                                .offers
+                                .iter()
+                                .zip(&record.demand)
+                                .any(|(t, &d)| t.demand != d))
                     {
                         state.uses.clone_from(&record.uses);
                         state.xp = record.xp;
                         state.level =
                             crate::entity::mob::villager::VillagerManager::level_for_xp(record.xp);
-                        state.offers = record.profession.offers(state.level, uid);
+                        state.offers = record.profession.offers(state.level, uid, &record.demand);
                         changed = true;
                     }
                 }
@@ -931,15 +928,19 @@ impl Player {
             return true;
         };
         if kind == W::Merchant {
-            let Some(id) = self.menus.local.lock().await.trader else {
+            let (Some(id), Some(uuid)) = ({
+                let local = self.menus.local.lock().await;
+                (local.trader, local.trader_uuid)
+            }) else {
                 return true;
             };
             let Some(target) = self.world().await.get_entity_by_id(id).await else {
                 return true;
             };
-            if !target
-                .get_living_entity()
-                .is_some_and(|l| l.health.load() > 0.0)
+            if target.get_entity().entity_uuid != uuid
+                || !target
+                    .get_living_entity()
+                    .is_some_and(|l| l.health.load() > 0.0)
                 || target
                     .get_entity()
                     .bounding_box
@@ -1052,14 +1053,13 @@ impl Player {
         } else {
             let mut state = self.menus.local.lock().await;
             let i = state.trade;
-            let Some((cost_item, _)) = state.offers.get(i) else {
+            let Some(trade) = state.offers.get(i).cloned() else {
                 return true;
             };
-            let cost = cost_item.item_count;
-            let Some(input) = slots[0].as_mut() else {
-                return true;
-            };
-            if input.item_count < cost || input != cost_item {
+            if !trade.accepts(&slots)
+                || result != trade.result
+                || result.item_count != trade.result.item_count
+            {
                 return true;
             }
             if pumpkin_config::advanced_config()
@@ -1070,33 +1070,41 @@ impl Player {
                     return true;
                 };
                 let world = self.world().await;
-                let mut villager_trades = world.villager_trades.lock().await;
-                let Some((prof, level, xp, uses)) =
-                    villager_trades.record_trade(uid, Some((i, cost_item, &result)), 5)
+                let mut shared = world.villager_trades.lock().await;
+                let Some((offers, level, xp, uses)) =
+                    shared.record_trade(uid, Some((i, &trade)), 0)
                 else {
-                    if let Some(record) = villager_trades.villagers.get(&uid) {
-                        state.uses = record.uses.clone();
-                    }
+                    // The last use may have been taken in another open menu.
+                    drop(shared);
+                    drop(state);
+                    drop(cursor);
+                    drop(inv);
+                    drop(slots);
+                    self.refresh_special(menu).await;
                     return true;
                 };
+                state.offers = offers;
+                state.level = level;
                 state.xp = xp;
                 state.uses = uses;
-                state.level = level;
-                state.offers = prof.offers(level, uid);
-            } else if let Some(used) = state.uses.get_mut(i) {
-                *used = used.saturating_add(1);
+            } else {
+                let Some(used) = state.uses.get_mut(i) else {
+                    return true;
+                };
+                if *used >= trade.limit {
+                    return true;
+                }
+                *used += 1;
             }
-            input.item_count -= cost;
-            if input.item_count == 0 {
-                *slots[0] = None;
-            }
-        }
-        if kind == W::Merchant
-            && let Some(s) = slots[1].as_mut()
-        {
-            s.item_count -= 1;
-            if s.item_count == 0 {
-                *slots[1] = None;
+            for (idx, payment) in std::iter::once(&trade.cost)
+                .chain(trade.second.as_ref())
+                .enumerate()
+            {
+                let input = slots[idx].as_mut().expect("validated merchant input");
+                input.item_count -= payment.item_count;
+                if input.item_count == 0 {
+                    *slots[idx] = None;
+                }
             }
         }
         if let Some(next) = items {
@@ -1125,6 +1133,14 @@ impl Player {
             .await;
         }
         if kind == W::Merchant {
+            use rand::Rng;
+            let amount = rand::thread_rng().gen_range(1..=6);
+            crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                &self.world().await,
+                self.position(),
+                amount,
+            )
+            .await;
             self.send_offers().await;
         }
         self.refresh_special(menu).await;
@@ -1223,21 +1239,7 @@ fn rename(name: Option<&str>) -> Option<Vec<u8>> {
     })
 }
 fn trade_result(slots: &[&mut Option<ItemStack>], state: &Local) -> Option<ItemStack> {
-    let limit = pumpkin_config::advanced_config()
-        .mob_ai
-        .villager_trade_limit;
-    let (cost, result) = state.offers.get(state.trade)?;
-    let used = state.uses.get(state.trade).copied().unwrap_or(0);
-    let input = slots[0].as_ref()?;
-    (used < limit
-        && (if result.item.id == Item::ENCHANTED_BOOK.id {
-            slots[1]
-                .as_ref()
-                .is_some_and(|s| s.item.id == Item::BOOK.id && s.item_count > 0)
-        } else {
-            slots[1].is_none()
-        })
-        && input == cost
-        && input.item_count >= cost.item_count)
-        .then(|| result.clone())
+    let trade = state.offers.get(state.trade)?;
+    let used = *state.uses.get(state.trade)?;
+    (used < trade.limit && trade.accepts(slots)).then(|| trade.result.clone())
 }
