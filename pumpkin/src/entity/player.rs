@@ -193,7 +193,6 @@ pub struct Player {
     pub enchant_seed: AtomicI32,
     pub hook: Mutex<Option<super::fishing::Hook>>,
     pub draw: Mutex<Option<super::shots::Draw>>,
-    pub(crate) raid_origin: AtomicCell<Option<Vector3<f64>>>,
     pub eating: Mutex<Option<super::use_item::Eating>>,
     pub hunger_manager: HungerManager,
     /// The ID of the currently open container (if any).
@@ -201,6 +200,7 @@ pub struct Player {
     pub open_container: AtomicCell<Option<u64>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
+    pub(crate) recovered_inputs: Mutex<Vec<ItemStack>>,
     /// The player's abilities and special powers.
     ///
     /// This field represents the various abilities that the player possesses, such as flight, invulnerability, and other special effects.
@@ -233,7 +233,6 @@ pub struct Player {
     pub packet_sequence: AtomicI32,
     /// A yaw denotes a forced command spawn. Beds must be revalidated on respawn.
     pub respawn: AtomicCell<Option<(BlockPos, Option<f32>)>>,
-    pub(crate) awake: AtomicI32,
     pub sleeping: AtomicCell<Option<BlockPos>>,
     pub sleep_time: AtomicU32,
     pub mining_pos: Mutex<BlockPos>,
@@ -311,7 +310,6 @@ impl Player {
             hook: Mutex::new(None),
             draw: Mutex::new(None),
             eating: Mutex::new(None),
-            raid_origin: Default::default(),
             hunger_manager: HungerManager::default(),
             survival: super::survival::SurvivalState::default(),
             current_block_destroy_stage: AtomicI32::new(-1),
@@ -338,12 +336,12 @@ impl Player {
             packet_sequence: AtomicI32::new(-1),
             start_mining_time: AtomicI32::new(0),
             carried_item: Mutex::new(None),
+            recovered_inputs: Mutex::new(Vec::new()),
             experience_pick_up_delay: Mutex::new(0),
             teleport_id_count: AtomicI32::new(0),
             mining: AtomicBool::new(false),
             respawn: AtomicCell::new(None),
             sleeping: AtomicCell::new(None),
-            awake: Default::default(),
             sleep_time: AtomicU32::new(0),
             mining_pos: Mutex::new(BlockPos(Vector3::new(0, 0, 0))),
             abilities: Mutex::new(Abilities::default()),
@@ -1424,8 +1422,6 @@ impl Player {
         self.living_entity.death_effects().await;
         self.reset_survival_state().await;
         self.stop_eating().await;
-        self.awake.store(0, Ordering::Relaxed);
-        self.raid_origin.store(None);
         self.draw.lock().await.take();
         self.clear_potion_effects().await;
         self.sync_absorption(0.0).await;
@@ -1993,7 +1989,6 @@ impl NBTStorage for Player {
         self.inventory.lock().await.write_nbt(nbt).await;
         self.save_recipe_book(nbt).await;
         self.progression.lock().await.save_nbt(nbt);
-        nbt.put_int("PumpkinTimeSinceRest", self.awake.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchant_seed.load(Ordering::Relaxed));
 
         self.abilities.lock().await.write_nbt(nbt).await;
@@ -2044,10 +2039,6 @@ impl NBTStorage for Player {
         self.inventory.lock().await.read_nbt(nbt).await;
         self.load_recipe_book(nbt).await;
         self.progression.lock().await.load_nbt(nbt);
-        self.awake.store(
-            nbt.get_int("PumpkinTimeSinceRest").unwrap_or(0).max(0),
-            Ordering::Relaxed,
-        );
         if let Some(seed) = nbt.get_int("XpSeed") {
             self.enchant_seed.store(seed, Ordering::Relaxed);
         }
@@ -2261,7 +2252,10 @@ impl Player {
 
     pub async fn process_packets(self: &Arc<Self>, server: &Arc<Server>) {
         while let Some(packet) = self.client.get_packet().await {
-            let packet_result = self.handle_play_packet(server, &packet).await;
+            let packet_result = {
+                let _gate = server.checkpoint_gate.read().await;
+                self.handle_play_packet(server, &packet).await
+            };
             match packet_result {
                 Ok(()) => {}
                 Err(e) => {

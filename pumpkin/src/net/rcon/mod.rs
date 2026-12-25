@@ -143,6 +143,7 @@ impl RCONClient {
                 if self.logged_in {
                     let output = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
 
+                    let _gate = server.checkpoint_gate.read().await;
                     let mut sender = crate::command::CommandSender::Rcon(output.clone());
                     if let Some(cmd) = crate::command::dispatcher::CommandDispatcher::prepare(
                         &sender,

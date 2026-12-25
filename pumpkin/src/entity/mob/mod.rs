@@ -37,7 +37,6 @@ pub(crate) fn walks(kind: EntityType) -> bool {
                 | "glow_squid"
                 | "guardian"
                 | "parrot"
-                | "phantom"
                 | "pufferfish"
                 | "salmon"
                 | "shulker"

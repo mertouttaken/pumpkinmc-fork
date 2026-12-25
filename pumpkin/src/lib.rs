@@ -297,18 +297,25 @@ impl PumpkinServer {
                     .make_player
                     .load(std::sync::atomic::Ordering::Relaxed)
                 {
+                    let joining = server.checkpoint_gate.read().await;
                     // Client is kicked if this fails
                     if let Some((player, world)) = server.add_player(client).await {
                         world
                             .spawn_player(&BASIC_CONFIG, player.clone(), &server)
                             .await;
 
+                        let recovered = std::mem::take(&mut *player.recovered_inputs.lock().await);
+                        for item in recovered {
+                            player.return_stack(item).await;
+                        }
+                        drop(joining);
                         player.process_packets(&server).await;
                         player.close().await;
 
                         //TODO: Move these somewhere less likely to be forgotten
                         log::debug!("Cleaning up player for id {}", id);
 
+                        let _leaving = server.checkpoint_gate.read().await;
                         player.finish_menu(&server).await;
                         // Save player data on disconnect
                         if let Err(e) = server
@@ -339,6 +346,7 @@ impl PumpkinServer {
 
         let restarting = RESTART.load(std::sync::atomic::Ordering::Acquire);
         let cfg = pumpkin_config::advanced_config();
+        let final_profiles = self.server.checkpoint_gate.write().await;
         if (!restarting || cfg.performance.save_on_restart)
             && let Err(e) = self
                 .server
@@ -349,6 +357,7 @@ impl PumpkinServer {
             log::error!("Error saving all players during shutdown: {}", e);
         }
 
+        drop(final_profiles);
         let kick_message = TextComponent::text(if restarting {
             cfg.messages.restart.clone()
         } else {
@@ -365,9 +374,11 @@ impl PumpkinServer {
 
         log::info!("Starting save.");
 
-        self.server.shutdown().await;
-
-        log::info!("Completed save!");
+        if self.server.shutdown().await {
+            log::info!("Completed save!");
+        } else {
+            log::error!("Shutdown save incomplete. Review the preceding errors before restarting.");
+        }
 
         // Explicitly drop the line reader to return the terminal to the original state.
         if let Some((wrapper, _)) = &*LOGGER_IMPL {
@@ -395,6 +406,7 @@ fn setup_console(rl: Readline, server: Arc<Server>) {
 
             match result {
                 Ok(ReadlineEvent::Line(line)) => {
+                    let _gate = server.checkpoint_gate.read().await;
                     let mut sender = command::CommandSender::Console;
                     if let Some(cmd) =
                         command::dispatcher::CommandDispatcher::prepare(&sender, line.clone()).await

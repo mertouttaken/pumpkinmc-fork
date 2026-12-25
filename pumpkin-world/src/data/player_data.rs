@@ -5,10 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-/// Manages the storage and retrieval of player data from disk and memory cache.
-///
-/// This struct provides functions to load and save player data to/from NBT files,
-/// with a memory cache to handle player disconnections temporarily.
+/// Stores one compressed NBT file per player.
 pub struct PlayerDataStorage {
     /// Path to the directory where player data is stored
     data_path: PathBuf,
@@ -25,7 +22,7 @@ pub enum PlayerDataError {
 }
 
 impl PlayerDataStorage {
-    /// Creates a new `PlayerDataStorage` with the specified data path and cache expiration time.
+    /// Creates a new `PlayerDataStorage` with the specified data path.
     pub fn new(data_path: impl Into<PathBuf>) -> Self {
         let path = data_path.into();
         if !path.exists() {
@@ -63,33 +60,19 @@ impl PlayerDataStorage {
         self.get_data_path().join(format!("{uuid}.dat"))
     }
 
-    /// Loads player data from NBT file or cache.
-    ///
-    /// This function first checks if player data exists in the cache.
-    /// If not, it attempts to load the data from a .dat file on disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid` - The UUID of the player to load data for.
-    ///
-    /// # Returns
-    ///
-    /// A Result containing either the player's NBT data or an error.
+    /// Missing profiles and disabled storage return false. Read failures propagate.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
             return Ok((false, NbtCompound::new()));
         }
 
-        // If not in cache, load from disk
         let path = self.get_player_data_path(uuid);
-        if !path.exists() {
-            log::debug!("No player data file found for {}", uuid);
-            return Ok((false, NbtCompound::new()));
-        }
-
         let file = match File::open(&path) {
             Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok((false, NbtCompound::new()));
+            }
             Err(e) => {
                 log::error!("Failed to open player data file for {}: {}", uuid, e);
                 return Err(PlayerDataError::Io(e));
@@ -108,20 +91,12 @@ impl PlayerDataStorage {
         }
     }
 
-    /// Saves player data to NBT file and updates cache.
-    ///
-    /// This function saves the player's data to a .dat file on disk and also
-    /// updates the in-memory cache with the latest data.
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid` - The UUID of the player to save data for.
-    /// * `data` - The NBT compound data to save.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
+    /// Replace the profile only after the compressed NBT has been flushed.
     pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {
+        self.save_snapshot(uuid, &data)
+    }
+
+    pub fn save_snapshot(&self, uuid: &Uuid, data: &NbtCompound) -> Result<(), PlayerDataError> {
         // Skip saving if disabled in config
         if !self.is_save_enabled() {
             return Ok(());
@@ -137,21 +112,10 @@ impl PlayerDataStorage {
             }
         }
 
-        // Create the file and write directly with GZip compression
-        match File::create(&path) {
-            Ok(file) => {
-                if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(&data, file) {
-                    log::error!("Failed to write compressed player data for {}: {}", uuid, e);
-                    Err(PlayerDataError::Nbt(e.to_string()))
-                } else {
-                    log::debug!("Saved player data for {} to disk", uuid);
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                log::error!("Failed to create player data file for {}: {}", uuid, e);
-                Err(PlayerDataError::Io(e))
-            }
-        }
+        super::write_atomic(&path, |file| {
+            pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, file)
+                .map_err(|e| io::Error::other(e.to_string()))
+        })?;
+        Ok(())
     }
 }

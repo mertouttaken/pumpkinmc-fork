@@ -267,17 +267,9 @@ where
                 let mut serializer = chunk_serializer.write().await;
                 for chunk_lock in chunk_locks {
                     let mut chunk = chunk_lock.write().await;
-                    let chunk_is_dirty = chunk.dirty;
-                    // Edge case: this chunk is loaded while we were saving, mark it as cleaned since we are
-                    // updating what we will write here
-                    chunk.dirty = false;
-                    // It is important that we keep the lock after we mark the chunk as clean so no one else
-                    // can modify it
-                    let chunk = chunk.downgrade();
-
-                    // We only need to update the chunk if it is dirty
-                    if chunk_is_dirty {
+                    if chunk.dirty {
                         serializer.update_chunk(&*chunk).await?;
+                        chunk.dirty = false;
                     }
                 }
                 log::trace!("Updated data for file {:?}", path);
@@ -304,12 +296,15 @@ where
                     // If there are still no watchers, drop from the locks
                     let mut locks = self.file_locks.write().await;
 
-                    if self
-                        .watchers
-                        .read()
-                        .await
-                        .get(&path)
-                        .is_none_or(|count| count.is_zero())
+                    // Another operation may already hold this serializer. Evicting it
+                    // then would allow two independent writers for the same region.
+                    if Arc::strong_count(&chunk_serializer) == 2
+                        && self
+                            .watchers
+                            .read()
+                            .await
+                            .get(&path)
+                            .is_none_or(|count| count.is_zero())
                     {
                         locks.remove(&path);
                         log::trace!("Removed lockfile cache {:?}", path);
@@ -319,11 +314,27 @@ where
                 Ok(())
             });
 
-        //TODO: we need to handle the errors and return the result
-        // files to save
-        let _: Vec<Result<(), ChunkWritingError>> = join_all(tasks).await;
+        // Finish every region even when one fails, then report the failed batch.
+        let results: Vec<Result<(), ChunkWritingError>> = join_all(tasks).await;
+        results.into_iter().collect()
+    }
 
-        Ok(())
+    async fn flush_cached_regions(&self) -> Result<(), ChunkWritingError> {
+        let pending: Vec<_> = self
+            .file_locks
+            .read()
+            .await
+            .iter()
+            .filter_map(|(path, cell)| Some((path.clone(), cell.get()?.clone())))
+            .collect();
+        let mut result = Ok(());
+        for (path, region) in pending {
+            if let Err(err) = region.write().await.write(path.clone()).await {
+                error!("Cannot flush {}: {err}", path.display());
+                result = Err(ChunkWritingError::IoError(err.kind()));
+            }
+        }
+        result
     }
 
     async fn clean_up_log(&self) {

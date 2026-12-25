@@ -4,6 +4,8 @@ This working backlog covers missing and partial Minecraft Java Edition **1.21.4*
 - Nether & End dimensions / portals
 - World & structure generation
 - Advancements *(explicitly out of scope)*
+- Phantom mobs and insomnia spawning. The protocol registry and phantom membrane brewing ingredient remain available.
+- Village raids, Raid Omen triggers, waves, raid boss bars and victory rewards. Bad Omen remains an ordinary status effect. Villager trading, restocking, curing and natural iron golem spawning remain in scope.
 - Commands explicitly excluded or removed (`/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`, `/item`, `/loot`, `/recipe`, `/spreadplayers`, `/tag`, `/trigger`, `/attribute`, `/ride`, `/tick`, `/random`)
 
 The separate local report `missing-enchantments-1.21.4.md` describes the original enchanting and repair backlog.
@@ -17,12 +19,92 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Furnace family, explosion damage and block loot | Implemented, gameplay verification pending |
-| 2 | Enchantment effects, anvil, grindstone and enchanted loot | Initial implementation, gameplay verification pending |
-| 3 | Workstations and interactive blocks including lecterns and campfires | Initial implementation, gameplay verification pending |
-| 4 | Items, directional shields, dispenser projectiles and combat | Initial implementation, grouped review and gameplay verification pending |
-| 5 | Mob behavior, weather, lightning and potion triggers | Initial implementation, grouped review and gameplay verification pending |
+| 2 | Enchantment effects, anvil, grindstone and enchanted loot | Implemented, source review complete, gameplay verification pending |
+| 3 | Workstations and interactive blocks including lecterns and campfires | Implemented, source review complete, gameplay verification pending |
+| 4 | Items, directional shields, dispenser projectiles and combat | Implemented, source review complete, gameplay verification pending |
+| 5 | Mob behavior, weather, lightning and potion triggers | Implemented, source review complete, gameplay verification pending |
 | 6 | Trial Chambers mechanics | Skipped for Skyblock |
-| 7 | Four administration commands | Initial implementation, grouped review and gameplay verification pending |
+| 7 | Four administration commands | Implemented, source review complete, gameplay verification pending |
+| 8 | Save safety and vanilla NBT compatibility | Implemented, source review complete, gameplay and recovery verification pending |
+| 9 | Mob, fishing and trading rewards | Planned |
+| 10 | Enchantments, projectiles and dispensers | Planned |
+| 11 | Bees, archaeology and block drops | Planned |
+| 12 | Weather and special mob behavior | Planned |
+
+### Remaining work after the first review
+
+The 33 reviewed fixes are separate from these 24 follow-up items. Phase 8 implements two of them, leaving 22 in phases 9–12. Village raid detection, raid persistence and Phantom spawning are excluded. The checkboxes track implementation. Gameplay checks are still pending.
+
+#### Phase 8 — Save safety and vanilla NBT compatibility
+
+- [x] Recover player, chunk and device records from the same committed save after interruption. Cover repeated saves, failed writes, interrupted transfers and recovery without item duplication.
+- [x] Import existing Java 1.21.4 block inventories from chunk NBT. Preserve slot indices, counts, components and unsupported data. Define precedence over existing fork inventories and prevent duplicate imports.
+
+##### Recovery contract
+
+This fork uses one overworld. A startup baseline follows any requested migration. The configured player save interval also controls world checkpoints, with a minimum of one second. During a checkpoint the simulation waits, packet and command changes pause, and login, disconnect and chunk unloading cannot cross the commit. Each save includes profiles when enabled, active and cached region data, level metadata, block inventories, interactive devices and the other managed sidecars listed in `pumpkin-world/src/data/checkpoint.rs`. Disabling profile storage still allows world checkpoints but excludes current player changes.
+
+The world directory contains `.pumpkin-checkpoints-v1/`. Two slots alternate. A successful atomic replacement of `session.json` publishes the new file list and SHA-256 digests. Failure keeps the preceding generation active. The server retries a failed periodic save after up to five seconds. A successful stop marks the session clean, allowing offline edits before the next launch.
+
+On an interrupted session the next startup takes the world lock and verifies the entire committed generation before restoration. A damaged backup stops startup. Differing and newly created managed files go into an `interrupted-<uuid>` archive. A second interruption during restoration replays the same generation. Only managed names participate. **Changes after the last successful checkpoint can be rolled back**, including individual disconnect saves. Do not mix a recovered inventory with newer region files. Keep the checkpoint directory together with the world in backups.
+
+Cursor stacks and returnable workstation or merchant inputs use `PumpkinPendingInputs` in the profile. Rejoining returns them through normal inventory handling, including normal drops if full. The player crafting grid already has inventory slots. Preview outputs, permanent container contents and vehicle cargo are excluded from the pending list. This mechanism does not add persistence for arbitrary ground item entities.
+
+##### Source review
+
+- **High risk** — A failed profile read previously allowed a default player to overwrite the original on disconnect. Login now stops on I/O, NBT or gzip validation errors. Missing files still allow new players. Unreadable villager records block trade menus and writes until the file is repaired and the server restarts.
+- **High risk** — Player profiles and `level.dat` previously truncated the live file before compression finished. They now use a synced temporary file and rename. The same helper publishes interactive block, furnace, mob and villager JSON. Player saves serialize snapshot creation and writing for the same UUID.
+- **High risk** — Failed player writes retain the latest snapshot in memory for retry at autosave, reconnect and shutdown. A reconnect cannot load an older inventory while the retry fails. Shutdown attempts remaining players after individual errors and reports incomplete saves. Pending memory alone cannot survive process loss.
+- **High risk** — A failed region update or write used to disappear in the asynchronous result list. Disconnect cleanup could evict a chunk while the save was pending. The level now retains failed batches, marks them dirty and restores scheduled ticks. Only a successful unload can evict the same unwatched instance. Deferred regions flush before shutdown writes level metadata.
+- **High risk** — Incremental Anvil writes now update a temporary copy of the region. Full Anvil and Linear rewrites also sync before rename. The reader rejects overlapping sectors, invalid offsets, truncated lengths and malformed palettes. Chunk sections use their stored Y value, including sparse and single-state sections.
+- **Medium risk** — Allow disk space for two checkpoint copies, temporary region writes and any retained recovery or import archives. Unchanged files in the inactive slot are verified and reused. Hashing and copying can delay ticks on large worlds. No live timing has been measured.
+
+##### One-time Java inventory import
+
+The import is opt-in. Use a trusted Java 1.21.4 overworld copy with Anvil storage and set `PUMPKIN_IMPORT_VANILLA=1` for the first startup, before ordinary chunk saves can discard vanilla block entities. Leave it unset for normal operation. The importer runs under the world lock before login. Keep an independent backup of the whole world.
+
+1. Read `region/r.*.*.mca` and preserve the original region bytes in `pumpkin-vanilla-1.21.4/` inside the world. A retry refuses a changed source if the archive already contains a different copy.
+2. Match each inventory to its chunk coordinates, block state and slot layout. Existing `pumpkin-furnaces-v1.json` entries win, including both positions of a double chest. Pair matching chest halves across chunk boundaries. Import barrels, shulker boxes, hoppers, furnace variants, brewing stands, dispensers, droppers and crafters.
+3. Preserve slot indices, counts and supported protocol 769 patches. Conversion covers damage, unbreakable flags, normal and stored enchantments, names, lore, model data, potions, stew, books, trims, banners, fireworks, registry instruments, maps, lodestones, nested inventories, component removals and other payloads in `pumpkin/src/server/vanilla_components.rs`. Namespaced enchantments resolve against the short registry keys. Unsupported items, duplicate slots or unsupported components skip the entire affected inventory. The archive preserves the original data. Locked and unresolved loot containers are excluded. Furnace recipe names resolve to the active recipe counter keys. Remaining burn time is preserved. Without an explicit original duration, the display duration is estimated from the current fuel slot and is never shorter than the remaining burn time.
+4. Validate the combined records with the normal loader, publish the inventory file, then write `pumpkin-vanilla-1.21.4/committed.json`. A completed import never repopulates emptied containers. A retry before the receipt uses the already published inventory positions.
+
+The importer does not write vanilla block entities back into chunks. Unknown components are preserved in the source archive rather than converted to plain items. This is an inventory migration, not a general world converter. No tests, crash simulations or live imports were run. Gameplay verification should cover transfers in both directions across a save, a filled cursor, partial crafting, a full inventory, an interrupted restore, a failed region write, a cross-chunk double chest, unsupported data and a second launch after emptying an imported container.
+
+#### Phase 9 — Rewards
+
+- [ ] Apply Looting to equipment drop tables.
+- [ ] Convert eligible meat drops when a mob dies burning.
+- [ ] Complete the fishing loot tables.
+- [ ] Complete villager trade pools, prices and progression.
+
+#### Phase 10 — Enchantments and projectiles
+
+- [ ] Model Frost Walker ice aging with light and neighboring blocks.
+- [ ] Apply Bane of Arthropods through the normal Slowness effect.
+- [ ] Refine Riptide movement and collision timing.
+- [ ] Implement firework blast damage and falloff.
+- [ ] Complete remaining dispenser behaviors and projectile spread.
+- [ ] Support inline goat horn instruments alongside registry references.
+
+#### Phase 11 — Bees, archaeology and block drops
+
+- [ ] Preserve complete hive occupant NBT.
+- [ ] Transport occupants in Silk Touch hive drops and restore them on placement.
+- [ ] Refine bee flight, weather and return behavior.
+- [ ] Resolve dynamic decorated pot drops.
+- [ ] Copy block state and components according to loot functions.
+- [ ] Read brushable block NBT and use structure-specific archaeology loot.
+- [ ] Decay interrupted brushing progress gradually.
+
+#### Phase 12 — Weather and special mobs
+
+- [ ] Check biome precipitation before natural lightning.
+- [ ] Preserve applicable mob properties during lightning transformations.
+- [ ] Match Guardian beam damage.
+- [ ] Match Sniffer dig timing.
+- [ ] Make Allays throw deliveries toward their owner.
+
+Heavy Core acquisition remains a separate Skyblock design decision. Trial Chambers are excluded.
 
 ### Phase 1 implementation and verification scope
 
@@ -155,7 +237,7 @@ The development check `cargo check --offline -p pumpkin -j 3`, Rust formatting a
 
 ### Remaining limits and manual verification
 
-The sidecar stores fork-specific device data. Importing existing vanilla block entity inventories, full occupant NBT, Silk Touch hive transport, exact bee flight and weather behavior, and general weather lightning remain open. The last item belongs to phase 5. Keep the sidecar with the matching world and player backup.
+The sidecar stores fork-specific device data. Phase 8 covers Java inventory migration. Full occupant NBT, Silk Touch hive transport and exact bee flight and weather behavior remain open. Phase 12 tracks lightning refinements. Keep the sidecar with the matching world and player backup.
 
 1. Compare stonecutter outputs with the selected recipe. Try a full inventory, a partial stack, repeated shift-clicks and closing with a preview. Apply six banner layers and confirm the special template survives.
 2. Open one lectern from two clients. Turn pages, monitor a comparator and take the book once. Break the block while a reader is connected.
@@ -184,7 +266,7 @@ The Skyblock project skips this phase. The table records the deferred features f
 | Dispensers | Launch arrows, eggs, snowballs, wind and fire charges, splash and lingering potions, experience bottles and fireworks along the facing direction. Droppers retain ordinary item transfer and ejection. | `block/blocks/redstone/dispenser.rs`, `entity/shots.rs`, `entity/use_item.rs` |
 | Wolf armor | The owner can equip a tamed adult wolf, repair damaged armor on a sitting wolf with armadillo scutes, or remove armor with shears. Damage uses the wolf armor bypass tag. Equipment and wear persist with the wolf. | `entity/animals.rs`, `entity/mob/mod.rs`, `entity/persistence.rs` |
 | Brush | Ten strokes over 100 ticks update dust and show the reward. Completion replaces suspicious sand or gravel, drops one item and wears the brush. Aim, reach, tool and block state are checked during use. | `entity/use_item.rs` |
-| Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. The existing village check starts a 600-tick Raid Omen countdown. Milk cancels it. Raid creation follows on the next raid update. Trial Omen was deferred with phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
+| Ominous bottle | Grants Bad Omen I–V for 120,000 ticks. Milk clears it. Village raids are excluded and Trial Omen belongs to skipped phase 6. | `entity/potions.rs`, `entity/mob/villager.rs` |
 | Goat horn and spyglass | Registered horn sounds use a 256-block range and a 140-tick cooldown. The spyglass broadcasts the hand pose and start and stop sounds. | `entity/use_item.rs`, `net/packet/config.rs` |
 | Chorus fruit | Up to 16 attempts to find clear space on solid ground inside the border in loaded chunks. Includes teleport sounds and a 20-tick cooldown. | `entity/use_item.rs` |
 
@@ -201,11 +283,11 @@ The Skyblock project skips this phase. The table records the deferred features f
 ### Phase 4 limits and deferred verification
 
 - Archaeology chooses a stable reward from a short sand or gravel list using the world seed and position. Structure-specific loot tables and existing brushable block NBT are still missing. Interrupted brushing resets dust immediately.
-- The raid trigger still uses proximity to a living villager. Pending raid origins are held in memory. The horn component reader supports registry references only. Dispenser and crossbow fireworks use the existing visual explosion path. Firework damage and exact projectile spread remain open.
+- The horn component reader supports registry references only. Dispenser and crossbow fireworks use the existing visual explosion path. Firework damage and exact projectile spread remain open.
 - The development check `cargo check --offline -p pumpkin -j 3` passed with the existing unused `tauri-winres` dependency warning.
 - The follow-up used source review only. In-game verification remains with the server owner.
 
-For gameplay verification, check shields from the front and rear immediately after raising and after five ticks. Repeat with Piercing, a shulker bullet and an axe. Compare bow and crossbow ammunition counts with Infinity and Multishot. Fire each dispenser projectile horizontally and vertically and compare a dropper. Reload a damaged wolf, interrupt brushing and finish with two players targeting the same block. Check milk during Raid Omen, horn cooldown, spyglass cancellation and chorus fruit near the world border.
+For gameplay verification, check shields from the front and rear immediately after raising and after five ticks. Repeat with Piercing, a shulker bullet and an axe. Compare bow and crossbow ammunition counts with Infinity and Multishot. Fire each dispenser projectile horizontally and vertically and compare a dropper. Reload a damaged wolf, interrupt brushing and finish with two players targeting the same block. Check that milk clears Bad Omen and approaching villagers does not start a raid, horn cooldown, spyglass cancellation and chorus fruit near the world border.
 
 ---
 
@@ -215,7 +297,6 @@ For gameplay verification, check shields from the front and rear immediately aft
 
 - **Lightning** — During Overworld thunderstorms, watched chunks can receive strikes. `world/storm.rs` looks for exposed rods within 128 blocks in loaded chunks. Rods emit strength 15 for eight ticks. Natural strikes and Channeling share impact damage, ignition, copper cleaning, creeper charging, mooshroom color changes and conversion of pigs and villagers into zombified piglins and witches.
 - **Status effects** — `entity/special.rs` handles Infested after damage (10% chance of one or two silverfish). Death consumes Wind Charged, Weaving and Oozing once. They apply radial knockback, attempt to place two or three supported cobwebs and spawn two medium slimes respectively. Weaving reduces the cobweb speed penalty for walking mobs. Player movement relies on client behavior.
-- **Phantoms** — The player save stores time since rest. Sleep and death reset it. After 72,000 awake ticks, nighttime or storms can trigger an open-sky spawn attempt subject to difficulty, nearby phantoms, `doInsomnia` and `doMobSpawning`.
 - **Guardians** — Visible survival and adventure players can be targeted by an 80-tick beam (60 for elders). Elder guardians periodically apply Mining Fatigue III within 50 blocks.
 - **End crystals and charged creepers** — Crystals placed on obsidian or bedrock heal a nearby dragon and explode on hit. Charged creepers have a larger explosion and can drop at most one eligible victim head per blast when mob loot is enabled.
 - **Allays, piglins and sniffers** — Give an Allay a sample to collect matching drops and deliver them directly to the owner. An amethyst shard near a playing jukebox duplicates an eligible Allay. Piglins collect one dropped gold ingot and barter after 120 ticks. Adult sniffers dig on suitable ground for torchflower seeds or pitcher pods.
@@ -235,7 +316,7 @@ The rod search skips chunks and sections entirely outside the 128-block sphere. 
 ### Phase 5 limits and verification
 
 - Strike selection does not check biome precipitation. Conversions create replacement mobs without transferring every original property. Check rod attraction near chunk boundaries, redstone reset, copper, fire and conversions.
-- Phantom spawn frequency, guardian damage, dig timing and item delivery are approximations. Verify interrupted beams, multiple crystals, mob movement, cooldowns and save/reload during bartering. Allays deliver directly instead of throwing items.
+- Guardian damage, dig timing and item delivery are approximations. Verify interrupted beams, multiple crystals, mob movement, cooldowns and save/reload during bartering. Allays deliver directly instead of throwing items.
 - Check competing player, hopper and mob pickups, lethal damage with a totem, simultaneous effects and charged explosions with multiple victims. Source review is complete for the findings above. Gameplay checks remain pending.
 
 ---
@@ -279,5 +360,5 @@ The following systems have existing code paths. Individual mechanics may still n
 - **Redstone & Automation:** Wire, Repeater, Comparator, Piston & Sticky Piston (Slime/Honey BFS + Quasi-Connectivity), Observer, Dispenser (partial), Dropper, Crafter, Hopper, Daylight Detector, Sculk Sensor & Calibrated Sculk Sensor, Copper Bulb, Note Block, Tripwire Hook/String, Target Block, Buttons, Levers, Pressure Plates, Doors/Trapdoors/Fence Gates, TNT (see phase 1).
 - **Workstations & Storage:** Crafting Table, Furnace/Smoker/Blast Furnace (see phase 1), Brewing Stand (including Splash & Lingering Potions + Area Effect Clouds), Enchanting Table, Smithing Table (Netherite + Armor Trims), Cartography Table, Beacon (persistent pyramid + AoE), Jukebox, Shulker Box, Ender Chest, Chest/Barrel, Bundle, Signs, Cauldron, Beds/Sleeping.
 - **Survival & Combat:** Item durability, Unbreaking, Mending, armor defense/toughness/EPF, Directional shield blocking + Axe 5s shield disable, Totem of Undying, Mace Smash (`density`/`breach`/`wind_burst`), Wind Charge, Ender Pearl, Snowball, Bow/Crossbow/Trident, Elytra + Firework Rocket boosting, Fishing, Hunger/Food, Drowning/Freezing/Fire/Lava/Cactus/Suffocation/Void hazards.
-- **Entities, Transport & Mobs:** Boats/Rafts, Minecarts (Standard/Chest/Hopper/Furnace), Horse/Donkey riding + inventory, Armor Stand, Item Frame / Glow Item Frame, Leads, Shearing, Animal feeding/breeding, Villager professions/5-level trades/restock/breeding/Zombie Villager curing, Iron Golem spawning/defense, Raids (Bad Omen waves), 3D A* pathfinding, Bosses (Ender Dragon, Wither, Warden).
+- **Entities, Transport & Mobs:** Boats/Rafts, Minecarts (Standard/Chest/Hopper/Furnace), Horse/Donkey riding + inventory, Armor Stand, Item Frame / Glow Item Frame, Leads, Shearing, Animal feeding/breeding, Villager professions/5-level trades/restock/breeding/Zombie Villager curing, Iron Golem spawning/defense, 3D A* pathfinding, Bosses (Ender Dragon, Wither, Warden).
 - **World Physics:** Natural crop/stem/sapling/cactus/bamboo/kelp/sugar cane/sweet berry/cocoa growth, Bone Meal fertilizing, Water/Lava flow & bucket waterlogging, Fire spread (`doFireTick`), Falling blocks (Sand/Gravel/Anvil).

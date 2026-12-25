@@ -163,8 +163,8 @@ pub struct World {
     pub comparator_outputs: std::sync::RwLock<HashMap<BlockPos, u8>>,
     /// Active configured beacons persisted to `pumpkin-beacons-v1.json`.
     pub beacons: std::sync::RwLock<beacons::BeaconStore>,
-    /// Active village raids and villager trade XP progression.
-    pub raids: Mutex<crate::entity::mob::villager::RaidManager>,
+    /// Villager trade progression and restock state.
+    pub villager_trades: Mutex<crate::entity::mob::villager::VillagerManager>,
     /// Runtime admin block NBT, command minecarts and custom chunk biomes.
     pub admin: RwLock<crate::net::world_admin::WorldAdminState>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -218,10 +218,12 @@ impl World {
             log::error!("Cannot load beacons: {err}");
             beacons::BeaconStore::default()
         });
-        let raids =
-            crate::entity::mob::villager::RaidManager::load(&world_path).unwrap_or_else(|err| {
-                log::error!("Cannot load villager state: {err}");
-                crate::entity::mob::villager::RaidManager::default()
+        let villager_trades = crate::entity::mob::villager::VillagerManager::load(&world_path)
+            .unwrap_or_else(|err| {
+                log::error!(
+                    "Villager trading disabled until restart. Cannot load villager state: {err}"
+                );
+                crate::entity::mob::villager::VillagerManager::unavailable()
             });
         let saved_difficulty = u8::try_from(level.level_info.difficulty)
             .ok()
@@ -254,7 +256,7 @@ impl World {
             gamerules: std::sync::RwLock::new(rules),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
             beacons: std::sync::RwLock::new(beacons),
-            raids: Mutex::new(raids),
+            villager_trades: Mutex::new(villager_trades),
             admin: RwLock::new(admin),
             worldborder: Mutex::new(border),
             level_time: Mutex::new(LevelTime::new()),
@@ -392,27 +394,35 @@ impl World {
         }
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn save_world(&self, shutdown: bool) -> bool {
+        let mut complete = true;
         if let Err(err) = self.save_spawners().await {
+            complete = false;
             log::error!("Cannot save spawners: {err}");
         }
         if let Err(err) = self.save_maps().await {
+            complete = false;
             log::error!("Cannot save maps: {err}");
         }
         if let Err(err) = self.save_mobs().await {
+            complete = false;
             log::error!("Cannot save animals and vehicles: {err}");
         }
         if let Err(e) = self.save_signs().await {
+            complete = false;
             log::error!("Cannot save signs: {e}");
         }
         let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
         if let Err(err) = self.devices.save(&world_path) {
+            complete = false;
             log::error!("Cannot save interactive blocks: {err}");
         }
         if let Err(err) = self.scoreboard.lock().await.save(&world_path) {
+            complete = false;
             log::error!("Cannot save scoreboard state: {err}");
         }
         if let Err(err) = self.admin.read().await.save(&world_path) {
+            complete = false;
             log::error!("Cannot save world admin state: {err}");
         }
         if let Err(err) = self
@@ -421,6 +431,7 @@ impl World {
             .unwrap_or_else(|e| e.into_inner())
             .save(&world_path)
         {
+            complete = false;
             log::error!("Cannot save gamerules: {err}");
         }
         let mut info = self.level.level_info.clone();
@@ -434,7 +445,17 @@ impl World {
         info.difficulty = self.difficulty.load(Ordering::Relaxed) as i8;
         info.difficulty_locked = self.difficulty_locked.load(Ordering::Relaxed);
         self.worldborder.lock().await.save(&mut info);
-        self.level.shutdown_with_info(info).await;
+        if shutdown {
+            self.level.shutdown_with_info(info).await && complete
+        } else if complete {
+            if let Err(err) = self.level.checkpoint(info).await {
+                log::error!("World checkpoint failed: {err}");
+                return false;
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub async fn set_tab_list(&self, header: TextComponent, footer: TextComponent) {
@@ -661,13 +682,13 @@ impl World {
         if tick % 200 == 0 {
             self.records.lock().await.retain(|_, until| *until > tick);
         }
-        self.tick_storm(tick, &ticking_players).await;
+        self.tick_storm(&ticking_players).await;
         let phys = &pumpkin_config::advanced_config().world_physics;
         if phys.beacon_aoe_enabled && tick % i64::from(phys.beacon_pulse_interval_ticks) == 0 {
             self.tick_beacons(&ticking_players).await;
         }
         if tick % 40 == 0 {
-            self.tick_raids(&ticking_players).await;
+            self.tick_villages(&ticking_players).await;
         }
         for player in &ticking_players {
             player.follow_camera().await;
@@ -1948,6 +1969,10 @@ impl World {
     }
     pub(crate) async fn insert_entity(&self, entity: Arc<dyn EntityBase>, restoring: bool) -> bool {
         let base = entity.get_entity();
+        // Retain the protocol registry ID but reject all Phantom spawn sources.
+        if base.entity_type.resource_name == "phantom" {
+            return false;
+        }
         if self.merge_drop(entity.as_ref()).await {
             return true;
         }

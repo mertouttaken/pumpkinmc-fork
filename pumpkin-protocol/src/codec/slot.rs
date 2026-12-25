@@ -163,7 +163,62 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
         4 | 19 => {
             byte!();
         }
+        0 | 47..=49 => {
+            text_nbt(seq, &mut bytes)?;
+            if bytes.first() != Some(&10) {
+                return Err(de::Error::custom("expected compound payload"));
+            }
+        }
         5 | 6 => text_nbt(seq, &mut bytes)?,
+        7 | 31 | 58 => {
+            for _ in 0..var!(32767) {
+                byte!();
+            }
+        }
+        14 => {
+            for _ in 0..var!(256) * 4 {
+                byte!();
+            }
+            for _ in 0..var!(256) {
+                byte!();
+            }
+            for _ in 0..var!(256) {
+                for _ in 0..var!(1024) {
+                    byte!();
+                }
+            }
+            for _ in 0..var!(256) * 4 {
+                byte!();
+            }
+        }
+        63 => {
+            for _ in 0..var!(128) {
+                for _ in 0..2 {
+                    for _ in 0..var!(1024) {
+                        byte!();
+                    }
+                }
+            }
+        }
+        8 => {
+            for _ in 0..var!(256) {
+                text_nbt(seq, &mut bytes)?;
+            }
+        }
+        34 => {
+            for _ in 0..5 {
+                byte!();
+            }
+        }
+        35 => {
+            for _ in 0..4 {
+                byte!();
+            }
+        }
+        9 | 60 => {
+            var!(15);
+        }
+
         15 | 16 | 18 | 30 => {}
         10 | 33 => {
             for _ in 0..var!(256) {

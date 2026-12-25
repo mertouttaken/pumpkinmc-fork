@@ -1,7 +1,6 @@
 use std::{fs, path::PathBuf, sync::Arc};
 
 use dashmap::{DashMap, Entry};
-use log::trace;
 use num_traits::Zero;
 use pumpkin_config::{advanced_config, chunk::ChunkFormat};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
@@ -85,6 +84,7 @@ pub struct Level {
     // TODO: Make this a trait
     _locker: Arc<AnvilLevelLocker>,
     block_ticks: Arc<Mutex<Vec<ScheduledTick>>>,
+    chunk_save: Mutex<()>,
     /// Tracks tasks associated with this world instance
     tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
@@ -113,6 +113,8 @@ impl Level {
         // So TODO
         let locker = AnvilLevelLocker::look(&level_folder).expect("Failed to lock level");
 
+        crate::data::checkpoint::recover(&level_folder.root_folder)
+            .expect("Cannot recover committed world checkpoint safely");
         // TODO: Load info correctly based on world format type
         let level_info = AnvilLevelInfo.read_world_info(&level_folder);
         if let Err(error) = &level_info {
@@ -165,6 +167,7 @@ impl Level {
             tasks: TaskTracker::new(),
             shutdown_notifier: Notify::new(),
             block_ticks: Arc::new(Mutex::new(Vec::new())),
+            chunk_save: Mutex::new(()),
         }
     }
 
@@ -182,7 +185,32 @@ impl Level {
         self.shutdown_with_info(self.level_info.clone()).await;
     }
 
-    pub async fn shutdown_with_info(&self, info: LevelData) {
+    /// Flush watched and unwatched regions without evicting active chunks.
+    /// Keep unload writes excluded until the manifest has been published.
+    pub async fn checkpoint(&self, info: LevelData) -> std::io::Result<()> {
+        let _save = self.chunk_save.lock().await;
+        let chunks = self
+            .loaded_chunks
+            .iter()
+            .map(|e| (*e.key(), e.value().clone()))
+            .collect();
+        if !self.persist_chunks(chunks, false).await {
+            return Err(std::io::Error::other("Incomplete chunk snapshot"));
+        }
+        self.chunk_saver
+            .flush_cached_regions()
+            .await
+            .map_err(std::io::Error::other)?;
+        self.world_info_writer
+            .write_world_info(info, &self.level_folder)
+            .map_err(std::io::Error::other)?;
+        let root = self.level_folder.root_folder.clone();
+        tokio::task::spawn_blocking(move || crate::data::checkpoint::commit(&root))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    pub async fn shutdown_with_info(&self, info: LevelData) -> bool {
         log::info!("Saving level...");
 
         self.shutdown_notifier.notify_waiters();
@@ -200,21 +228,29 @@ impl Level {
             .iter()
             .map(|chunk| (*chunk.key(), chunk.value().clone()))
             .collect::<Vec<_>>();
-        self.loaded_chunks.clear();
 
         // TODO: I think the chunk_saver should be at the server level
         self.chunk_saver.clear_watched_chunks().await;
-        self.write_chunks(chunks_to_write).await;
+        if !self.write_chunks(chunks_to_write).await {
+            log::error!("Chunk save failed. Retaining loaded chunks and previous level.dat");
+            return false;
+        }
+        if let Err(err) = self.chunk_saver.flush_cached_regions().await {
+            log::error!("Deferred region save failed: {err}. Retaining previous level.dat");
+            return false;
+        }
+        self.loaded_chunks.clear();
 
         // then lets save the world info
         let result = self
             .world_info_writer
             .write_world_info(info, &self.level_folder);
 
-        // Lets not stop the overall save for this
         if let Err(err) = result {
             log::error!("Failed to save level.dat: {}", err);
+            return false;
         }
+        true
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
@@ -329,19 +365,19 @@ impl Level {
 
         let level = self.clone();
         self.spawn_task(async move {
-            let chunks_to_remove = chunks_with_no_watchers.clone();
-            level.write_chunks(chunks_with_no_watchers).await;
-            // Only after we have written the chunks to the serializer do we remove them from the
-            // cache
-            for (pos, _) in chunks_to_remove {
-                let _ = level.loaded_chunks.remove_if(&pos, |_, _| {
-                    // Recheck that there is no one watching
-                    level
-                        .chunk_watchers
-                        .get(&pos)
-                        .is_none_or(|count| count.is_zero())
-                });
-            }
+            let _save = level.chunk_save.lock().await;
+            // Queued unloads may refer to a previous instance of this chunk.
+            let pending = chunks_with_no_watchers
+                .into_iter()
+                .filter(|(pos, chunk)| {
+                    !level.is_chunk_watched(pos)
+                        && level
+                            .loaded_chunks
+                            .get(pos)
+                            .is_some_and(|current| Arc::ptr_eq(current.value(), chunk))
+                })
+                .collect();
+            level.persist_chunks(pending, true).await;
         });
     }
 
@@ -350,13 +386,14 @@ impl Level {
     }
 
     pub fn is_chunk_watched(&self, chunk: &Vector2<i32>) -> bool {
-        self.chunk_watchers.get(chunk).is_some()
+        self.chunk_watchers
+            .get(chunk)
+            .is_some_and(|count| !count.is_zero())
     }
 
     pub fn clean_memory(&self) {
         self.chunk_watchers.retain(|_, watcher| !watcher.is_zero());
-        self.loaded_chunks
-            .retain(|at, _| self.chunk_watchers.get(at).is_some());
+        // Only persist_chunks may evict data after a successful save.
 
         // if the difference is too big, we can shrink the loaded chunks
         // (1024 chunks is the equivalent to a 32x32 chunks area)
@@ -371,39 +408,63 @@ impl Level {
         }
     }
 
-    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
-        if chunks_to_write.is_empty() {
-            return;
-        }
-        let mut block_ticks = self.block_ticks.lock().await;
+    pub async fn write_chunks(&self, chunks: Vec<(Vector2<i32>, SyncChunk)>) -> bool {
+        let _save = self.chunk_save.lock().await;
+        self.persist_chunks(chunks, false).await
+    }
 
-        for (coord, chunk) in &chunks_to_write {
-            let mut chunk_data = chunk.write().await;
-            chunk_data.block_ticks.clear();
-            // Only keep ticks that are not saved in the chunk
-            block_ticks.retain(|tick| {
-                let (chunk_coord, _relative_coord) =
-                    tick.block_pos.chunk_and_chunk_relative_position();
-                if chunk_coord == *coord {
-                    chunk_data.block_ticks.push(tick.clone());
+    async fn persist_chunks(&self, chunks: Vec<(Vector2<i32>, SyncChunk)>, unload: bool) -> bool {
+        if chunks.is_empty() {
+            return true;
+        }
+        let mut ticks = self.block_ticks.lock().await;
+        for (coord, chunk) in &chunks {
+            let mut data = chunk.write().await;
+            let had_ticks = !data.block_ticks.is_empty();
+            data.block_ticks.clear();
+            ticks.retain(|tick| {
+                if tick.block_pos.chunk_and_chunk_relative_position().0 == *coord {
+                    data.block_ticks.push(tick.clone());
                     false
                 } else {
                     true
                 }
             });
+            if had_ticks || !data.block_ticks.is_empty() {
+                data.dirty = true;
+            }
         }
-        drop(block_ticks);
+        drop(ticks);
 
-        let chunk_saver = self.chunk_saver.clone();
-        let level_folder = self.level_folder.clone();
-
-        trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = chunk_saver
-            .save_chunks(&level_folder, chunks_to_write)
-            .await
-        {
-            log::error!("Failed writing Chunk to disk {}", error);
+        let result = self
+            .chunk_saver
+            .save_chunks(&self.level_folder, chunks.clone())
+            .await;
+        if let Err(error) = &result {
+            log::error!("Chunk save failed, retaining batch for retry: {error}");
         }
+        let mut ticks = self.block_ticks.lock().await;
+        for (pos, chunk) in chunks {
+            let mut data = chunk.write().await;
+            if result.is_err() {
+                data.dirty = true;
+            }
+            if unload
+                && !data.dirty
+                && self
+                    .loaded_chunks
+                    .remove_if(&pos, |_, current| {
+                        Arc::ptr_eq(current, &chunk) && !self.is_chunk_watched(&pos)
+                    })
+                    .is_some()
+            {
+                continue;
+            }
+            // A failed save or a new watcher leaves the chunk live. Its ticks
+            // must return to the scheduler instead of disappearing on retry.
+            ticks.extend(data.block_ticks.iter().cloned());
+        }
+        result.is_ok()
     }
 
     /// Initializes the spawn chunks to these chunks
@@ -477,17 +538,16 @@ impl Level {
                     LoadedData::Loaded(chunk) => {
                         let position = chunk.read().await.position;
 
-                        // Load the block ticks from the chunk
                         let block_ticks = chunk.read().await.block_ticks.clone();
-                        let mut level_block_ticks = level_block_ticks.lock().await;
-                        level_block_ticks.extend(block_ticks);
-                        drop(level_block_ticks);
-
-                        let value = loaded_chunks
-                            .entry(position)
-                            .or_insert(chunk)
-                            .value()
-                            .clone();
+                        let mut ticks = level_block_ticks.lock().await;
+                        let value = match loaded_chunks.entry(position) {
+                            Entry::Occupied(entry) => entry.get().clone(),
+                            Entry::Vacant(entry) => {
+                                ticks.extend(block_ticks);
+                                entry.insert(chunk).value().clone()
+                            }
+                        };
+                        drop(ticks);
                         send_chunk(false, value, &load_channel);
                     }
                     LoadedData::Missing(pos) => generate_bridge_send

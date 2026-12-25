@@ -1,0 +1,491 @@
+//! Convert Java item components to the payloads consumed by the protocol 769 slot codec.
+use super::{stack, varint};
+use pumpkin_nbt::{compound::NbtCompound, serializer::WriteAdaptor, tag::NbtTag as Tag};
+use pumpkin_world::item::ItemStack;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+fn vanilla(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+fn string(out: &mut Vec<u8>, text: &str, limit: usize) -> Option<()> {
+    if text.len() > limit {
+        return None;
+    }
+    varint(out, text.len());
+    out.extend_from_slice(text.as_bytes());
+    Some(())
+}
+
+fn json_tag(value: &Value, depth: u8) -> Option<Tag> {
+    if depth > 30 {
+        return None;
+    }
+    Some(match value {
+        Value::String(s) if s.len() < 20000 => Tag::String(s.clone()),
+        Value::Bool(b) => Tag::Byte(i8::from(*b)),
+        Value::Number(n) => Tag::Int(n.as_i64()?.try_into().ok()?),
+        Value::Object(map) => {
+            let mut tag = NbtCompound::new();
+            for (key, v) in map {
+                if key.len() > 1024 {
+                    return None;
+                }
+                tag.put(key, json_tag(v, depth + 1)?);
+            }
+            Tag::Compound(tag)
+        }
+        Value::Array(arr) => {
+            let mut tags = vec![];
+            for value in arr {
+                let tag = json_tag(value, depth + 1)?;
+                // Mixed text and compound children need one homogeneous NBT list.
+                tags.push(if let Tag::String(s) = tag {
+                    let mut t = NbtCompound::new();
+                    t.put_string("text", s);
+                    Tag::Compound(t)
+                } else {
+                    tag
+                });
+            }
+            if tags
+                .windows(2)
+                .any(|w| w[0].get_type_id() != w[1].get_type_id())
+            {
+                return None;
+            }
+            Tag::List(tags.into_boxed_slice())
+        }
+        _ => return None,
+    })
+}
+
+fn text(out: &mut Vec<u8>, value: &Tag) -> Option<()> {
+    let json: Value = serde_json::from_str(value.extract_string()?).ok()?;
+    let tag = json_tag(&json, 0)?;
+    if !matches!(tag, Tag::Compound(_) | Tag::String(_) | Tag::List(_)) {
+        return None;
+    }
+    let start = out.len();
+    tag.serialize(&mut WriteAdaptor::new(&mut *out)).ok()?;
+    (out.len() - start <= 65536 && out.len() <= 1048576).then_some(())
+}
+
+fn effect(out: &mut Vec<u8>, tag: &NbtCompound, depth: u8) -> Option<()> {
+    if depth >= 16 {
+        return None;
+    }
+    if depth == 0 {
+        let effect = pumpkin_data::entity::EffectType::from_name(vanilla(tag.get_string("id")?))?;
+        varint(out, effect as usize);
+    }
+    let amp = tag
+        .get_int("amplifier")
+        .unwrap_or_else(|| i32::from(tag.get_byte("amplifier").unwrap_or(0)));
+    varint(out, usize::from(u8::try_from(amp).ok()?));
+    varint(out, tag.get_int("duration").unwrap_or(0).try_into().ok()?);
+    let particles = tag.get_bool("show_particles").unwrap_or(true);
+    out.extend([
+        tag.get_bool("ambient").unwrap_or(false) as u8,
+        particles as u8,
+        tag.get_bool("show_icon").unwrap_or(particles) as u8,
+    ]);
+    let hidden = tag.get_compound("hidden_effect");
+    out.push(hidden.is_some() as u8);
+    if let Some(hidden) = hidden {
+        effect(out, hidden, depth + 1)?;
+    }
+    Some(())
+}
+
+fn potion(out: &mut Vec<u8>, data: &NbtCompound) -> Option<()> {
+    const POTIONS: &str = "water mundane thick awkward night_vision long_night_vision invisibility long_invisibility leaping long_leaping strong_leaping fire_resistance long_fire_resistance swiftness long_swiftness strong_swiftness slowness long_slowness strong_slowness turtle_master long_turtle_master strong_turtle_master water_breathing long_water_breathing healing strong_healing harming strong_harming poison long_poison strong_poison regeneration long_regeneration strong_regeneration strength long_strength strong_strength weakness long_weakness luck slow_falling long_slow_falling wind_charged weaving oozing infested";
+    let name = data.get_string("potion");
+    out.push(name.is_some() as u8);
+    if let Some(name) = name {
+        varint(
+            out,
+            POTIONS
+                .split_whitespace()
+                .position(|k| k == vanilla(name))?,
+        );
+    }
+    let color = data.get_int("custom_color");
+    out.push(color.is_some() as u8);
+    if let Some(color) = color {
+        out.extend(color.to_be_bytes());
+    }
+    let effects = data.get_list("custom_effects").unwrap_or_default();
+    if effects.len() > 64 {
+        return None;
+    }
+    varint(out, effects.len());
+    for tag in effects {
+        effect(out, tag.extract_compound()?, 0)?;
+    }
+    let custom = data.get_string("custom_name");
+    out.push(custom.is_some() as u8);
+    if let Some(name) = custom {
+        string(out, name, 4096)?;
+    }
+    Some(())
+}
+
+fn explosion(out: &mut Vec<u8>, data: &NbtCompound) -> Option<()> {
+    let shape = data
+        .get_string("shape")
+        .map_or("small_ball", String::as_str);
+    varint(
+        out,
+        ["small_ball", "large_ball", "star", "creeper", "burst"]
+            .iter()
+            .position(|s| *s == shape)?,
+    );
+    for key in ["colors", "fade_colors"] {
+        let colors = data.get_int_array(key).unwrap_or_default();
+        if colors.len() > 256 {
+            return None;
+        }
+        varint(out, colors.len());
+        for color in colors {
+            out.extend(color.to_be_bytes());
+        }
+    }
+    out.extend([
+        data.get_bool("has_trail").unwrap_or(false) as u8,
+        data.get_bool("has_twinkle").unwrap_or(false) as u8,
+    ]);
+    Some(())
+}
+
+fn color(name: &str) -> Option<u8> {
+    "white orange magenta light_blue yellow lime pink gray light_gray cyan purple blue brown green red black".split_whitespace().position(|n|n==name).map(|n|n as u8)
+}
+
+fn filtered(out: &mut Vec<u8>, tag: &Tag, limit: Option<usize>) -> Option<()> {
+    let emit = |v: &Tag, out: &mut Vec<u8>| match limit {
+        Some(max) => string(out, v.extract_string()?, max),
+        None => text(out, v),
+    };
+    if let Some(data) = tag.extract_compound() {
+        emit(data.get("raw")?, out)?;
+        let filtered = data.get("filtered");
+        out.push(filtered.is_some() as u8);
+        if let Some(v) = filtered {
+            emit(v, out)?;
+        }
+    } else {
+        emit(tag, out)?;
+        out.push(0);
+    }
+    Some(())
+}
+
+pub(super) fn apply(item: &mut ItemStack, key: &str, tag: &Tag, parent: Option<i32>) -> Option<()> {
+    let mut out = vec![];
+    let key = vanilla(key);
+    if let Some(removed) = key.strip_prefix('!') {
+        // Registry order for Java protocol 769.
+        const TYPES: &str = "custom_data max_stack_size max_damage damage unbreakable custom_name item_name item_model lore rarity enchantments can_place_on can_break attribute_modifiers custom_model_data hide_additional_tooltip hide_tooltip repair_cost creative_slot_lock enchantment_glint_override intangible_projectile food consumable use_remainder use_cooldown damage_resistant tool enchantable equippable repairable glider tooltip_style death_protection stored_enchantments dyed_color map_color map_id map_decorations map_post_processing charged_projectiles bundle_contents potion_contents suspicious_stew_effects writable_book_content written_book_content trim debug_stick_state entity_data bucket_entity_data block_entity_data instrument ominous_bottle_amplifier jukebox_playable recipes lodestone_tracker firework_explosion fireworks profile note_block_sound banner_patterns base_color pot_decorations container block_state bees lock container_loot";
+        item.patch.removed.push(
+            TYPES
+                .split_whitespace()
+                .position(|s| s == vanilla(removed))? as i32,
+        );
+        return Some(());
+    }
+    let id = match key {
+        "custom_data" | "entity_data" | "bucket_entity_data" | "block_entity_data" => {
+            tag.extract_compound()?;
+            tag.serialize(&mut WriteAdaptor::new(&mut out)).ok()?;
+            if out.len() > 65536 {
+                return None;
+            }
+            match key {
+                "custom_data" => 0,
+                "entity_data" => 47,
+                "bucket_entity_data" => 48,
+                _ => 49,
+            }
+        }
+        "item_model" | "tooltip_style" | "note_block_sound" => {
+            string(&mut out, tag.extract_string()?, 32767)?;
+            match key {
+                "item_model" => 7,
+                "tooltip_style" => 31,
+                _ => 58,
+            }
+        }
+        "custom_model_data" => {
+            let data = tag.extract_compound()?;
+            for name in ["floats", "flags", "strings", "colors"] {
+                let entries = match data.get(name) {
+                    None => &[][..],
+                    Some(t) => t.extract_list()?,
+                };
+                if entries.len() > 256 {
+                    return None;
+                }
+                varint(&mut out, entries.len());
+                for entry in entries {
+                    match name {
+                        "floats" => out.extend(entry.extract_float()?.to_be_bytes()),
+                        "flags" => out.push(entry.extract_bool()? as u8),
+                        "strings" => string(&mut out, entry.extract_string()?, 1024)?,
+                        _ => out.extend(entry.extract_int()?.to_be_bytes()),
+                    }
+                }
+            }
+            14
+        }
+        "block_state" => {
+            let pairs = &tag.extract_compound()?.child_tags;
+            if pairs.len() > 128 {
+                return None;
+            }
+            varint(&mut out, pairs.len());
+            for (name, value) in pairs {
+                string(&mut out, name, 1024)?;
+                string(&mut out, value.extract_string()?, 1024)?;
+            }
+            63
+        }
+        "custom_name" | "item_name" => {
+            text(&mut out, tag)?;
+            if key == "custom_name" { 5 } else { 6 }
+        }
+        "lore" => {
+            let lines = tag.extract_list()?;
+            if lines.len() > 256 {
+                return None;
+            }
+            varint(&mut out, lines.len());
+            for line in lines {
+                text(&mut out, line)?;
+            }
+            8
+        }
+        "rarity" => {
+            out.push(
+                ["common", "uncommon", "rare", "epic"]
+                    .iter()
+                    .position(|k| *k == tag.extract_string().map_or("", String::as_str))?
+                    as u8,
+            );
+            9
+        }
+        "hide_additional_tooltip" => 15,
+        "hide_tooltip" => 16,
+        "repair_cost" | "map_id" | "ominous_bottle_amplifier" => {
+            let n = tag.extract_int()?;
+            if key == "ominous_bottle_amplifier" && n > 4 {
+                return None;
+            }
+            varint(&mut out, n.try_into().ok()?);
+            match key {
+                "repair_cost" => 17,
+                "map_id" => 36,
+                _ => 51,
+            }
+        }
+        "creative_slot_lock" => 18,
+        "enchantment_glint_override" => {
+            out.push(tag.extract_bool()? as u8);
+            19
+        }
+        "glider" => 30,
+        "dyed_color" => {
+            let data = tag.extract_compound();
+            let rgb = tag.extract_int().or_else(|| data?.get_int("rgb"))?;
+            out.extend(rgb.to_be_bytes());
+            out.push(
+                data.and_then(|d| d.get_bool("show_in_tooltip"))
+                    .unwrap_or(true) as u8,
+            );
+            34
+        }
+        "map_color" => {
+            out.extend(tag.extract_int()?.to_be_bytes());
+            35
+        }
+        "charged_projectiles" | "bundle_contents" | "container" => {
+            let id = match key {
+                "charged_projectiles" => 39,
+                "bundle_contents" => 40,
+                _ => 62,
+            };
+            if parent.is_some_and(|outer| id == 62 || outer != 62) {
+                return None;
+            }
+            let entries = tag.extract_list()?;
+            if entries.len() > 64 {
+                return None;
+            }
+            let mut slots = vec![None; if id == 62 { 27 } else { entries.len() }];
+            for (i, entry) in entries.iter().enumerate() {
+                let data = entry.extract_compound()?;
+                let (index, inner) = if id == 62 {
+                    (
+                        usize::try_from(data.get_int("slot")?).ok()?,
+                        data.get_compound("item")?,
+                    )
+                } else {
+                    (i, data)
+                };
+                let slot = slots.get_mut(index)?;
+                if slot.is_some() {
+                    return None;
+                }
+                *slot = Some(stack(inner, Some(id))?);
+            }
+            crate::net::workstations::pack(item, id, &slots);
+            return Some(());
+        }
+        "potion_contents" => {
+            potion(&mut out, tag.extract_compound()?)?;
+            41
+        }
+        "suspicious_stew_effects" => {
+            let effects = tag.extract_list()?;
+            if effects.len() > 64 {
+                return None;
+            }
+            varint(&mut out, effects.len());
+            for e in effects {
+                let data = e.extract_compound()?;
+                varint(
+                    &mut out,
+                    pumpkin_data::entity::EffectType::from_name(vanilla(data.get_string("id")?))?
+                        as usize,
+                );
+                varint(
+                    &mut out,
+                    data.get_int("duration").unwrap_or(160).try_into().ok()?,
+                );
+            }
+            42
+        }
+        "writable_book_content" | "written_book_content" => {
+            let data = tag.extract_compound()?;
+            let written = key == "written_book_content";
+            if written {
+                filtered(&mut out, data.get("title")?, Some(96))?;
+                string(&mut out, data.get_string("author")?, 192)?;
+                let generation = data.get_int("generation").unwrap_or(0);
+                if !(0..=3).contains(&generation) {
+                    return None;
+                }
+                out.push(generation as u8);
+            }
+            let pages = data.get_list("pages").unwrap_or_default();
+            if pages.len() > 100 {
+                return None;
+            }
+            varint(&mut out, pages.len());
+            for page in pages {
+                filtered(&mut out, page, (!written).then_some(3072))?;
+            }
+            if written {
+                out.push(data.get_bool("resolved").unwrap_or(false) as u8);
+                44
+            } else {
+                43
+            }
+        }
+        "trim" => {
+            static REGISTRY: LazyLock<Value> = LazyLock::new(|| {
+                serde_json::from_str(include_str!("../../../assets/synced_registries.json"))
+                    .expect("registry")
+            });
+            let data = tag.extract_compound()?;
+            for (field, registry) in [("material", "trim_material"), ("pattern", "trim_pattern")] {
+                let name = vanilla(data.get_string(field)?);
+                varint(
+                    &mut out,
+                    REGISTRY[registry]
+                        .as_object()?
+                        .keys()
+                        .position(|k| k == name)?
+                        + 1,
+                );
+            }
+            out.push(data.get_bool("show_in_tooltip").unwrap_or(true) as u8);
+            45
+        }
+        "instrument" => {
+            varint(
+                &mut out,
+                pumpkin_registry::SYNCED_REGISTRIES
+                    .instrument
+                    .get_index_of(vanilla(tag.extract_string()?))?
+                    + 1,
+            );
+            50
+        }
+        "lodestone_tracker" => {
+            let data = tag.extract_compound()?;
+            let target = data.get_compound("target");
+            out.push(target.is_some() as u8);
+            if let Some(target) = target {
+                string(&mut out, target.get_string("dimension")?, 32767)?;
+                let [x, y, z] = target.get_int_array("pos")? else {
+                    return None;
+                };
+                let packed = ((i64::from(*x) & 0x3ffffff) << 38)
+                    | ((i64::from(*z) & 0x3ffffff) << 12)
+                    | (i64::from(*y) & 0xfff);
+                out.extend(packed.to_be_bytes());
+            }
+            out.push(data.get_bool("tracked").unwrap_or(true) as u8);
+            54
+        }
+        "firework_explosion" => {
+            explosion(&mut out, tag.extract_compound()?)?;
+            55
+        }
+        "fireworks" => {
+            let data = tag.extract_compound()?;
+            varint(
+                &mut out,
+                usize::from(data.get_byte("flight_duration").unwrap_or(0) as u8),
+            );
+            let effects = data.get_list("explosions").unwrap_or_default();
+            if effects.len() > 256 {
+                return None;
+            }
+            varint(&mut out, effects.len());
+            for e in effects {
+                explosion(&mut out, e.extract_compound()?)?;
+            }
+            56
+        }
+        "banner_patterns" => {
+            let list = tag.extract_list()?;
+            if list.len() > 256 {
+                return None;
+            }
+            varint(&mut out, list.len());
+            for e in list {
+                let data = e.extract_compound()?;
+                let name = vanilla(data.get_string("pattern")?);
+                varint(
+                    &mut out,
+                    pumpkin_registry::SYNCED_REGISTRIES
+                        .banner_pattern
+                        .get_index_of(name)?
+                        + 1,
+                );
+                out.push(color(data.get_string("color")?)?);
+            }
+            59
+        }
+        "base_color" => {
+            out.push(color(tag.extract_string()?)?);
+            60
+        }
+        _ => return None,
+    };
+    item.patch.added.push((id, out));
+    Some(())
+}

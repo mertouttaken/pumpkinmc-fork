@@ -139,13 +139,10 @@ impl World {
         if records.is_empty() && !path.exists() {
             return Ok(());
         }
-        let tmp = path.with_extension("tmp");
-        {
-            let mut out = fs::File::create(&tmp)?;
-            serde_json::to_writer(&mut out, &records)?;
-            out.sync_all()?;
-        }
-        fs::rename(tmp, path)
+        pumpkin_world::data::write_atomic(&path, |file| {
+            serde_json::to_writer(file, &records)?;
+            Ok(())
+        })
     }
     pub async fn load_mobs(self: &Arc<Self>) -> io::Result<()> {
         let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);

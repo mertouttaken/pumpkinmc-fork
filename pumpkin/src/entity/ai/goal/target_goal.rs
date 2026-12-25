@@ -49,7 +49,6 @@ impl TargetGoal {
             "skeleton" | "stray" | "bogged" | "pillager" | "vindicator" | "ravager"
             | "piglin_brute" | "blaze" | "warden" | "evoker" => 32.,
             "witch" => 24.,
-            "phantom" => 64.,
             "creeper" | "spider" | "cave_spider" | "wither_skeleton" | "silverfish"
             | "endermite" | "zoglin" | "hoglin" | "vex" | "guardian" | "elder_guardian"
             | "slime" | "magma_cube" => 16.,
@@ -693,7 +692,7 @@ impl Goal for TargetGoal {
             "warden" => 30.,
             "ender_dragon" => 10.,
             "enderman" => 7.,
-            "spider" | "cave_spider" | "silverfish" | "endermite" | "phantom" => 2.,
+            "spider" | "cave_spider" | "silverfish" | "endermite" => 2.,
             "wither_skeleton" => 8.,
             "ravager" => 12.,
             "hoglin" | "zoglin" | "vex" | "guardian" => 6.,

@@ -86,19 +86,14 @@ impl WorldInfoWriter for AnvilLevelInfo {
         level_data.last_played = since_the_epoch.as_millis() as i64;
         let level = LevelDat { data: level_data };
 
-        // open file
         let path = level_folder.root_folder.join(LEVEL_DAT_FILE_NAME);
-        let world_info_file = OpenOptions::new()
-            .truncate(true)
-            .create(true)
-            .write(true)
-            .open(path)?;
-
-        // write compressed data into file
-        let compression_writer = GzEncoder::new(world_info_file, Compression::best());
-        // TODO: Proper error handling
-        pumpkin_nbt::to_bytes(&level, compression_writer)
-            .expect("Failed to write level.dat to disk");
+        crate::data::write_atomic(&path, |file| {
+            let mut encoder = GzEncoder::new(file, Compression::best());
+            pumpkin_nbt::to_bytes(&level, &mut encoder)
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            encoder.finish()?;
+            Ok(())
+        })?;
         Ok(())
     }
 }

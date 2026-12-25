@@ -4,25 +4,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pumpkin_data::{
-    entity::{EffectType, EntityType},
-    item::Item,
-    sound::{Sound, SoundCategory},
-};
-use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
+use pumpkin_data::{entity::EntityType, item::Item};
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::item::ItemStack;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const VILLAGERS_FILE: &str = "pumpkin-villagers-v1.json";
 
-use crate::{
-    entity::player::Player,
-    world::{
-        World,
-        bossbar::{Bossbar, BossbarColor, BossbarDivisions},
-    },
-};
+use crate::{entity::player::Player, world::World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Profession {
@@ -537,24 +527,24 @@ pub struct VillagerRecord {
 }
 
 #[derive(Default)]
-pub struct RaidManager {
-    pub(crate) pending: Option<Vector3<f64>>,
-    pub active: Option<ActiveRaid>,
+pub struct VillagerManager {
+    load_failed: bool,
     pub villagers: HashMap<Uuid, VillagerRecord>,
     pub last_restock_window: i64,
 }
 
-pub struct ActiveRaid {
-    pub bossbar_id: Uuid,
-    pub center: Vector3<f64>,
-    pub wave: u8,
-    pub max_waves: u8,
-    pub raiders: Vec<Uuid>,
-    pub initial_count: usize,
-    pub shown_to: Vec<Uuid>,
-}
+impl VillagerManager {
+    pub fn unavailable() -> Self {
+        Self {
+            load_failed: true,
+            ..Self::default()
+        }
+    }
 
-impl RaidManager {
+    pub fn available(&self) -> bool {
+        !self.load_failed
+    }
+
     fn path(world_path: &Path) -> PathBuf {
         world_path.join(VILLAGERS_FILE)
     }
@@ -569,20 +559,22 @@ impl RaidManager {
         let villagers: HashMap<Uuid, VillagerRecord> = serde_json::from_str(&raw)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         Ok(Self {
-            active: None,
-            pending: None,
             villagers,
             last_restock_window: -1,
+            load_failed: false,
         })
     }
 
     pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        if self.load_failed {
+            return Err(io::Error::other(
+                "Refusing to overwrite unreadable villager data",
+            ));
+        }
         fs::create_dir_all(world_path)?;
         let data = serde_json::to_vec_pretty(&self.villagers).map_err(io::Error::other)?;
         let path = Self::path(world_path);
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, data)?;
-        fs::rename(&tmp, &path)
+        pumpkin_world::data::write_bytes_atomic(&path, &data)
     }
 
     pub fn level_for_xp(xp: u32) -> u8 {
@@ -692,53 +684,11 @@ impl RaidManager {
     }
 }
 
-async fn spawn_raid_wave(
-    world: &std::sync::Arc<World>,
-    center: Vector3<f64>,
-    wave: u8,
-) -> Vec<Uuid> {
-    let mut specs: Vec<EntityType> = Vec::new();
-    match wave {
-        1 => {
-            specs.extend([EntityType::PILLAGER; 4]);
-        }
-        2 => {
-            specs.extend([EntityType::PILLAGER; 3]);
-            specs.extend([EntityType::VINDICATOR; 2]);
-            specs.push(EntityType::WITCH);
-        }
-        _ => {
-            specs.extend([EntityType::PILLAGER; 3]);
-            specs.extend([EntityType::VINDICATOR; 2]);
-            specs.push(EntityType::WITCH);
-            specs.push(EntityType::EVOKER);
-            specs.push(EntityType::RAVAGER);
-        }
-    }
-    let mut ids = Vec::with_capacity(specs.len());
-    for (i, kind) in specs.into_iter().enumerate() {
-        let angle = (i as f64) * 1.1 + rand::random::<f64>();
-        let dist = 18.0 + rand::random::<f64>() * 8.0;
-        let x = (center.x + angle.cos() * dist).floor() as i32;
-        let z = (center.z + angle.sin() * dist).floor() as i32;
-        let y = world
-            .get_top_block(pumpkin_util::math::vector2::Vector2::new(x, z))
-            .await
-            + 1;
-        let spawn_pos = Vector3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
-        let mob = crate::entity::mob::from_type(kind, spawn_pos, world).await;
-        ids.push(mob.get_entity().entity_uuid);
-        world.spawn_entity(mob).await;
-    }
-    ids
-}
-
 impl World {
-    /// Checks for Bad Omen raid triggers near villagers and progresses active raid waves.
-    /// Called every 40 ticks (2 seconds) from `World::tick` for minimal CPU overhead.
-    pub async fn tick_raids(self: &std::sync::Arc<Self>, players: &[std::sync::Arc<Player>]) {
+    /// Restock trades and check clustered villagers for natural golem spawning.
+    pub async fn tick_villages(self: &std::sync::Arc<Self>, players: &[std::sync::Arc<Player>]) {
         let day_time = self.level_time.lock().await.time_of_day;
-        self.raids.lock().await.maybe_restock(day_time);
+        self.villager_trades.lock().await.maybe_restock(day_time);
         // Natural Iron Golem spawning when 3+ villagers cluster without a nearby golem.
         let spawn_enabled = self
             .gamerules
@@ -790,160 +740,6 @@ impl World {
                         self.spawn_entity(golem).await;
                         break;
                     }
-                }
-            }
-        }
-        if self.current_difficulty() == pumpkin_util::Difficulty::Peaceful {
-            let raid = self.raids.lock().await.active.take();
-            if let Some(raid) = raid {
-                for p in players {
-                    if raid.shown_to.contains(&p.gameprofile.id) {
-                        p.remove_bossbar(raid.bossbar_id).await;
-                    }
-                }
-            }
-            return;
-        }
-        if !pumpkin_config::advanced_config().mob_ai.raids_enabled || players.is_empty() {
-            return;
-        }
-        let has_active = self.raids.lock().await.active.is_some();
-        if !has_active {
-            let pending = self.raids.lock().await.pending.take();
-            if let Some(p_pos) = pending {
-                let raiders = spawn_raid_wave(self, p_pos, 1).await;
-                let count = raiders.len().max(1);
-                let bossbar_id = Uuid::new_v4();
-                let max_waves = pumpkin_config::advanced_config().mob_ai.raid_waves;
-                let bar = Bossbar {
-                    uuid: bossbar_id,
-                    title: TextComponent::text(format!("Raid - Wave 1/{max_waves}")),
-                    health: 1.0,
-                    color: BossbarColor::Red,
-                    division: BossbarDivisions::Notches10,
-                    flags: crate::world::bossbar::BossbarFlags::NoFlags,
-                };
-                let mut shown_to = Vec::new();
-                for pl in players {
-                    if pl.position().squared_distance_to_vec(p_pos) < 4096.0 {
-                        pl.send_bossbar(&bar).await;
-                        shown_to.push(pl.gameprofile.id);
-                    }
-                }
-                self.play_sound(Sound::EventRaidHorn, SoundCategory::Hostile, &p_pos)
-                    .await;
-                self.raids.lock().await.active = Some(ActiveRaid {
-                    bossbar_id,
-                    center: p_pos,
-                    wave: 1,
-                    max_waves,
-                    raiders,
-                    initial_count: count,
-                    shown_to,
-                });
-                return;
-            }
-            for player in players {
-                if player.gamemode.load() == pumpkin_util::GameMode::Spectator
-                    || player.living_entity.health.load() <= 0.
-                    || !player.living_entity.has_effect(EffectType::BadOmen).await
-                    || player.living_entity.has_effect(EffectType::RaidOmen).await
-                {
-                    continue;
-                }
-                let center = player.position();
-                let near = self.entities.read().await.values().any(|e| {
-                    e.get_entity().entity_type == EntityType::VILLAGER
-                        && e.get_living_entity().is_some_and(|l| l.health.load() > 0.)
-                        && e.get_entity().pos.load().squared_distance_to_vec(center) < 576.
-                });
-                if !near {
-                    continue;
-                }
-                let omen = player
-                    .living_entity
-                    .active_effects
-                    .lock()
-                    .await
-                    .remove(&EffectType::BadOmen);
-                if let Some(omen) = omen {
-                    player.remove_visual(EffectType::BadOmen).await;
-                    player.raid_origin.store(Some(center));
-                    player
-                        .receive_effect(EffectType::RaidOmen, 600, omen.amplifier, 1.)
-                        .await;
-                }
-            }
-            return;
-        }
-
-        // Progress active raid
-        let mut advance_to: Option<(Vector3<f64>, u8, Uuid, Vec<Uuid>)> = None;
-        let mut victory: Option<(Vector3<f64>, Uuid, Vec<Uuid>)> = None;
-        let mut update_bar: Option<(Uuid, f32, Vec<Uuid>)> = None;
-
-        {
-            let entities = self.entities.read().await;
-            let mut mgr = self.raids.lock().await;
-            if let Some(raid) = mgr.active.as_mut() {
-                raid.raiders.retain(|id| {
-                    entities
-                        .get(id)
-                        .and_then(|e| e.get_living_entity())
-                        .is_some_and(|l| l.health.load() > 0.0)
-                });
-                if raid.raiders.is_empty() {
-                    if raid.wave >= raid.max_waves {
-                        victory = Some((raid.center, raid.bossbar_id, raid.shown_to.clone()));
-                        mgr.active = None;
-                    } else {
-                        raid.wave += 1;
-                        advance_to = Some((
-                            raid.center,
-                            raid.wave,
-                            raid.bossbar_id,
-                            raid.shown_to.clone(),
-                        ));
-                    }
-                } else {
-                    let frac = (raid.raiders.len() as f32 / raid.initial_count.max(1) as f32)
-                        .clamp(0.0, 1.0);
-                    update_bar = Some((raid.bossbar_id, frac, raid.shown_to.clone()));
-                }
-            }
-        }
-
-        if let Some((bar_id, frac, shown)) = update_bar {
-            for pl in players {
-                if shown.contains(&pl.gameprofile.id) {
-                    pl.update_bossbar_health(&bar_id, frac).await;
-                }
-            }
-        } else if let Some((center, next_wave, bar_id, shown)) = advance_to {
-            let new_raiders = spawn_raid_wave(self, center, next_wave).await;
-            let count = new_raiders.len().max(1);
-            if let Some(raid) = self.raids.lock().await.active.as_mut() {
-                raid.raiders = new_raiders;
-                raid.initial_count = count;
-            }
-            let max_waves = pumpkin_config::advanced_config().mob_ai.raid_waves;
-            let title = TextComponent::text(format!("Raid - Wave {next_wave}/{max_waves}"));
-            for pl in players {
-                if shown.contains(&pl.gameprofile.id) {
-                    pl.update_bossbar_title(&bar_id, title.clone()).await;
-                    pl.update_bossbar_health(&bar_id, 1.0).await;
-                }
-            }
-            self.play_sound(Sound::EventRaidHorn, SoundCategory::Hostile, &center)
-                .await;
-        } else if let Some((center, bar_id, shown)) = victory {
-            for pl in players {
-                if shown.contains(&pl.gameprofile.id) {
-                    pl.remove_bossbar(bar_id).await;
-                }
-                if pl.position().squared_distance_to_vec(center) < 4096.0 {
-                    pl.receive_effect(EffectType::HeroOfTheVillage, 48_000, 0, 1.0)
-                        .await;
                 }
             }
         }

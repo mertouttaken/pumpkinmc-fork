@@ -297,7 +297,6 @@ impl Player {
         }
     }
     pub async fn clear_potion_effects(&self) {
-        self.raid_origin.store(None);
         self.sync_absorption(0.).await;
         let kinds: Vec<_> = self
             .living_entity
@@ -391,17 +390,6 @@ impl Player {
         });
         drop(active);
         for k in expired {
-            if k == E::RaidOmen
-                && let Some(origin) = self.raid_origin.swap(None)
-                && self.living_entity.health.load() > 0.
-                && self.gamemode.load() != GameMode::Spectator
-            {
-                let w = self.world().await;
-                let mut raids = w.raids.lock().await;
-                if raids.active.is_none() {
-                    raids.pending.get_or_insert(origin);
-                }
-            }
             if k == E::Absorption {
                 self.sync_absorption(0.).await;
             }

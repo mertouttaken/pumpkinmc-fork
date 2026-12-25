@@ -162,9 +162,7 @@ impl Devices {
         let entries = self.entries.lock().unwrap();
         let bytes = serde_json::to_vec(&entries.iter().collect::<Vec<_>>())?;
         drop(entries);
-        let tmp = path.join("pumpkin-interactive-v1.tmp");
-        fs::write(&tmp, bytes)?;
-        fs::rename(tmp, path.join(FILE))
+        pumpkin_world::data::write_bytes_atomic(&path.join(FILE), &bytes)
     }
     pub(crate) fn replace(&self, pos: BlockPos, old: &Block, new: &Block) -> Option<Contents> {
         if old.id == new.id {

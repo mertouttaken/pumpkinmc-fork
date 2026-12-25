@@ -2085,6 +2085,67 @@ impl Player {
         );
     }
 
+    // A workstation preview is derived from its inputs. Never save or return it as an item.
+    async fn returnable_inputs(view: &pumpkin_inventory::OpenContainer) -> Vec<ItemStack> {
+        let temporary = view.get_block().is_some_and(|b| {
+            matches!(
+                b.name,
+                "enchanting_table"
+                    | "crafting_table"
+                    | "anvil"
+                    | "chipped_anvil"
+                    | "damaged_anvil"
+                    | "grindstone"
+                    | "loom"
+                    | "stonecutter"
+                    | "lectern"
+                    | "beacon"
+                    | "smithing_table"
+                    | "cartography_table"
+            )
+        });
+        if !temporary
+            && *view.contents().lock().await.window_type()
+                != pumpkin_data::screen::WindowType::Merchant
+        {
+            return Vec::new();
+        }
+        let mut stacks = view.snapshot_slots().await;
+        if view.get_block().is_some_and(|b| {
+            matches!(
+                b.name,
+                "smithing_table"
+                    | "cartography_table"
+                    | "anvil"
+                    | "chipped_anvil"
+                    | "damaged_anvil"
+                    | "grindstone"
+                    | "loom"
+                    | "stonecutter"
+                    | "lectern"
+            )
+        }) || view.get_block().is_none()
+        {
+            stacks.pop();
+        }
+        if view.get_block().is_some_and(|b| b.name == "crafting_table") && !stacks.is_empty() {
+            stacks.remove(0);
+        }
+        stacks.into_iter().flatten().collect()
+    }
+
+    pub(crate) async fn checkpoint_items(&self) -> Vec<ItemStack> {
+        let mut items: Vec<_> = self.carried_item.lock().await.clone().into_iter().collect();
+        if let Some(id) = self.open_container.load() {
+            let world = self.world().await;
+            let views = world.open_containers.read().await;
+            if let Some(view) = views.get(&id) {
+                items.extend(Self::returnable_inputs(view).await);
+            }
+        }
+        items
+    }
+
     pub(crate) async fn finish_menu(&self, server: &Server) {
         server.drag_handler.cancel(self.entity_id()).await;
         self.bundle_selection
@@ -2177,35 +2238,8 @@ impl Player {
             if let Some(pos) = trap {
                 self.world().await.update_neighbors(&pos, None).await;
             }
-            if let Some(view) = view
-                && (view.get_block().is_some_and(|b| b.name != "ender_chest")
-                    || *view.contents().lock().await.window_type()
-                        == pumpkin_data::screen::WindowType::Merchant)
-            {
-                let mut stacks = view.snapshot_slots().await;
-                if view.get_block().is_some_and(|b| {
-                    matches!(
-                        b.name,
-                        "smithing_table"
-                            | "cartography_table"
-                            | "anvil"
-                            | "chipped_anvil"
-                            | "damaged_anvil"
-                            | "grindstone"
-                            | "loom"
-                            | "stonecutter"
-                            | "lectern"
-                    )
-                }) || view.get_block().is_none()
-                {
-                    stacks.pop();
-                }
-                if view.get_block().is_some_and(|b| b.name == "crafting_table")
-                    && !stacks.is_empty()
-                {
-                    stacks.remove(0);
-                }
-                for stack in stacks.into_iter().flatten() {
+            if let Some(view) = view {
+                for stack in Self::returnable_inputs(&view).await {
                     self.return_stack(stack).await;
                 }
             }

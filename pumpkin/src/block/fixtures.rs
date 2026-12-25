@@ -490,7 +490,6 @@ impl Player {
                     return true;
                 }
                 self.sleep_time.store(0, Relaxed);
-                self.awake.store(0, std::sync::atomic::Ordering::Relaxed);
                 self.sleeping.store(Some(head));
                 let e = &self.living_entity.entity;
                 e.send_meta_data(&[Metadata::new(

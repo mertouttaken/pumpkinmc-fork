@@ -173,7 +173,7 @@ impl ChunkSerializer for LinearFile {
     }
 
     async fn write(&self, path: PathBuf) -> Result<(), std::io::Error> {
-        let temp_path = path.with_extension("tmp");
+        let temp_path = path.with_extension("linear.tmp");
         log::trace!("Writing tmp file to disk: {:?}", temp_path);
 
         let file = tokio::fs::OpenOptions::new()
@@ -230,6 +230,8 @@ impl ChunkSerializer for LinearFile {
         write.write_all(&SIGNATURE).await?;
 
         write.flush().await?;
+        write.get_ref().sync_all().await?;
+        drop(write);
 
         // The rename of the file works like an atomic operation ensuring
         // that the data is not corrupted before the rename is completed

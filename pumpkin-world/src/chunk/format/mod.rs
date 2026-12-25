@@ -52,30 +52,34 @@ impl ChunkData {
 
         // this needs to be boxed, otherwise it will cause a stack-overflow
         let mut blocks = ChunkBlocks::Homogeneous(0);
-        let mut block_index = 0; // which block we're currently at
-
-        for section in chunk_data.sections.into_iter() {
-            let block_states = match section.block_states {
-                Some(states) => states,
-                None => continue, // TODO @lukas0008 this should instead fill all blocks with the only element of the palette
+        let invalid = |reason: &str| ChunkParsingError::ErrorDeserializingChunk(reason.into());
+        let mut seen = [false; super::SUBCHUNKS_COUNT];
+        for section in chunk_data.sections {
+            let Some(block_states) = section.block_states else {
+                continue;
             };
-
+            // Java omits empty sections and may include light-only sections outside the world.
+            let y = (i16::from(section.y) + 4) as usize;
+            if y >= seen.len() || seen[y] {
+                return Err(invalid("Invalid or duplicate section Y"));
+            }
+            seen[y] = true;
+            let mut block_index = y * SUBCHUNK_VOLUME;
+            if block_states.palette.is_empty() || block_states.palette.len() > SUBCHUNK_VOLUME {
+                return Err(invalid("Invalid section palette size"));
+            }
             let palette = block_states
                 .palette
                 .iter()
                 .map(ChunkBlockState::from_palette)
                 .collect::<Vec<_>>();
 
-            let block_data = match block_states.data {
-                None => {
-                    // We skipped placing an empty subchunk.
-                    // We need to increase the y coordinate of the next subchunk being placed.
-                    block_index += SUBCHUNK_VOLUME;
-                    continue;
-                }
-                Some(d) => d,
-            };
-
+            if block_states.data.is_none() && palette.len() != 1 {
+                return Err(invalid("Missing packed block data"));
+            }
+            if block_states.data.is_none() && palette[0].is_air() {
+                continue;
+            }
             // How many bits each block has in one of the palette u64s
             let block_bit_size = if palette.len() < 16 {
                 4
@@ -86,10 +90,21 @@ impl ChunkData {
             let blocks_in_palette = 64 / block_bit_size;
 
             let mask = (1 << block_bit_size) - 1;
-            'block_loop: for block in block_data.iter() {
+            let words = SUBCHUNK_VOLUME.div_ceil(blocks_in_palette as usize);
+            if block_states
+                .data
+                .as_ref()
+                .is_some_and(|data| data.len() != words)
+            {
+                return Err(invalid("Invalid section data length"));
+            }
+            'block_loop: for word in 0..words {
+                let block = block_states.data.as_ref().map_or(0, |data| data[word]);
                 for i in 0..blocks_in_palette {
                     let index = (block >> (i * block_bit_size)) & mask;
-                    let block = &palette[index as usize];
+                    let block = palette
+                        .get(index as usize)
+                        .ok_or_else(|| invalid("Invalid block palette index"))?;
 
                     // TODO allow indexing blocks directly so we can just use block_index and save some time?
                     // this is fine because we initialized the heightmap of `blocks`

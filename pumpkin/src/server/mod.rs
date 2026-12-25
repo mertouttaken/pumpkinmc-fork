@@ -61,6 +61,8 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: RwLock<Vec<Arc<World>>>,
+    /// Packet mutations and player lifecycle operations share the read side.
+    pub(crate) checkpoint_gate: RwLock<()>,
     // All the dimensions that exist on the server.
     pub dimensions: Vec<DimensionType>,
     /// Caches game registries for efficient access.
@@ -119,6 +121,9 @@ impl Server {
         *world.signs.get_mut() =
             crate::block::fixtures::load_signs(&world_path).expect("Cannot load signs");
         let restored = furnaces::load(&world_path).expect("Cannot load furnace inventories safely");
+        // Establish a baseline after a requested migration, before accepting clients.
+        pumpkin_world::data::checkpoint::commit(&world_path)
+            .expect("Cannot establish initial world checkpoint");
         let container_count = restored.len() as u32;
         world.open_containers = Arc::new(RwLock::new(restored));
         world.container_id = Arc::new(AtomicU32::new(container_count));
@@ -129,6 +134,7 @@ impl Server {
             drag_handler: DragHandler::new(),
             container_id: world.container_id.clone(),
             worlds: RwLock::new(vec![Arc::new(world)]),
+            checkpoint_gate: RwLock::new(()),
             dimensions: vec![
                 DimensionType::Overworld,
                 DimensionType::OverworldCaves,
@@ -158,7 +164,12 @@ impl Server {
             }),
             player_data_storage: ServerPlayerData::new(
                 format!("{world_name}/playerdata"),
-                Duration::from_secs(advanced_config().player_data.save_player_cron_interval),
+                Duration::from_secs(
+                    advanced_config()
+                        .player_data
+                        .save_player_cron_interval
+                        .max(1),
+                ),
             ),
             tick_metrics: Default::default(),
             tick_control: Default::default(),
@@ -227,7 +238,12 @@ impl Server {
             .handle_player_join(&mut player)
             .await
         {
-            log::error!("Unexpected error loading player data: {e}");
+            log::error!(
+                "Failed to load player data for {}: {e}",
+                player.gameprofile.id
+            );
+            player.client.kick(TextComponent::text("Your player data could not be loaded. Please contact the server administrator.")).await;
+            return None;
         }
 
         // Wrap in Arc after data is loaded
@@ -262,11 +278,28 @@ impl Server {
         self.server_listing.lock().await.remove_player();
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn shutdown(&self) -> bool {
         self.tasks.close();
         log::debug!("Awaiting tasks for server");
         self.tasks.wait().await;
         log::debug!("Done awaiting tasks for server");
+        let _gate = self.checkpoint_gate.write().await;
+        if !self.save_state(true).await {
+            return false;
+        }
+        if let Err(err) = pumpkin_world::data::checkpoint::finish(&BASIC_CONFIG.get_world_path()) {
+            log::error!("Cannot mark world shutdown clean: {err}");
+            return false;
+        }
+        true
+    }
+
+    async fn save_state(&self, shutdown: bool) -> bool {
+        let mut complete = self.player_data_storage.retry_pending().await;
+        if !shutdown && let Err(err) = self.player_data_storage.save_all_players(self).await {
+            log::error!("Cannot checkpoint player profiles: {err}");
+            complete = false;
+        }
 
         if let Err(err) = furnaces::save(
             &BASIC_CONFIG.get_world_path(),
@@ -274,6 +307,7 @@ impl Server {
         )
         .await
         {
+            complete = false;
             log::error!("Failed to save furnace inventories: {err}");
         }
         if let Err(err) = self
@@ -282,13 +316,16 @@ impl Server {
             .await
             .save(&BASIC_CONFIG.get_world_path())
         {
+            complete = false;
             log::error!("Failed to save custom bossbars: {err}");
         }
-        log::info!("Starting worlds");
-        for world in self.worlds.read().await.iter() {
-            world.shutdown().await;
+        if !shutdown && !complete {
+            return false;
         }
-        log::info!("Completed worlds");
+        for world in self.worlds.read().await.iter() {
+            complete &= world.save_world(shutdown).await;
+        }
+        complete
     }
 
     pub async fn try_get_container(
@@ -643,8 +680,12 @@ impl Server {
             world.tick(self).await;
         }
 
-        if let Err(e) = self.player_data_storage.tick(self).await {
-            log::error!("Error ticking player data: {e}");
+        if self.player_data_storage.checkpoint_due() {
+            let _gate = self.checkpoint_gate.write().await;
+            if !self.save_state(false).await {
+                log::error!("Checkpoint not published. Previous generation retained");
+                self.player_data_storage.retry_later();
+            }
         }
     }
 }

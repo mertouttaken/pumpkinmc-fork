@@ -215,10 +215,6 @@ fn roll(name: &str, player: bool, looting: u8, rng: &mut impl Rng) -> (Vec<(u16,
             Item::SHULKER_SHELL,
             u32::from(rng.gen_bool(0.5 + 0.0625 * f64::from(bonus))),
         ),
-        "phantom" if player => add(
-            Item::PHANTOM_MEMBRANE,
-            rng.gen_range(0..=1) + rng.gen_range(0..=bonus),
-        ),
         "blaze" if player => add(
             Item::BLAZE_ROD,
             rng.gen_range(0..=1) + rng.gen_range(0..=bonus),

@@ -75,6 +75,9 @@ where
     /// Tells the `ChunkIO` that no more chunks are loaded in memory
     async fn clear_watched_chunks(&self);
 
+    /// Flush regions whose last chunks were unloaded while still watched.
+    async fn flush_cached_regions(&self) -> Result<(), ChunkWritingError>;
+
     async fn clean_up_log(&self);
 
     /// Ensure that all ongoing operations are finished

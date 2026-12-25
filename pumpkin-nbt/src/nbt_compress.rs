@@ -3,6 +3,25 @@ use crate::{Error, Nbt, NbtCompound, deserializer, serializer};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::io::{Read, Write};
 
+// The general NBT reader tolerates EOF in place of a compound end marker.
+// A compressed save must contain every end marker before the gzip trailer.
+struct RequireEndTag<R>(R);
+
+impl<R: Read> Read for RequireEndTag<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::{Error as IoError, ErrorKind};
+        match self.0.read(buf) {
+            Ok(0) if !buf.is_empty() => {
+                Err(IoError::new(ErrorKind::InvalidData, "Missing NBT end tag"))
+            }
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                Err(IoError::new(ErrorKind::InvalidData, e))
+            }
+            result => result,
+        }
+    }
+}
+
 /// Reads a GZipped NBT compound tag from any reader.
 ///
 /// # Arguments
@@ -13,12 +32,15 @@ use std::io::{Read, Write};
 ///
 /// A Result containing either the parsed NbtCompound or an Error
 pub fn read_gzip_compound_tag(input: impl Read) -> Result<NbtCompound, Error> {
-    // Create a GZip decoder and directly chain it to the NBT reader
-    let decoder = GzDecoder::new(input);
-    let mut reader = NbtReadHelper::new(decoder);
-
-    // Read the NBT data directly from the decoder stream
-    let nbt = Nbt::read(&mut reader)?;
+    let mut decoder = GzDecoder::new(input);
+    let nbt = Nbt::read(&mut NbtReadHelper::new(RequireEndTag(&mut decoder)))?;
+    // Reading the end tag alone can leave the gzip checksum and length unchecked.
+    if decoder.read(&mut [0u8; 1]).map_err(Error::Incomplete)? != 0 {
+        return Err(Error::Incomplete(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Trailing data after NBT root",
+        )));
+    }
     Ok(nbt.root_tag)
 }
 

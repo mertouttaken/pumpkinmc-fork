@@ -386,6 +386,10 @@ impl Player {
     }
 
     pub(crate) async fn open_trader(&self, server: &Server, entity: i32) {
+        let world = self.world().await;
+        if !world.villager_trades.lock().await.available() {
+            return;
+        }
         let key = u64::from(server.new_container_id());
         let view = OpenContainer::new_empty_container::<pumpkin_inventory::Merchant>(
             self.entity_id(),
@@ -394,7 +398,6 @@ impl Player {
         );
         server.open_containers.write().await.insert(key, view);
         self.open_container.store(Some(key));
-        let world = self.world().await;
         let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
         let trader_uuid = world
             .get_entity_by_id(entity)
@@ -404,7 +407,11 @@ impl Player {
             let detected =
                 crate::entity::mob::villager::detect_villager_profession(&world, entity).await;
             if let Some(uid) = trader_uuid {
-                world.raids.lock().await.get_or_init_villager(uid, detected)
+                world
+                    .villager_trades
+                    .lock()
+                    .await
+                    .get_or_init_villager(uid, detected)
             } else {
                 let count = detected.trades(1).len();
                 (detected, 1, 0, vec![0; count])
@@ -569,14 +576,14 @@ impl Player {
                     && let Some(uid) = state.trader_uuid
                 {
                     let world = self.world().await;
-                    let raids = world.raids.lock().await;
-                    if let Some(record) = raids.villagers.get(&uid)
+                    let villager_trades = world.villager_trades.lock().await;
+                    if let Some(record) = villager_trades.villagers.get(&uid)
                         && (record.uses != state.uses || state.xp != record.xp)
                     {
                         state.uses.clone_from(&record.uses);
                         state.xp = record.xp;
                         state.level =
-                            crate::entity::mob::villager::RaidManager::level_for_xp(record.xp);
+                            crate::entity::mob::villager::VillagerManager::level_for_xp(record.xp);
                         state.offers = record.profession.offers(state.level, uid);
                         changed = true;
                     }
@@ -1063,11 +1070,11 @@ impl Player {
                     return true;
                 };
                 let world = self.world().await;
-                let mut raids = world.raids.lock().await;
+                let mut villager_trades = world.villager_trades.lock().await;
                 let Some((prof, level, xp, uses)) =
-                    raids.record_trade(uid, Some((i, cost_item, &result)), 5)
+                    villager_trades.record_trade(uid, Some((i, cost_item, &result)), 5)
                 else {
-                    if let Some(record) = raids.villagers.get(&uid) {
+                    if let Some(record) = villager_trades.villagers.get(&uid) {
                         state.uses = record.uses.clone();
                     }
                     return true;

@@ -181,9 +181,10 @@ impl Player {
                 )
                 .await;
             // Grant initial cured villager bonus XP so it starts at Apprentice tier.
-            let mut raids = world.raids.lock().await;
-            raids.get_or_init_villager(cured_uuid, super::mob::villager::Profession::Farmer);
-            raids.record_trade(cured_uuid, None, 15);
+            let mut villager_trades = world.villager_trades.lock().await;
+            villager_trades
+                .get_or_init_villager(cured_uuid, super::mob::villager::Profession::Farmer);
+            villager_trades.record_trade(cured_uuid, None, 15);
             return;
         }
         if matches!(e.entity_type.resource_name, "villager" | "wandering_trader")

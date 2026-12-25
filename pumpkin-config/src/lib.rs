@@ -292,8 +292,7 @@ impl LoadConfiguration for AdvancedConfiguration {
             (16..=512).contains(&ai.astar_max_expansions)
                 && (4..=100).contains(&ai.astar_repath_interval_ticks)
                 && (1..=5).contains(&ai.blaze_volley_count)
-                && (1..=64).contains(&ai.villager_trade_limit)
-                && (1..=7).contains(&ai.raid_waves),
+                && (1..=64).contains(&ai.villager_trade_limit),
             "Invalid mob_ai configuration"
         );
         assert!(
@@ -671,10 +670,6 @@ pub struct MobAiConfig {
     pub villager_professions_and_leveling: bool,
     /// Maximum uses per villager trade offer before locking (1-64).
     pub villager_trade_limit: i32,
-    /// Enable village Raid waves triggered by Bad Omen / Raid Omen.
-    pub raids_enabled: bool,
-    /// Number of waves per village raid (1-7).
-    pub raid_waves: u8,
 }
 
 impl Default for MobAiConfig {
@@ -693,8 +688,6 @@ impl Default for MobAiConfig {
             warden_sonic_boom: true,
             villager_professions_and_leveling: true,
             villager_trade_limit: 16,
-            raids_enabled: true,
-            raid_waves: 3,
         }
     }
 }

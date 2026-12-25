@@ -32,13 +32,23 @@ struct SavedFurnace {
     patches: Vec<pumpkin_world::item::ComponentPatch>,
 }
 
+#[path = "vanilla_import.rs"]
+mod vanilla_import;
+
 pub(super) fn load(root: &Path) -> io::Result<HashMap<u64, OpenContainer>> {
-    let mut containers = HashMap::new();
+    if std::env::var_os("PUMPKIN_IMPORT_VANILLA").is_some_and(|v| v == "1") {
+        vanilla_import::run(root)?;
+    }
     let bytes = match fs::read(root.join("pumpkin-furnaces-v1.json")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(containers),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
         result => result?,
     };
     let records: Vec<SavedFurnace> = serde_json::from_slice(&bytes)?;
+    restore_records(records)
+}
+
+fn restore_records(records: Vec<SavedFurnace>) -> io::Result<HashMap<u64, OpenContainer>> {
+    let mut containers = HashMap::new();
     let mut seen = std::collections::HashSet::new();
     for record in records {
         let [x, y, z] = record.pos;
@@ -222,11 +232,8 @@ pub(super) async fn save(root: &Path, containers: &HashMap<u64, OpenContainer>) 
         return Ok(());
     }
     records.sort_by_key(|entry| entry.pos);
-    let temp = dest.with_extension("tmp");
-    {
-        let mut file = fs::File::create(&temp)?;
-        serde_json::to_writer(&mut file, &records)?;
-        file.sync_all()?;
-    }
-    fs::rename(temp, dest)
+    pumpkin_world::data::write_atomic(&dest, |file| {
+        serde_json::to_writer(file, &records)?;
+        Ok(())
+    })
 }

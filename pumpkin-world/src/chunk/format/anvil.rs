@@ -259,7 +259,14 @@ impl AnvilChunkData {
     fn from_bytes(bytes: Bytes) -> Result<Self, ChunkReadingError> {
         let mut bytes = bytes;
         // Minus one for the compression byte
-        let length = bytes.get_u32() as usize - 1;
+        if bytes.len() < 5 {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let size = bytes.get_u32() as usize;
+        if size < 2 || size > bytes.remaining() {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let length = size - 1;
 
         let compression_method = bytes.get_u8();
         let compression = Compression::from_byte(compression_method)
@@ -329,6 +336,27 @@ impl AnvilChunkData {
 }
 
 impl AnvilChunkFile {
+    /// Visit original Java chunk payloads before normal world saves replace the NBT.
+    pub fn visit_region(
+        bytes: Vec<u8>,
+        mut visit: impl FnMut(usize, &[u8]) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let region = Self::read(bytes.into()).map_err(std::io::Error::other)?;
+        for (index, entry) in region.chunks_data.iter().enumerate() {
+            let Some(entry) = entry else { continue };
+            let data = &entry.serialized_data;
+            if let Some(codec) = data.compression {
+                let raw = codec
+                    .decompress_data(&data.compressed_data)
+                    .map_err(std::io::Error::other)?;
+                visit(index, &raw)?;
+            } else {
+                visit(index, &data.compressed_data)?;
+            }
+        }
+        Ok(())
+    }
+
     pub const fn get_region_coords(at: &Vector2<i32>) -> (i32, i32) {
         // Divide by 32 for the region coordinates
         (at.x >> SUBREGION_BITS, at.z >> SUBREGION_BITS)
@@ -342,7 +370,18 @@ impl AnvilChunkFile {
     }
 
     async fn write_indices(&self, path: &Path, indices: &[usize]) -> Result<(), std::io::Error> {
-        log::trace!("Writing in place: {:?}", path);
+        // Preserve the original layout, but never publish a new header ahead of its data.
+        let tmp = path.with_extension("mca.tmp");
+        match tokio::fs::copy(path, &tmp).await {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.chunks_data.iter().flatten().count() != indices.len() {
+                    return Err(e);
+                }
+                tokio::fs::File::create(&tmp).await?;
+            }
+            Err(e) => return Err(e),
+        }
 
         let file = tokio::fs::OpenOptions::new()
             .read(false)
@@ -350,7 +389,7 @@ impl AnvilChunkFile {
             .create(true)
             .truncate(false)
             .append(false)
-            .open(path)
+            .open(&tmp)
             .await?;
 
         let mut write = BufWriter::new(file);
@@ -436,12 +475,15 @@ impl AnvilChunkFile {
             chunk.serialized_data.write(&mut write).await?;
         }
 
-        write.flush().await
+        write.flush().await?;
+        write.get_ref().sync_all().await?;
+        drop(write);
+        tokio::fs::rename(tmp, path).await
     }
 
     /// Write entire file, disregarding saved offsets
     async fn write_all(&self, path: &Path) -> Result<(), std::io::Error> {
-        let temp_path = path.with_extension("tmp");
+        let temp_path = path.with_extension("mca.tmp");
         log::trace!("Writing tmp file to disk: {:?}", temp_path);
 
         let file = tokio::fs::OpenOptions::new()
@@ -484,6 +526,8 @@ impl AnvilChunkFile {
         }
 
         write.flush().await?;
+        write.get_ref().sync_all().await?;
+        drop(write);
         // The rename of the file works like an atomic operation ensuring
         // that the data is not corrupted before the rename is completed
         tokio::fs::rename(temp_path, path).await?;
@@ -552,6 +596,7 @@ impl ChunkSerializer for AnvilChunkFile {
 
         let mut chunk_file = AnvilChunkFile::default();
 
+        let mut occupied = vec![false; raw_file_bytes.len() / SECTOR_BYTES];
         let mut last_offset = 2;
         for i in 0..CHUNK_COUNT {
             let timestamp = timestamp_bytes.get_u32();
@@ -561,10 +606,17 @@ impl ChunkSerializer for AnvilChunkFile {
             let sector_offset = (location >> 8) as usize;
             let end_offset = sector_offset + sector_count;
 
-            // If the sector offset or count is 0, the chunk is not present (we should not parse empty chunks)
-            if sector_offset == 0 || sector_count == 0 {
+            if location == 0 {
                 continue;
             }
+            if sector_offset < 2 || sector_count == 0 || end_offset - 2 > occupied.len() {
+                return Err(ChunkReadingError::InvalidHeader);
+            }
+            let sectors = &mut occupied[sector_offset - 2..end_offset - 2];
+            if sectors.contains(&true) {
+                return Err(ChunkReadingError::RegionIsInvalid);
+            }
+            sectors.fill(true);
 
             if end_offset > last_offset {
                 last_offset = end_offset;
@@ -603,6 +655,9 @@ impl ChunkSerializer for AnvilChunkFile {
             .and_then(|chunk_data| chunk_data.serialized_data.compression);
         let new_chunk_data = AnvilChunkData::from_chunk(chunk, compression_type)?;
 
+        if new_chunk_data.sector_count() > u8::MAX as u32 {
+            return Err(ChunkWritingError::IoError(std::io::ErrorKind::InvalidData));
+        }
         let mut write_action = self.write_action.lock().await;
         if !advanced_config().chunk.write_in_place {
             *write_action = WriteAction::All;

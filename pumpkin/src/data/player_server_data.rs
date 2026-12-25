@@ -10,6 +10,8 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+type PendingProfiles = tokio::sync::Mutex<std::collections::HashMap<uuid::Uuid, NbtCompound>>;
+
 /// Helper for managing player data in the server context.
 ///
 /// This struct provides server-wide access to the `PlayerDataStorage` and
@@ -18,6 +20,7 @@ pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
+    save_locks: [PendingProfiles; 32],
 }
 
 impl ServerPlayerData {
@@ -27,6 +30,7 @@ impl ServerPlayerData {
             storage: Arc::new(PlayerDataStorage::new(data_path)),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
+            save_locks: Default::default(),
         }
     }
 
@@ -57,52 +61,26 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub async fn handle_player_leave(&self, player: &Player) -> Result<(), PlayerDataError> {
-        let mut nbt = NbtCompound::new();
-        player.write_nbt(&mut nbt).await;
-
-        // Save to disk
-        self.storage.save_player_data(&player.gameprofile.id, nbt)?;
+        self.extract_data_and_save_player(player).await?;
         player.world().await.devices.checkpoint();
 
         Ok(())
     }
 
-    /// Performs periodic maintenance tasks.
-    ///
-    /// This function should be called regularly to save player data and clean
-    /// expired cache entries.
-    pub async fn tick(&self, server: &Server) -> Result<(), PlayerDataError> {
+    /// The server captures players and their world together at this interval.
+    pub(crate) fn checkpoint_due(&self) -> bool {
         let now = Instant::now();
-
-        // Only save players periodically based on save_interval
-        let last_save = self.last_save.load();
-        let should_save = now.duration_since(last_save) >= self.save_interval;
-
-        if should_save && self.storage.is_save_enabled() {
-            self.last_save.store(now);
-            // Save all online players periodically across all worlds
-            for world in server.worlds.read().await.iter() {
-                let players = world.players.read().await;
-                for player in players.values() {
-                    let mut nbt = NbtCompound::new();
-                    player.write_nbt(&mut nbt).await;
-
-                    // Save to disk periodically to prevent data loss on server crash
-                    if let Err(e) = self.storage.save_player_data(&player.gameprofile.id, nbt) {
-                        log::error!(
-                            "Failed to save player data for {}: {e}",
-                            player.gameprofile.id,
-                        );
-                    }
-                }
-                drop(players);
-                world.devices.checkpoint();
-            }
-
-            log::debug!("Periodic player data save completed");
+        if now.duration_since(self.last_save.load()) < self.save_interval {
+            return false;
         }
+        self.last_save.store(now);
+        true
+    }
 
-        Ok(())
+    pub(crate) fn retry_later(&self) {
+        let wait = self.save_interval.saturating_sub(Duration::from_secs(5));
+        let now = Instant::now();
+        self.last_save.store(now.checked_sub(wait).unwrap_or(now));
     }
 
     /// Saves all players' data immediately.
@@ -111,18 +89,45 @@ impl ServerPlayerData {
     /// Useful for server shutdown or backup operations.
     pub async fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
+        let mut result = Ok(());
 
         // Save players from all worlds
         for world in server.worlds.read().await.iter() {
             let players = world.players.read().await;
             for player in players.values() {
-                self.extract_data_and_save_player(player).await?;
-                total_players += 1;
+                match self.extract_data_and_save_player(player).await {
+                    Ok(()) => total_players += 1,
+                    Err(err) => {
+                        log::error!("Cannot save {}: {err}", player.gameprofile.id);
+                        result = Err(err);
+                    }
+                }
             }
         }
 
         log::debug!("Saved data for {total_players} online players");
-        Ok(())
+        result
+    }
+
+    fn pending_for(&self, id: &uuid::Uuid) -> &PendingProfiles {
+        &self.save_locks[usize::from(id.as_bytes()[0]) % self.save_locks.len()]
+    }
+
+    /// Retry the latest failed write per player, including disconnected players.
+    pub(crate) async fn retry_pending(&self) -> bool {
+        let mut complete = true;
+        for lock in &self.save_locks {
+            lock.lock().await.retain(|id, data| {
+                if let Err(err) = self.storage.save_snapshot(id, data) {
+                    log::error!("Unsaved player profile {id}: {err}");
+                    complete = false;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        complete
     }
 
     /// Loads player data and applies it to a player.
@@ -141,28 +146,29 @@ impl ServerPlayerData {
         &self,
         player: &mut Player,
     ) -> Result<(), PlayerDataError> {
-        let uuid = &player.gameprofile.id;
-        match self.storage.load_player_data(uuid) {
-            Ok((should_load, mut data)) => {
-                if !should_load {
-                    // No data to load, continue with default data
-                    return Ok(());
-                }
-                player.read_nbt(&mut data).await;
-                Ok(())
-            }
-            Err(e) => {
-                if self.storage.is_save_enabled() {
-                    // Only log as error if player data saving is enabled
-                    log::error!("Error loading player data for {uuid}: {e}");
-                } else {
-                    // Otherwise just log as info since it's expected
-                    log::debug!("Not loading player data for {uuid} (saving disabled)");
-                }
-                // Continue with default data even if there's an error
-                Ok(())
-            }
+        let id = &player.gameprofile.id;
+        let mut pending = self.pending_for(id).lock().await;
+        if let Some(snapshot) = pending.get(id) {
+            // A reconnect must never see an older inventory after a failed disconnect save.
+            self.storage.save_snapshot(id, snapshot)?;
+            pending.remove(id);
         }
+        let (found, mut data) = self.storage.load_player_data(id)?;
+        drop(pending);
+        if found {
+            if let Some(inputs) = data.get_list("PumpkinPendingInputs") {
+                *player.recovered_inputs.get_mut() = inputs
+                    .iter()
+                    .map(|tag| {
+                        tag.extract_compound()
+                            .and_then(pumpkin_world::item::ItemStack::read_item_stack)
+                            .ok_or_else(|| PlayerDataError::Nbt("Invalid pending menu item".into()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+            }
+            player.read_nbt(&mut data).await;
+        }
+        Ok(())
     }
 
     /// Extracts and saves data from a player.
@@ -185,9 +191,31 @@ impl ServerPlayerData {
         }
 
         let uuid = &player.gameprofile.id;
+        // Serialize snapshot creation and publication across autosave, leave and shutdown.
+        let mut pending = self.pending_for(uuid).lock().await;
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt).await;
-        self.storage.save_player_data(uuid, nbt)
+        let inputs = player.checkpoint_items().await;
+        if !inputs.is_empty() {
+            nbt.put_list(
+                "PumpkinPendingInputs",
+                inputs
+                    .iter()
+                    .map(|stack| {
+                        let mut tag = NbtCompound::new();
+                        stack.write_item_stack(&mut tag);
+                        pumpkin_nbt::tag::NbtTag::Compound(tag)
+                    })
+                    .collect(),
+            );
+        }
+        let result = self.storage.save_snapshot(uuid, &nbt);
+        if result.is_err() {
+            pending.insert(*uuid, nbt);
+        } else {
+            pending.remove(uuid);
+        }
+        result
     }
 }
 

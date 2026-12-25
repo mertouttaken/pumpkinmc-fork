@@ -1,17 +1,17 @@
 use super::{BlockFlags, World};
 use crate::{
     block::fixtures::{dir, prop, state},
-    entity::{mob, player::Player, shots},
+    entity::{player::Player, shots},
 };
-use pumpkin_data::{block::Block, entity::EntityType};
+use pumpkin_data::block::Block;
 use pumpkin_util::{
-    Difficulty, GameMode,
+    Difficulty,
     math::{position::BlockPos, vector2::Vector2},
 };
 use pumpkin_world::chunk::{ChunkBlocks, SubchunkBlocks, TickPriority};
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::Arc;
 impl World {
-    pub(super) async fn tick_storm(self: &Arc<Self>, tick: i64, players: &[Arc<Player>]) {
+    pub(super) async fn tick_storm(self: &Arc<Self>, players: &[Arc<Player>]) {
         if self.dimension_type.name().path != "overworld" || players.is_empty() {
             return;
         }
@@ -41,69 +41,8 @@ impl World {
                 shots::strike(self, target.up().to_f64(), true).await;
             }
         }
-        let enabled = {
-            let rules = self.gamerules.read().unwrap_or_else(|e| e.into_inner());
-            rules.do_insomnia && rules.do_mob_spawning
-        };
-        let night = tick % 1200 == 0
-            && enabled
-            && !matches!(self.current_difficulty(), Difficulty::Peaceful)
-            && (storm
-                || (13000..23000)
-                    .contains(&self.level_time.lock().await.time_of_day.rem_euclid(24000)));
-        for player in players {
-            if player.sleeping.load().is_some() {
-                player.awake.store(0, Relaxed);
-                continue;
-            }
-            if player.living_entity.health.load() <= 0.
-                || !matches!(
-                    player.gamemode.load(),
-                    GameMode::Survival | GameMode::Adventure
-                )
-            {
-                continue;
-            }
-            let awake = player.awake.load(Relaxed).saturating_add(1);
-            player.awake.store(awake, Relaxed);
-            if !night || awake < 72000 || rand::random::<u32>() % (awake as u32) < 71999 {
-                continue;
-            }
-            let pos = player.living_entity.entity.block_pos.load();
-            if pos.0.y < 63
-                || pos.0.y > 285
-                || self.get_top_block(Vector2::new(pos.0.x, pos.0.z)).await >= pos.0.y
-            {
-                continue;
-            }
-            if self.entities.read().await.values().any(|m| {
-                m.get_entity().entity_type == EntityType::PHANTOM
-                    && m.get_entity()
-                        .pos
-                        .load()
-                        .squared_distance_to_vec(player.position())
-                        < 4096.
-            }) {
-                continue;
-            }
-            let offset = || i32::from(rand::random::<u8>() % 21) - 10;
-            let spawn = BlockPos(pos.0.add_raw(
-                offset(),
-                20 + i32::from(rand::random::<u8>() % 15),
-                offset(),
-            ));
-            if self
-                .level
-                .try_get_chunk(spawn.chunk_and_chunk_relative_position().0)
-                .is_some()
-                && self.get_block_state(&spawn).await.is_ok_and(|s| s.air)
-            {
-                self.spawn_entity(mob::from_type(EntityType::PHANTOM, spawn.to_f64(), self).await)
-                    .await;
-            }
-        }
     }
-    // Only scan loaded sections on a strike. Drop chunk locks before checking sky access.
+
     async fn exposed_rod(&self, at: BlockPos) -> Option<BlockPos> {
         let center = at.chunk_and_chunk_relative_position().0;
         let chunks = self

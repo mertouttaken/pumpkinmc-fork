@@ -158,7 +158,7 @@ impl World {
             {
                 continue;
             }
-            let Some(kind) = EntityType::from_name(&name) else {
+            let Some(kind) = mob_kind(&name) else {
                 continue;
             };
             let hostile = matches!(
@@ -178,7 +178,6 @@ impl World {
                     | "stray"
                     | "wither_skeleton"
                     | "magma_cube"
-                    | "phantom"
                     | "zombie_villager"
             );
             if hostile && self.current_difficulty() == Difficulty::Peaceful {
@@ -456,8 +455,9 @@ impl World {
 }
 
 pub(crate) fn mob_kind(name: &str) -> Option<EntityType> {
-    EntityType::from_name(name)
-        .filter(|e| e.max_health.is_some() && !matches!(e.resource_name, "player" | "armor_stand"))
+    EntityType::from_name(name).filter(|e| {
+        e.max_health.is_some() && !matches!(e.resource_name, "player" | "armor_stand" | "phantom")
+    })
 }
 pub(crate) fn placed_kind(stack: &pumpkin_world::item::ItemStack) -> Option<EntityType> {
     if stack.item.id != pumpkin_data::item::Item::SPAWNER.id {
