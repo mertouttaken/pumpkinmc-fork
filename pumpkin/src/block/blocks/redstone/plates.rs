@@ -119,12 +119,16 @@ async fn refresh(world: &Arc<World>, b: &Block, pos: BlockPos, state: u16) {
             }
         }
     };
-    if strength != power(b, state)
-        && let Some(id) = changed(b, state, strength)
-    {
-        world
-            .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
-            .await;
+    if strength != power(b, state) {
+        let Some(id) = changed(b, state, strength) else {
+            return;
+        };
+        if !world
+            .replace_block_state(&pos, state, id, BlockFlags::NOTIFY_ALL)
+            .await
+        {
+            return;
+        }
         world
             .update_neighbors(&pos.offset(BlockDirection::Down.to_offset()), None)
             .await;

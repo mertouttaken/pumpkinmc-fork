@@ -828,32 +828,16 @@ impl World {
 
         // Batch grounded contact positions by chunk so each chunk is read-locked once per tick.
         let t_plates = Instant::now();
-        let mut contacts_by_chunk: HashMap<Vector2<i32>, Vec<BlockPos>> = HashMap::new();
+        let mut contacts_by_chunk: HashMap<Vector2<i32>, std::collections::HashSet<BlockPos>> =
+            HashMap::new();
         let mut push_contact = |pos: BlockPos| {
             let chunk = pos.chunk_and_chunk_relative_position().0;
-            let list = contacts_by_chunk.entry(chunk).or_default();
-            if !list.contains(&pos) {
-                list.push(pos);
-            }
+            contacts_by_chunk.entry(chunk).or_default().insert(pos);
         };
         let mut player_positions = Vec::with_capacity(active_players.len());
-        let mut pickup_players = Vec::with_capacity(active_players.len());
         for player in &active_players {
             let p = player.position();
             player_positions.push(p);
-            if player.gamemode.load() != pumpkin_util::GameMode::Spectator
-                && player.living_entity.health.load() > 0.0
-            {
-                pickup_players.push((
-                    player,
-                    player
-                        .living_entity
-                        .entity
-                        .bounding_box
-                        .load()
-                        .expand(1.0, 0.5, 1.0),
-                ));
-            }
             for x in [-0.23, 0.23] {
                 for z in [-0.23, 0.23] {
                     push_contact(BlockPos::floored(p.x + x, p.y, p.z + z));
@@ -911,14 +895,26 @@ impl World {
             }
             let e_start = detailed.then(Instant::now);
             entity.tick(server).await;
-            if !pickup_players.is_empty()
+            if !active_players.is_empty()
                 && (entity.dropped_item().is_some() || entity.exp_orb().is_some())
             {
                 let entity_box = entity.get_entity().bounding_box.load();
                 let mut collided_player = None;
-                for (player, expanded_box) in &pickup_players {
-                    if expanded_box.intersects(&entity_box) {
-                        collided_player = Some((*player).clone());
+                for player in &active_players {
+                    if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+                        || player.living_entity.health.load() <= 0.0
+                    {
+                        continue;
+                    }
+                    if player
+                        .living_entity
+                        .entity
+                        .bounding_box
+                        .load()
+                        .expand(1.0, 0.5, 1.0)
+                        .intersects(&entity_box)
+                    {
+                        collided_player = Some(player.clone());
                         break;
                     }
                 }
