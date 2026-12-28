@@ -87,11 +87,10 @@ fn flag(input: &mut &[u8]) -> Result<bool, ReadingError> {
     }
 }
 fn text(input: &mut &[u8], max: usize, lines: bool) -> Result<String, ReadingError> {
-    let value = input.get_string_bounded(3 * max)?;
-    if value.encode_utf16().count() > max
-        || value
-            .chars()
-            .any(|c| c == '§' || (c.is_control() && !(lines && c == '\n')))
+    let value = input.get_string_bounded(max)?;
+    if value
+        .chars()
+        .any(|c| c == '§' || (c.is_control() && !(lines && c == '\n')))
     {
         return Err(bad());
     }

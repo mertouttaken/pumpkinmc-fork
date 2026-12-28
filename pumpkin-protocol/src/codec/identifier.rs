@@ -28,7 +28,8 @@ impl Codec<Self> for Identifier {
     const MAX_SIZE: NonZeroUsize = unsafe { NonZeroUsize::new_unchecked(i16::MAX as usize) };
 
     fn written_size(&self) -> usize {
-        todo!()
+        let bytes = self.namespace.len() + 1 + self.path.len();
+        crate::VarInt::from(bytes).written_size() + bytes
     }
 
     fn encode(&self, write: &mut impl Write) -> Result<(), WritingError> {

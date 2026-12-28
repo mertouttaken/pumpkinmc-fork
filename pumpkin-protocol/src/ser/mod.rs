@@ -196,13 +196,19 @@ impl<R: Read> NetworkReadExt for R {
     }
 
     fn get_string_bounded(&mut self, bound: usize) -> Result<String, ReadingError> {
-        let size = self.get_var_int()?.0 as usize;
-        if size > bound {
-            return Err(ReadingError::TooLarge("string".to_string()));
+        // Java limits strings in UTF-16 units. The wire prefix counts UTF-8 bytes.
+        let size = usize::try_from(self.get_var_int()?.0)
+            .map_err(|_| ReadingError::Message("Negative string length".into()))?;
+        if size > bound.saturating_mul(3) {
+            return Err(ReadingError::TooLarge("string".into()));
         }
-
         let data = self.read_boxed_slice(size)?;
-        String::from_utf8(data.into()).map_err(|e| ReadingError::Message(e.to_string()))
+        let value =
+            String::from_utf8(data.into()).map_err(|e| ReadingError::Message(e.to_string()))?;
+        if size > bound && value.encode_utf16().count() > bound {
+            return Err(ReadingError::TooLarge("string".into()));
+        }
+        Ok(value)
     }
 
     fn get_string(&mut self) -> Result<String, ReadingError> {
@@ -356,7 +362,13 @@ impl<W: Write> NetworkWriteExt for W {
     }
 
     fn write_string_bounded(&mut self, data: &str, bound: usize) -> Result<(), WritingError> {
-        assert!(data.len() <= bound);
+        if data.len() > i32::MAX as usize
+            || (data.len() > bound && data.encode_utf16().count() > bound)
+        {
+            return Err(WritingError::Message(format!(
+                "String exceeds limit of {bound} UTF-16 units"
+            )));
+        }
         self.write_var_int(&data.len().into())?;
         self.write_all(data.as_bytes())
             .map_err(WritingError::IoError)
@@ -417,6 +429,21 @@ mod test {
         VarInt,
         ser::{deserializer, serializer},
     };
+
+    #[test]
+    fn java_string_limits() {
+        use super::{NetworkReadExt, NetworkWriteExt};
+        for (ch, count) in [("\u{15f}", 256), ("\u{4e16}", 256), ("\u{1f600}", 128)] {
+            let text = ch.repeat(count);
+            let mut bytes = Vec::new();
+            bytes.write_string_bounded(&text, 256).unwrap();
+            assert_eq!(bytes.as_slice().get_string_bounded(256).unwrap(), text);
+            assert!(bytes.as_slice().get_string_bounded(255).is_err());
+            let mut out = Vec::new();
+            assert!(out.write_string_bounded(&text, 255).is_err());
+            assert!(out.is_empty());
+        }
+    }
 
     #[test]
     fn test_i32_reserialize() {

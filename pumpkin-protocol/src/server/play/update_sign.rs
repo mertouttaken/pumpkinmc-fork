@@ -19,7 +19,7 @@ pub struct SUpdateSign {
     pub line_4: String,
 }
 
-const MAX_LINE_LENGTH: usize = 386;
+const MAX_LINE_LENGTH: usize = 384;
 
 impl ServerPacket for SUpdateSign {
     fn read(read: impl Read) -> Result<Self, ReadingError> {

@@ -72,7 +72,7 @@ impl ClientPacket for CPlayerChatMessage {
             }
             w.write_slice(sig)
         })?;
-        write.write_string(&self.message)?;
+        write.write_string_bounded(&self.message, 256)?;
         write.write_i64_be(self.timestamp)?;
         write.write_i64_be(self.salt)?;
         write.write_list(&self.previous_messages, |w, prev| prev.write(w))?;

@@ -18,7 +18,7 @@ impl Codec<BitSet> for BitSet {
     const MAX_SIZE: NonZeroUsize = unsafe { NonZeroUsize::new_unchecked(usize::MAX) };
 
     fn written_size(&self) -> usize {
-        todo!()
+        crate::VarInt::from(self.0.len()).written_size() + self.0.len() * 8
     }
 
     fn encode(&self, write: &mut impl Write) -> Result<(), WritingError> {
@@ -33,7 +33,10 @@ impl Codec<BitSet> for BitSet {
     fn decode(read: &mut impl Read) -> Result<Self, ReadingError> {
         // Read length
         let length = read.get_var_int()?;
-        let mut array: Vec<i64> = Vec::with_capacity(length.0 as usize);
+        if length.0 < 0 {
+            return Err(ReadingError::Message("Negative bitset length".into()));
+        }
+        let mut array = Vec::new();
         for _ in 0..length.0 {
             let long = read.get_i64_be()?;
             array.push(long);
@@ -43,10 +46,10 @@ impl Codec<BitSet> for BitSet {
 }
 
 impl Serialize for BitSet {
-    fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        todo!()
+        (crate::VarInt::from(self.0.len()), self.0.as_ref()).serialize(serializer)
     }
 }
