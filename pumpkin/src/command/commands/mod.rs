@@ -23,6 +23,7 @@ mod kick;
 mod kill;
 mod list;
 mod op;
+mod packetguard;
 mod pardon;
 mod pardonip;
 mod particle;
@@ -88,6 +89,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(timings::init_command_tree(), PermissionLvl::Two);
     // Three
     dispatcher.register(whitelist::tree(), PermissionLvl::Three);
+    dispatcher.register(packetguard::tree(), PermissionLvl::Three);
     dispatcher.register_console_only(op::init_command_tree(), PermissionLvl::Three);
     dispatcher.register_console_only(deop::init_command_tree(), PermissionLvl::Three);
     dispatcher.register(kick::init_command_tree(), PermissionLvl::Three);

@@ -1,0 +1,48 @@
+# PacketGuard / Java 1.21.4. Reload with /packetguard reload.
+# Disabling leaves protocol framing and decompression checks in place.
+enabled = true
+# Observe packet rates without kicking. Hard size and admission limits stay active.
+monitor_only = false
+# Socket IP, including status requests. Set either rate to 0 to disable that check.
+# Behind a shared proxy review these limits before enabling them.
+connections_per_ip_per_second = 8
+logins_per_ip_per_second = 3
+max_pending_connections = 128
+login_timeout_seconds = 120
+
+# Per connection, before gameplay and plugin handlers.
+max_frame_bytes = 2097152
+max_decoded_bytes = 8388608
+bytes_per_second = 4194304
+packets_per_second = 300
+# Each bucket can hold this many seconds of traffic.
+burst_seconds = 2
+# Each over-budget packet counts once, even if multiple limits are exceeded.
+warn_score = 3
+kick_score = 12
+decay_per_second = 2
+warning_cooldown_seconds = 10
+log_warnings = true
+warning_message = "Çok hızlı işlem yapıyorsun. Lütfen yavaşla."
+kick_message = "Paket sınırı aşıldı. Lütfen tekrar bağlan."
+invalid_message = "Geçersiz paket alındı. Minecraft sürümünü kontrol et."
+login_message = "Çok sık giriş denemesi. Biraz bekleyip tekrar dene."
+
+# Serverbound names from assets/packets.json. Omitted types use the global limits.
+[limits]
+"play.chat" = 5
+"play.chat_command" = 8
+"play.chat_command_signed" = 8
+"play.command_suggestion" = 30
+"play.container_click" = 60
+"play.set_creative_mode_slot" = 80
+"play.custom_payload" = 60
+"play.edit_book" = 3
+"play.sign_update" = 6
+"play.interact" = 40
+"play.use_item" = 40
+"play.use_item_on" = 40
+"play.player_action" = 60
+"play.move_player_pos" = 80
+"play.move_player_pos_rot" = 80
+"config.custom_payload" = 60

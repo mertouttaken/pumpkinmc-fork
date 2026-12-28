@@ -2,6 +2,8 @@
 
 Edit the sections from [features-example.toml](features-example.toml) inside the server's `config/features.toml`. Do not add the same table header twice. Settings are read at startup. At 20 TPS, 20 ticks equal one second.
 
+For connection limits, packet budgets and live reload, see [PacketGuard](packetguard.md). These settings use a separate `config/packetguard.toml` file.
+
 ## Spawners and Mob Limits
 
 `/spawner give Alex zombie 2` gives online player Alex two zombie spawners. Requires OP level 2. Accepts a single player, count `1–2304` and a living mob ID. Mob names are case-insensitive and may include the `minecraft:` prefix. If the inventory has no space, the action is cancelled. The mob type is carried in the 1.21.4 `item_name` component. Placed spawners are persisted in `pumpkin-spawners-v1.json` inside the world folder; include this file in backups.

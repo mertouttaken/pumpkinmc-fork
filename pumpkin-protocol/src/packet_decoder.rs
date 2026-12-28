@@ -100,6 +100,14 @@ impl<R: AsyncRead + Unpin> NetworkDecoder<R> {
     }
 
     pub async fn get_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
+        self.get_raw_packet_limited(MAX_PACKET_SIZE, MAX_PACKET_DATA_SIZE)
+            .await
+    }
+    pub async fn get_raw_packet_limited(
+        &mut self,
+        max_frame: u64,
+        max_data: usize,
+    ) -> Result<RawPacket, PacketDecodeError> {
         let packet_len = VarInt::decode_async(&mut self.reader)
             .await
             .map_err(|err| match err {
@@ -109,52 +117,60 @@ impl<R: AsyncRead + Unpin> NetworkDecoder<R> {
 
         let packet_len = packet_len.0 as u64;
 
-        if !(0..=MAX_PACKET_SIZE).contains(&packet_len) {
-            Err(PacketDecodeError::OutOfBounds)?
+        if packet_len == 0 || packet_len > max_frame.min(MAX_PACKET_SIZE) {
+            return Err(PacketDecodeError::OutOfBounds);
         }
-
-        let mut bounded_reader = (&mut self.reader).take(packet_len);
-
-        let mut reader = if let Some(threshold) = self.compression {
-            let decompressed_length = VarInt::decode_async(&mut bounded_reader).await?;
-            let raw_packet_length = packet_len as usize - decompressed_length.written_size();
-            let decompressed_length = decompressed_length.0 as usize;
-
-            if !(0..=MAX_PACKET_DATA_SIZE).contains(&decompressed_length) {
-                Err(PacketDecodeError::TooLong)?
-            }
-
-            if decompressed_length > 0 {
-                DecompressionReader::Decompress(ZlibDecoder::new(BufReader::new(bounded_reader)))
-            } else {
-                // Validate that we are not less than the compression threshold
-                if raw_packet_length > threshold {
-                    Err(PacketDecodeError::NotCompressed)?
-                }
-
-                DecompressionReader::None(bounded_reader)
+        let mut frame = (&mut self.reader).take(packet_len);
+        let declared = if self.compression.is_some() {
+            VarInt::decode_async(&mut frame).await?.0 as usize
+        } else {
+            0
+        };
+        let remaining = frame.limit() as usize;
+        let expected = if declared == 0 { remaining } else { declared };
+        if expected == 0 || expected > max_data.min(MAX_PACKET_DATA_SIZE) {
+            return Err(PacketDecodeError::TooLong);
+        }
+        if declared == 0
+            && self
+                .compression
+                .is_some_and(|threshold| remaining > threshold)
+        {
+            return Err(PacketDecodeError::NotCompressed);
+        }
+        // Count actual decoded bytes, including the ID. Stop after one extra byte
+        // so a length mismatch never expands an unbounded buffer.
+        let mut data = Vec::with_capacity(expected.min(8192));
+        if declared != 0 {
+            let mut zlib = ZlibDecoder::new(BufReader::new(&mut frame));
+            (&mut zlib)
+                .take(expected as u64 + 1)
+                .read_to_end(&mut data)
+                .await
+                .map_err(|e| PacketDecodeError::FailedDecompression(e.to_string()))?;
+            if !zlib.get_ref().buffer().is_empty() {
+                return Err(PacketDecodeError::OutOfBounds);
             }
         } else {
-            DecompressionReader::None(bounded_reader)
-        };
-
-        // TODO: Serde is sync so we need to write to a buffer here :(
-        // Is there a way to deserialize in an asynchronous manner?
-
-        let packet_id = VarInt::decode_async(&mut reader)
-            .await
+            frame
+                .read_to_end(&mut data)
+                .await
+                .map_err(|e| PacketDecodeError::FailedDecompression(e.to_string()))?;
+        }
+        if data.len() != expected || frame.limit() != 0 {
+            return Err(PacketDecodeError::OutOfBounds);
+        }
+        let mut payload = data.as_slice();
+        let id = VarInt::decode(&mut payload)
             .map_err(|_| PacketDecodeError::DecodeID)?
             .0;
-
-        let mut payload = Vec::new();
-        reader
-            .read_to_end(&mut payload)
-            .await
-            .map_err(|err| PacketDecodeError::FailedDecompression(err.to_string()))?;
-
+        if id < 0 {
+            return Err(PacketDecodeError::DecodeID);
+        }
+        let offset = data.len() - payload.len();
         Ok(RawPacket {
-            id: packet_id,
-            payload: payload.into(),
+            id,
+            payload: bytes::Bytes::from(data).slice(offset..),
         })
     }
 }

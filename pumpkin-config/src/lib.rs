@@ -428,6 +428,7 @@ impl HopperConfig {
     }
 }
 
+pub mod packetguard;
 pub mod whitelist;
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]

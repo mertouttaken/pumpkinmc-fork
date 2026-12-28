@@ -61,6 +61,7 @@ pub mod chat;
 mod container;
 pub mod lan_broadcast;
 mod packet;
+pub(crate) mod packetguard;
 pub mod session;
 use std::sync::atomic::Ordering;
 pub mod progression;
@@ -141,6 +142,8 @@ enum Outgoing {
 /// Everything which makes a Connection with our Server is a `Client`.
 /// Client will become Players when they reach the `Play` state
 pub struct Client {
+    socket_ip: std::net::IpAddr,
+    traffic: std::sync::Mutex<packetguard::Traffic>,
     session: session::Session,
     /// The client id. This is good for coorelating a connection with a player
     /// Only used for logging purposes
@@ -188,6 +191,8 @@ impl Client {
         let (send, recv) = tokio::sync::mpsc::channel(128);
         Self {
             id,
+            socket_ip: address.ip(),
+            traffic: Default::default(),
             session: Default::default(),
             config_ping: Default::default(),
             config_keep_alive: Default::default(),
@@ -377,23 +382,19 @@ impl Client {
         if self.closed.load(Ordering::Acquire) {
             return None;
         }
-        tokio::select! {
-            () = closed => {
-                log::debug!("Canceling player packet processing");
+        let (frame, data) = packetguard::current().bounds();
+        let result = tokio::select! {
+            ()=closed=>return None,
+            packet=network_reader.get_raw_packet_limited(frame,data)=>packet,
+        };
+        drop(network_reader);
+        match result {
+            Ok(packet) => self.inspect_packet(&packet).await.then_some(packet),
+            Err(PacketDecodeError::ConnectionClosed) => None,
+            Err(err) => {
+                log::debug!("PacketGuard client={} decoder error: {}", self.id, err);
+                self.invalid_frame().await;
                 None
-            },
-            packet_result = network_reader.get_raw_packet() => {
-                match packet_result {
-                    Ok(packet) => Some(packet),
-                    Err(err) => {
-                        if !matches!(err, PacketDecodeError::ConnectionClosed) {
-                            log::warn!("Failed to decode packet from client {}: {}", self.id, err);
-                            let text = format!("Error while reading incoming packet {err}");
-                            self.kick(TextComponent::text(text)).await;
-                        }
-                        None
-                    }
-                }
             }
         }
     }

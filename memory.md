@@ -79,6 +79,8 @@ Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, 
 
 ## Verified implementation details
 
+- **PacketGuard:** [Admission and incoming packet limits](docs/packetguard.md) use `config/packetguard.toml`. Level 3 operators can inspect counters, reload settings and reset counters with `/packetguard`.
+
 - **Enchantment levels:** The [slot decoder](pumpkin-protocol/src/codec/slot.rs) accepts levels through 255. The [gameplay reader](pumpkin/src/entity/enchanting.rs) caps them at 10. The [anvil](pumpkin/src/entity/enchanting/repair.rs) applies each enchantment's registry maximum.
 - **Automatic harvesting:** [AutoPistonConfig](pumpkin-config/src/lib.rs) defaults to disabled, with a 10-tick delay and sticky pistons excluded. The earlier local audit observed harvesting enabled with the same delay.
 - **Whitelist:** [Login](pumpkin/src/net/mod.rs) enforces the configured list when enabled. The level 3 `/whitelist` command manages the live list and its section of `config/features.toml`. Reload reads that section again. Existing sessions remain connected.

@@ -252,6 +252,10 @@ impl PumpkinServer {
     }
 
     pub async fn start(self) {
+        if let Err(e) = net::packetguard::reload() {
+            log::error!("PacketGuard: {e}. Using built-in defaults.");
+        }
+        log::info!("{}", net::packetguard::status());
         let mut master_client_id: usize = 0;
         let tasks = TaskTracker::new();
 
@@ -278,6 +282,9 @@ impl PumpkinServer {
                 }
             };
 
+            let Some(admission) = net::packetguard::accept(client_addr.ip()) else {
+                continue;
+            };
             if let Err(e) = connection.set_nodelay(true) {
                 log::warn!("Failed to set TCP_NODELAY {e}");
             }
@@ -290,8 +297,17 @@ impl PumpkinServer {
             let server = self.server.clone();
 
             tasks.spawn(async move {
-                // TODO: We need to add a time-out here for un-cooperative clients
-                client.process_packets(&server).await;
+                if let Some(timeout) = admission.timeout {
+                    if tokio::time::timeout(timeout, client.process_packets(&server))
+                        .await
+                        .is_err()
+                    {
+                        client.close();
+                    }
+                } else {
+                    client.process_packets(&server).await;
+                }
+                drop(admission);
 
                 if client
                     .make_player
