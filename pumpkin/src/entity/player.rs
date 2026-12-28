@@ -660,6 +660,7 @@ impl Player {
 
         if let Some(living) = victim.get_living_entity() {
             living.last_player_hit.store(Some(self.entity_id()));
+            living.villager_hurt_by(self.gameprofile.id).await;
             living.looting.store(enchant("looting"), Ordering::Relaxed);
             if bane > 0 {
                 let duration = 20 + i32::from(rand::random::<u16>() % (10 * u16::from(bane) + 1));
@@ -750,6 +751,7 @@ impl Player {
                         if hit {
                             if let Some(l) = other.get_living_entity() {
                                 l.last_player_hit.store(Some(self.entity_id()));
+                                l.villager_hurt_by(self.gameprofile.id).await;
                                 l.looting.store(enchant("looting"), Ordering::Relaxed);
                             }
                             if let Some(player) = world.get_player_by_id(ent.entity_id).await {

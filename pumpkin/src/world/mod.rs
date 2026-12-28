@@ -473,6 +473,10 @@ impl World {
             log::error!("Cannot save signs: {e}");
         }
         let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        if let Err(err) = self.villager_trades.lock().await.flush_gossip() {
+            complete = false;
+            log::error!("Cannot save villager reputation: {err}");
+        }
         if let Err(err) = self.devices.save(&world_path) {
             complete = false;
             log::error!("Cannot save interactive blocks: {err}");

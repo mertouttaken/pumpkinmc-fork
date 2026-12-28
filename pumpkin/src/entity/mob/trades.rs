@@ -471,11 +471,13 @@ pub(crate) struct Trade {
 }
 
 impl Trade {
-    pub fn price_for(&mut self, reputation: u16) {
+    pub fn price_for(&mut self, reputation: i16) {
         self.special_price = -((f32::from(reputation) * self.multiplier).floor() as i32);
         let extra =
             (f32::from(self.base) * self.demand.max(0) as f32 * self.multiplier).floor() as i32;
-        let price = i32::from(self.base).saturating_add(extra) + self.special_price;
+        let price = i32::from(self.base)
+            .saturating_add(extra)
+            .saturating_add(self.special_price);
         self.cost.item_count =
             price.clamp(1, i32::from(self.cost.item.components.max_stack_size)) as u8;
     }

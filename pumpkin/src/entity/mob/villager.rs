@@ -4,7 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod gossip;
 use super::trades::Trade;
+use gossip::Gossip;
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::vector3::Vector3;
 use serde::{Deserialize, Serialize};
@@ -122,6 +124,10 @@ pub struct VillagerRecord {
     trading: HashMap<Uuid, u8>,
     #[serde(default)]
     simple_uses: Vec<i32>,
+    #[serde(default)]
+    gossip: HashMap<Uuid, Gossip>,
+    #[serde(default)]
+    boat: Option<String>,
 }
 
 #[derive(Default)]
@@ -130,6 +136,7 @@ pub struct VillagerManager {
     pub villagers: HashMap<Uuid, VillagerRecord>,
     pub last_restock_window: i64,
     retry_ticks: u8,
+    gossip_dirty: bool,
 }
 
 impl VillagerManager {
@@ -167,6 +174,7 @@ impl VillagerManager {
             last_restock_window: -1,
             load_failed: false,
             retry_ticks: 0,
+            gossip_dirty: false,
         })
     }
 
@@ -202,6 +210,8 @@ impl VillagerManager {
             cured_by: None,
             trading: HashMap::new(),
             simple_uses: vec![],
+            gossip: HashMap::new(),
+            boat: None,
         }
     }
 
@@ -212,6 +222,7 @@ impl VillagerManager {
         let mut rec = self.fresh(Profession::Farmer);
         rec.xp = 15;
         rec.cured_by = Some(player);
+        rec.gossip.entry(player).or_default().positive = 25;
         self.villagers.insert(uuid, rec);
         if let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
             self.villagers.remove(&uuid);
@@ -238,8 +249,25 @@ impl VillagerManager {
         let mut offers = profession.offers(level, uuid, demand);
         uses.resize(offers.len(), 0);
         let reputation = if rec.cured_by == Some(player) { 100 } else { 0 }
-            + u16::from(rec.trading.get(&player).copied().unwrap_or(0).min(25));
+            + i16::from(rec.trading.get(&player).copied().unwrap_or(0).min(25))
+            + rec.gossip.get(&player).copied().unwrap_or_default().score();
         for offer in &mut offers {
+            if profession == Profession::Fisherman
+                && offer.cost.item.registry_key == "oak_boat"
+                && let Some(key) = rec.boat.as_deref().filter(|k| {
+                    matches!(
+                        *k,
+                        "oak_boat"
+                            | "spruce_boat"
+                            | "jungle_boat"
+                            | "acacia_boat"
+                            | "dark_oak_boat"
+                    )
+                })
+                && let Some(item) = pumpkin_data::item::Item::from_registry_key(key)
+            {
+                offer.cost = pumpkin_world::item::ItemStack::new(offer.base, item);
+            }
             offer.price_for(reputation);
         }
         (offers, level, xp, uses)
@@ -253,10 +281,15 @@ impl VillagerManager {
         &mut self,
         uuid: Uuid,
         detected_profession: Profession,
+        boat: &'static str,
         player: Uuid,
     ) -> (Vec<Trade>, u8, u32, Vec<i32>) {
         let fresh = self.fresh(detected_profession);
         let rec = self.villagers.entry(uuid).or_insert(fresh);
+        if rec.boat.is_none() {
+            rec.boat = Some(boat.to_owned());
+            self.gossip_dirty = true;
+        }
         if rec.xp == 0
             && rec.profession != detected_profession
             && pumpkin_config::advanced_config()
@@ -382,7 +415,11 @@ impl VillagerManager {
 impl World {
     /// Restock trades and check clustered villagers for natural golem spawning.
     pub async fn tick_villages(self: &std::sync::Arc<Self>, players: &[std::sync::Arc<Player>]) {
-        let day_time = self.level_time.lock().await.time_of_day;
+        let (day_time, age) = {
+            let time = self.level_time.lock().await;
+            (time.time_of_day, time.world_age)
+        };
+        self.tick_reputation(age).await;
         self.villager_trades.lock().await.maybe_restock(day_time);
         // Natural Iron Golem spawning when 3+ villagers cluster without a nearby golem.
         let spawn_enabled = pumpkin_config::advanced_config()

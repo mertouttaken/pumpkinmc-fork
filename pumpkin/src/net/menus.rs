@@ -408,9 +408,13 @@ impl Player {
         } else {
             crate::entity::mob::villager::Profession::Farmer
         };
+        let boat = world
+            .villager_boat(target.get_entity().block_pos.load())
+            .await;
         let (offers, level, xp, uses) = world.villager_trades.lock().await.get_or_init_villager(
             uid,
             detected,
+            boat,
             self.gameprofile.id,
         );
         {

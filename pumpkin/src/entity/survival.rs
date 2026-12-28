@@ -620,6 +620,7 @@ impl Player {
                 && let Some(living) = attacker.get_living_entity()
             {
                 living.last_player_hit.store(Some(self.entity_id()));
+                living.villager_hurt_by(self.gameprofile.id).await;
                 living.player_hit_ticks.store(100, Relaxed);
                 living.looting.store(self.held_looting().await, Relaxed);
             }
@@ -1229,6 +1230,7 @@ impl Player {
                         && let Some(living) = target.get_living_entity()
                     {
                         living.last_player_hit.store(Some(self.entity_id()));
+                        living.villager_hurt_by(self.gameprofile.id).await;
                         living.player_hit_ticks.store(100, Relaxed);
                         living.looting.store(self.held_looting().await, Relaxed);
                     }

@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.4 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.5 implemented pending gameplay verification |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -48,7 +48,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 
 #### Medium priority
 
-- [ ] 15.5 Add villager reputation sharing and negative price adjustments. Review biome-dependent trades.
+- [x] 15.5 Add villager reputation sharing and negative price adjustments. Review biome-dependent trades.
 - [ ] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
 - [ ] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
 - [ ] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
@@ -101,6 +101,16 @@ The shared armor bypass list now includes cramming, flying into a wall, generic 
 | MEDIUM | Four-cardinal chunk light builders missed diagonal 14-block light across chunk corners and served cached `CChunkData` packets built before adjacent chunks finished loading or after neighbor eviction. | Place a level-15 light source near a 4-chunk corner, reconnect, walk across view-distance boundaries so neighbor chunks load and unload, and verify seamless corner lighting without dark seams. |
 
 **Architecture and boundaries.** `pumpkin-protocol/src/client/play/chunk_light.rs` and `pumpkin/src/world/lighting.rs` sample all eight loaded cardinal and diagonal neighbors under strictly `(x, z)`-sorted `OwnedRwLockReadGuard`s into a single distance-pruned 48×48 grid, tag `chunk_packet_cache` entries with their 9-bit loaded-neighborhood mask, and coalesce chunk load/unload border refreshes in `Level::take_light_changes`. `pumpkin-world/src/block/registry.rs` precomputes 6-face `STATE_FACE_OCCLUSION` bitmasks from unioned collision faces and shares the exact directional face-occlusion rules between `chunk_light.rs` packets and `frosted_ice.rs` server gameplay probes. Unloaded chunks beyond the loaded neighborhood remain treated as unlit/open boundaries until loaded.
+
+#### 15.5 — Villager reputation and regional trades
+
+The first payment now uses signed reputation. A successful player hit adds 25 minor negative points (cap 200). A lethal hit gives each living villager with sight of the victim within 16 blocks horizontally on each axis and 10 vertically 25 major negative points (cap 100, weight −5). Attribution covers direct and sweeping attacks, connected projectile owners, Riptide and Thorns. Environmental damage does not inherit a previous player's identity. With no demand or discounts, a base price of 20 and multiplier 0.05 becomes 22 after one hit. The price remains within the item's stack limit. The merchant rechecks a stale quote before charging either input.
+
+A new cure keeps the original 100 permanent personal points and adds 25 temporary positive points. Existing saves retain permanent credit without retroactive temporary credit. Every 1,200 running ticks visible villagers within two blocks can exchange up to ten randomly sampled reports each. Each villager meets at most one peer per round. Receivers keep the stronger value after transfer losses of 5 for temporary cure credit, 20 for hits or trades and 10 for kills. Permanent credit stays private. Every 24,000 running ticks temporary cure, hit and kill values fall by 1, 20 and 10 respectively. Trade credit retains the phase 14.8 restock rules. The new timers restart with the server. Dirty records flush every 40 ticks and on world saves.
+
+The Skyblock trade pool uses the first merchant opening's section biome as a proxy for villager origin. The saved fisherman boat choice survives relocation. Plains and unknown sections use oak, snowy and taiga use spruce, desert and jungle use jungle, savanna uses acacia and swamp uses dark oak. This approximation does not track birth variants, weighted social schedules or experimental trade rebalancing.
+
+**Owner verification pending.** Compare offers for two players before and after a hit, after a witnessed kill and after a meeting behind a wall. Reopen the menu after each change. Restart and compare the stored prices and a relocated master fisherman's boat request.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 
@@ -209,7 +219,7 @@ The broader inventory and chunk audits remain open. Direct player use of vehicle
 
 **Skyblock pricing.** Each player starts at zero with each villager. A cure grants the curing player 100 permanent points with that villager. Each successful trade adds two trading points up to 25. At restock, trading points fall by two per elapsed day with a known previous window. With restocking disabled, they do not decay. The first payment gets a reduction of `floor(points × multiplier)` after demand and before the stack clamp. The minimum payment is one. Secondary payments and results are unchanged. For example, a base price of 20 at multiplier 0.05 and zero demand costs 15 for the curing player and 20 for a new viewer.
 
-**Limits.** These direct discounts do not model gossip propagation, negative reputation or raid rewards. Existing saves cannot identify earlier cures. A villager record, the world entity file and player inventory are separate saves. A crash between writes can still leave them inconsistent.
+**Limits.** Phase 15.5 extends these direct discounts with gossip and negative reputation. Raid rewards remain excluded. Existing saves cannot identify earlier cures. A villager record, the world entity file and player inventory are separate saves. A crash between writes can still leave them inconsistent.
 
 **Gameplay checks pending.** Compare two players before and after a cure, including after restart. Verify the first and second payments on a librarian book. Leave both menus open across a restock with excess payment in the slots. Race the last unit, reopen a sold-out fallback farmer and repeat with demand pricing disabled. Check that a failed save leaves the payment and output unchanged.
 
