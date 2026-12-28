@@ -50,6 +50,125 @@ static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
     table.into_boxed_slice()
 });
 
+pub const LIGHT_FACE_NEG_X: u8 = 1 << 0;
+pub const LIGHT_FACE_POS_X: u8 = 1 << 1;
+pub const LIGHT_FACE_NEG_Z: u8 = 1 << 2;
+pub const LIGHT_FACE_POS_Z: u8 = 1 << 3;
+pub const LIGHT_FACE_NEG_Y: u8 = 1 << 4;
+pub const LIGHT_FACE_POS_Y: u8 = 1 << 5;
+
+fn shape_face_mask(shapes: &[u16]) -> u8 {
+    if shapes.is_empty() {
+        return 0;
+    }
+    let row_bits = |a: usize, b: usize| -> u16 {
+        let a = a.min(16);
+        let b = b.min(16);
+        if a >= b {
+            0
+        } else if b - a >= 16 {
+            u16::MAX
+        } else {
+            (((1u32 << (b - a)) - 1) << a) as u16
+        }
+    };
+    let to_grid = |v: f64| (v * 16.0).round().clamp(0.0, 16.0) as usize;
+    let mut neg_x = [0u16; 16];
+    let mut pos_x = [0u16; 16];
+    let mut neg_z = [0u16; 16];
+    let mut pos_z = [0u16; 16];
+    let mut neg_y = [0u16; 16];
+    let mut pos_y = [0u16; 16];
+    for &shape_id in shapes {
+        let Some(s) = COLLISION_SHAPES.get(shape_id as usize) else {
+            continue;
+        };
+        let (x0, y0, z0) = (to_grid(s.min[0]), to_grid(s.min[1]), to_grid(s.min[2]));
+        let (x1, y1, z1) = (to_grid(s.max[0]), to_grid(s.max[1]), to_grid(s.max[2]));
+        if x0 == 0 {
+            let bits = row_bits(z0, z1);
+            for row in &mut neg_x[y0..y1] {
+                *row |= bits;
+            }
+        }
+        if x1 == 16 {
+            let bits = row_bits(z0, z1);
+            for row in &mut pos_x[y0..y1] {
+                *row |= bits;
+            }
+        }
+        if z0 == 0 {
+            let bits = row_bits(x0, x1);
+            for row in &mut neg_z[y0..y1] {
+                *row |= bits;
+            }
+        }
+        if z1 == 16 {
+            let bits = row_bits(x0, x1);
+            for row in &mut pos_z[y0..y1] {
+                *row |= bits;
+            }
+        }
+        if y0 == 0 {
+            let bits = row_bits(x0, x1);
+            for row in &mut neg_y[z0..z1] {
+                *row |= bits;
+            }
+        }
+        if y1 == 16 {
+            let bits = row_bits(x0, x1);
+            for row in &mut pos_y[z0..z1] {
+                *row |= bits;
+            }
+        }
+    }
+    let full = [u16::MAX; 16];
+    let mut mask = 0u8;
+    for (grid, bit) in [
+        (&neg_x, LIGHT_FACE_NEG_X),
+        (&pos_x, LIGHT_FACE_POS_X),
+        (&neg_z, LIGHT_FACE_NEG_Z),
+        (&pos_z, LIGHT_FACE_POS_Z),
+        (&neg_y, LIGHT_FACE_NEG_Y),
+        (&pos_y, LIGHT_FACE_POS_Y),
+    ] {
+        if *grid == full {
+            mask |= bit;
+        }
+    }
+    mask
+}
+
+/// Packed per-state directional face occlusion mask (`LIGHT_FACE_*`) for partial-shape solid occluders
+/// (`slabs`, `stairs`, `farmland`, `dirt_path`, `snow`, `daylight_detector`, `stonecutter`, `enchanting_table`, etc.).
+static STATE_FACE_OCCLUSION: LazyLock<Box<[u8]>> = LazyLock::new(|| {
+    let mut table = Vec::new();
+    for block_id in 0..=u16::MAX {
+        let Some(block) = Block::from_id(block_id) else {
+            continue;
+        };
+        for state in block.states {
+            let idx = state.id as usize;
+            if idx >= table.len() {
+                table.resize(idx + 1, 0);
+            }
+            let st = state.get_state();
+            let mask = match st.opacity {
+                Some(op) if op < 15 && block.name == "snow" => LIGHT_FACE_NEG_Y,
+                Some(op) if op < 15 && st.is_solid => shape_face_mask(st.collision_shapes),
+                _ => 0,
+            };
+            table[idx] = mask;
+        }
+    }
+    table.into_boxed_slice()
+});
+
+#[inline]
+pub fn get_face_occlusion_by_state_id(id: u16) -> u8 {
+    STATE_FACE_OCCLUSION.get(id as usize).copied().unwrap_or(0)
+}
+
 /// Returns packed `(opacity << 4) | luminance` for a block state ID in O(1).
 #[inline]
 pub fn get_light_props_by_state_id(id: u16) -> u8 {

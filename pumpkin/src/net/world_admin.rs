@@ -548,35 +548,8 @@ impl World {
             return;
         };
         let packet = {
-            let mut locked_chunks = Vec::with_capacity(5);
-            locked_chunks.push((chunk_pos, chunk_arc));
-            for npos in [
-                Vector2::new(chunk_pos.x - 1, chunk_pos.z),
-                Vector2::new(chunk_pos.x + 1, chunk_pos.z),
-                Vector2::new(chunk_pos.x, chunk_pos.z - 1),
-                Vector2::new(chunk_pos.x, chunk_pos.z + 1),
-            ] {
-                if let Some(entry) = self.level.try_get_chunk(npos) {
-                    locked_chunks.push((npos, entry.value().clone()));
-                }
-            }
-            locked_chunks.sort_by_key(|(p, _)| (p.x, p.z));
-            let mut guards = Vec::with_capacity(locked_chunks.len());
-            for (p, arc) in &locked_chunks {
-                guards.push((*p, arc.read().await));
-            }
-            let get_chunk = |target: Vector2<i32>| -> Option<&pumpkin_world::chunk::ChunkData> {
-                guards.iter().find(|(p, _)| *p == target).map(|(_, g)| &**g)
-            };
-            let Some(center) = get_chunk(chunk_pos) else {
-                return;
-            };
-            let neighbors = pumpkin_protocol::client::play::ChunkLightNeighbors {
-                west: get_chunk(Vector2::new(chunk_pos.x - 1, chunk_pos.z)),
-                east: get_chunk(Vector2::new(chunk_pos.x + 1, chunk_pos.z)),
-                north: get_chunk(Vector2::new(chunk_pos.x, chunk_pos.z - 1)),
-                south: get_chunk(Vector2::new(chunk_pos.x, chunk_pos.z + 1)),
-            };
+            let guards = self.light_neighborhood(chunk_pos, &chunk_arc).read().await;
+            let (center, neighbors) = guards.parts();
             pumpkin_protocol::client::play::chunk_light_packet_with_neighbors(center, neighbors)
         };
         let mut buf = Vec::new();

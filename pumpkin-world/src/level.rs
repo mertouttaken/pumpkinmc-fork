@@ -81,6 +81,8 @@ pub struct Level {
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk>>,
+    // Coalesce membership changes until the world flushes border lighting.
+    light_changes: Arc<std::sync::Mutex<HashSet<Vector2<i32>>>>,
     chunk_watchers: Arc<DashMap<Vector2<i32>, usize>>,
 
     chunk_saver: Arc<dyn ChunkIO<Data = SyncChunk>>,
@@ -166,6 +168,7 @@ impl Level {
             chunk_saver,
             spawn_chunks: Arc::new(DashMap::new()),
             loaded_chunks: Arc::new(DashMap::new()),
+            light_changes: Default::default(),
             chunk_watchers: Arc::new(DashMap::new()),
             level_info,
             _locker: Arc::new(locker),
@@ -256,6 +259,10 @@ impl Level {
             return false;
         }
         true
+    }
+
+    pub fn take_light_changes(&self) -> HashSet<Vector2<i32>> {
+        std::mem::take(&mut *self.light_changes.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
@@ -489,6 +496,10 @@ impl Level {
         }
         drop(current_ticks);
         if !evicted.is_empty() {
+            self.light_changes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(evicted.iter().copied());
             ticks.retain(|tick| {
                 !evicted.contains(&tick.block_pos.chunk_and_chunk_relative_position().0)
             });
@@ -542,6 +553,10 @@ impl Level {
                 // Also clone the arc into the loaded chunks
                 self.loaded_chunks
                     .insert(*chunk, spawn_chunk.value().clone());
+                self.light_changes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(*chunk);
                 send_chunk(false, spawn_chunk.value().clone(), &channel);
             } else {
                 remaining_chunks.push(*chunk);
@@ -561,6 +576,7 @@ impl Level {
         let load_channel = channel.clone();
         let loaded_chunks = self.loaded_chunks.clone();
         let level_block_ticks = self.block_ticks.clone();
+        let changes = self.light_changes.clone();
         let handle_load = async move {
             while let Some(data) = load_bridge_recv.recv().await {
                 match data {
@@ -572,6 +588,10 @@ impl Level {
                         let value = match loaded_chunks.entry(position) {
                             Entry::Occupied(entry) => entry.get().clone(),
                             Entry::Vacant(entry) => {
+                                changes
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(position);
                                 ticks.extend(block_ticks);
                                 entry.insert(chunk).value().clone()
                             }
@@ -601,9 +621,11 @@ impl Level {
 
         let loaded_chunks = self.loaded_chunks.clone();
         let world_gen = self.world_gen.clone();
+        let changes = self.light_changes.clone();
         let handle_generate = async move {
             while let Some(pos) = generate_bridge_recv.recv().await {
                 let loaded_chunks = loaded_chunks.clone();
+                let changes = changes.clone();
                 let world_gen = world_gen.clone();
                 let channel = channel.clone();
                 rayon::spawn(move || {
@@ -612,6 +634,10 @@ impl Level {
                         .or_insert_with(|| {
                             // Avoid possible duplicating work by doing this within the dashmap lock
                             let generated_chunk = world_gen.generate_chunk(pos);
+                            changes
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(pos);
                             Arc::new(RwLock::new(generated_chunk))
                         })
                         .value()

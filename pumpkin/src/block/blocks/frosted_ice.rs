@@ -22,7 +22,11 @@ use crate::{
 };
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::{
-    block::registry::{get_block_by_state_id, get_light_props_by_state_id},
+    block::registry::{
+        LIGHT_FACE_NEG_X, LIGHT_FACE_NEG_Y, LIGHT_FACE_NEG_Z, LIGHT_FACE_POS_X, LIGHT_FACE_POS_Y,
+        LIGHT_FACE_POS_Z, get_block_by_state_id, get_face_occlusion_by_state_id,
+        get_light_props_by_state_id,
+    },
     chunk::{SubchunkRef, TickPriority},
 };
 
@@ -70,6 +74,7 @@ pub(crate) async fn sky_darken(w: &World) -> u8 {
 struct Column {
     light: [u8; 29],
     sky: [u8; 29],
+    faces: [u8; 29],
 }
 
 async fn column(w: &World, p: BlockPos, base: i32, sky: bool, reach: i32) -> Option<Column> {
@@ -79,6 +84,7 @@ async fn column(w: &World, p: BlockPos, base: i32, sky: bool, reach: i32) -> Opt
     let mut result = Column {
         light: [0; 29],
         sky: [0; 29],
+        faces: [0; 29],
     };
     let high = (base + 14 + reach).min(319);
     let low = (base + 14 - reach).max(-64);
@@ -102,22 +108,32 @@ async fn column(w: &World, p: BlockPos, base: i32, sky: bool, reach: i32) -> Opt
             if y > high && sunlight == 0 {
                 continue;
             }
-            let packed = if empty {
-                0
+            let (packed, face) = if empty {
+                (0, 0)
             } else {
                 let at = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
                     Vector3::new(rel.x, y, rel.z),
                 );
-                get_light_props_by_state_id(chunk.blocks.get_block(at)?)
+                let state_id = chunk.blocks.get_block(at)?;
+                (
+                    get_light_props_by_state_id(state_id),
+                    get_face_occlusion_by_state_id(state_id),
+                )
             };
             let opacity = packed >> 4;
-            if opacity > 0 || sunlight < 15 {
+            if face & LIGHT_FACE_POS_Y != 0 {
+                sunlight = 0;
+            } else if opacity > 0 || sunlight < 15 {
                 sunlight = sunlight.saturating_sub(opacity.max(1));
             }
             if y <= high {
                 let index = (y - base) as usize;
                 result.light[index] = packed;
                 result.sky[index] = sunlight;
+                result.faces[index] = face;
+            }
+            if face & LIGHT_FACE_NEG_Y != 0 {
+                sunlight = 0;
             }
         }
     }
@@ -163,8 +179,35 @@ async fn search(w: &World, p: BlockPos, goal: u8, block: bool, darken: u8) -> u8
         if cost + goal.max(best + 1) > 15 {
             continue;
         }
-        for n in around(cell) {
-            if !(-64..320).contains(&n.0.y) {
+        let cell_face = columns[index(cell)]
+            .as_ref()
+            .and_then(|c| c.as_ref())
+            .map_or(0, |c| c.faces[(cell.0.y - base) as usize]);
+        for (n, enter_cell_bit, exit_n_bit) in [
+            (cell.up(), LIGHT_FACE_POS_Y, LIGHT_FACE_NEG_Y),
+            (cell.down(), LIGHT_FACE_NEG_Y, LIGHT_FACE_POS_Y),
+            (
+                cell.offset(Vector3::new(1, 0, 0)),
+                LIGHT_FACE_POS_X,
+                LIGHT_FACE_NEG_X,
+            ),
+            (
+                cell.offset(Vector3::new(-1, 0, 0)),
+                LIGHT_FACE_NEG_X,
+                LIGHT_FACE_POS_X,
+            ),
+            (
+                cell.offset(Vector3::new(0, 0, 1)),
+                LIGHT_FACE_POS_Z,
+                LIGHT_FACE_NEG_Z,
+            ),
+            (
+                cell.offset(Vector3::new(0, 0, -1)),
+                LIGHT_FACE_NEG_Z,
+                LIGHT_FACE_POS_Z,
+            ),
+        ] {
+            if !(-64..320).contains(&n.0.y) || (cell_face & enter_cell_bit != 0) {
                 continue;
             }
             let xz = index(n);
@@ -172,7 +215,6 @@ async fn search(w: &World, p: BlockPos, goal: u8, block: bool, darken: u8) -> u8
             if costs[xz][y] <= cost {
                 continue;
             }
-            costs[xz][y] = cost;
             if columns[xz].is_none() {
                 columns[xz] = Some(
                     column(
@@ -186,8 +228,13 @@ async fn search(w: &World, p: BlockPos, goal: u8, block: bool, darken: u8) -> u8
                 );
             }
             let Some(Some(col)) = &columns[xz] else {
+                costs[xz][y] = cost;
                 continue;
             };
+            if col.faces[y] & exit_n_bit != 0 {
+                continue;
+            }
+            costs[xz][y] = cost;
             best = best.max(level(col, y).saturating_sub(cost));
             if goal != 0 && best >= goal {
                 return best;

@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.3 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.4 implemented pending gameplay verification |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -44,7 +44,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 - [x] 15.1 Apply worn armor and toughness to mob damage, including horse body armor and mace Breach.
 - [x] 15.2 Review item loss and duplication during live inventory, container and drop transfers. Check rejected spawns, full destinations and concurrent clicks without adding ground-item persistence.
 - [x] 15.3 Improve Java inventory NBT import for unsupported components while preserving source data and preventing duplicate imports.
-- [ ] 15.4 Review light propagation and cost across loaded chunk boundaries, including stacked farms and skylight changes.
+- [x] 15.4 Review light propagation and cost across loaded chunk boundaries, including stacked farms and skylight changes. Source review complete, gameplay verification pending.
 
 #### Medium priority
 
@@ -92,6 +92,15 @@ The shared armor bypass list now includes cramming, flying into a wall, generic 
 **New component payloads.** `profile` (name, four-int UUID and a property list with optional signatures), `attribute_modifiers`, `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` (registered song keys) and `debug_stick_state`. The conversion preserves supported data for storage and transport. Gameplay systems can still use the base item's attributes, food, cooldown or song. Unknown components, unsupported representations and unsupported nested contents leave the entire affected stack in the archive.
 
 **Import boundaries.** `pumpkin-vanilla-1.21.4/archived-slots.json` lists failed source conversions by block coordinates, local slot, item ID and component keys. The list is diagnostic and may include positions already owned by the fork. It does not enumerate every structurally invalid or excluded container and cannot be replayed. The original region files hold the full source data. Hoppers, furnaces, brewing stands, dispensers, droppers and crafters remain all-or-nothing. Existing completed imports stay closed. This phase changes neither dropped-item persistence nor player profile migration.
+
+#### 15.4 — Cross-chunk and stacked-farm lighting
+
+| Severity | Source finding and correction | Owner verification pending |
+| --- | --- | --- |
+| HIGH | Partial-shape solid occluders (`*_slab`, `*_stairs`, `farmland`, `dirt_path`, `daylight_detector`, `stonecutter`, `enchanting_table`, `snow` layers) reported zero scalar opacity, letting full daylight pass straight through stacked farmland floors and bottom-slab mob-grinder roofs and skipping `CLightUpdate` on placement or removal. | Build a 3-layer stacked `farmland` crop tower and a bottom-slab-roofed mob grinder. Place and break slabs, stairs and farmland at noon and verify both F3 client light and server crop/spawner behavior, while confirming hidden floor lights under carpets still shine through. |
+| MEDIUM | Four-cardinal chunk light builders missed diagonal 14-block light across chunk corners and served cached `CChunkData` packets built before adjacent chunks finished loading or after neighbor eviction. | Place a level-15 light source near a 4-chunk corner, reconnect, walk across view-distance boundaries so neighbor chunks load and unload, and verify seamless corner lighting without dark seams. |
+
+**Architecture and boundaries.** `pumpkin-protocol/src/client/play/chunk_light.rs` and `pumpkin/src/world/lighting.rs` sample all eight loaded cardinal and diagonal neighbors under strictly `(x, z)`-sorted `OwnedRwLockReadGuard`s into a single distance-pruned 48×48 grid, tag `chunk_packet_cache` entries with their 9-bit loaded-neighborhood mask, and coalesce chunk load/unload border refreshes in `Level::take_light_changes`. `pumpkin-world/src/block/registry.rs` precomputes 6-face `STATE_FACE_OCCLUSION` bitmasks from unioned collision faces and shares the exact directional face-occlusion rules between `chunk_light.rs` packets and `frosted_ice.rs` server gameplay probes. Unloaded chunks beyond the loaded neighborhood remain treated as unlit/open boundaries until loaded.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 

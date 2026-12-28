@@ -8,6 +8,7 @@ mod bubbles;
 pub mod chunker;
 pub mod explosion;
 pub mod gamerules;
+mod lighting;
 pub mod time;
 
 use crate::{
@@ -186,7 +187,8 @@ pub struct World {
     /// Chunks whose lighting changed during the current tick and need a single batched `CLightUpdate`.
     unsent_light_chunks: Mutex<std::collections::HashSet<Vector2<i32>>>,
     /// Cached serialized `CChunkData` packet payloads keyed by chunk coordinates.
-    chunk_packet_cache: std::sync::RwLock<HashMap<Vector2<i32>, Bytes>>,
+    chunk_packet_cache: std::sync::RwLock<HashMap<Vector2<i32>, (u16, Bytes)>>,
+    light_masks: std::sync::Mutex<HashMap<Vector2<i32>, u16>>,
     // TODO: entities
 }
 
@@ -290,6 +292,7 @@ impl World {
             unsent_block_changes: Mutex::new(HashMap::new()),
             unsent_light_chunks: Mutex::new(std::collections::HashSet::new()),
             chunk_packet_cache: std::sync::RwLock::new(HashMap::new()),
+            light_masks: Default::default(),
         }
     }
 
@@ -377,11 +380,14 @@ impl World {
         pos: Vector2<i32>,
         chunk: &SyncChunk,
     ) -> Option<Bytes> {
-        if let Some(cached) = self
+        let neighborhood = self.light_neighborhood(pos, chunk);
+        let mask = neighborhood.mask();
+        if let Some((_, cached)) = self
             .chunk_packet_cache
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&pos)
+            .filter(|(saved, _)| *saved == mask)
             .cloned()
         {
             return Some(cached);
@@ -403,34 +409,11 @@ impl World {
                 .collect();
             (biomes, entries)
         };
+        // Keep the sorted read guards through cache publication. A writer
+        // must invalidate after this insert, never just before it.
+        let guards = neighborhood.read().await;
         let packet_bytes: Bytes = {
-            let mut locked_chunks: Vec<(Vector2<i32>, SyncChunk)> = Vec::with_capacity(5);
-            locked_chunks.push((pos, chunk.clone()));
-            for npos in [
-                Vector2::new(pos.x - 1, pos.z),
-                Vector2::new(pos.x + 1, pos.z),
-                Vector2::new(pos.x, pos.z - 1),
-                Vector2::new(pos.x, pos.z + 1),
-            ] {
-                if let Some(entry) = self.level.try_get_chunk(npos) {
-                    locked_chunks.push((npos, entry.value().clone()));
-                }
-            }
-            locked_chunks.sort_by_key(|(p, _)| (p.x, p.z));
-            let mut guards = Vec::with_capacity(locked_chunks.len());
-            for (p, arc) in &locked_chunks {
-                guards.push((*p, arc.read().await));
-            }
-            let get_chunk = |target: Vector2<i32>| -> Option<&ChunkData> {
-                guards.iter().find(|(p, _)| *p == target).map(|(_, g)| &**g)
-            };
-            let center = get_chunk(pos)?;
-            let neighbors = pumpkin_protocol::client::play::ChunkLightNeighbors {
-                west: get_chunk(Vector2::new(pos.x - 1, pos.z)),
-                east: get_chunk(Vector2::new(pos.x + 1, pos.z)),
-                north: get_chunk(Vector2::new(pos.x, pos.z - 1)),
-                south: get_chunk(Vector2::new(pos.x, pos.z + 1)),
-            };
+            let (center, neighbors) = guards.parts();
             let block_entities = self.chunk_block_entities(pos, center, &admin_entries);
             let packet = pumpkin_protocol::client::play::CChunkData::with_extras_and_neighbors(
                 center,
@@ -455,7 +438,9 @@ impl World {
         if cache.len() >= max_entries {
             cache.clear();
         }
-        cache.insert(pos, packet_bytes.clone());
+        if max_entries != 0 {
+            cache.insert(pos, (mask, packet_bytes.clone()));
+        }
         Some(packet_bytes)
     }
 
@@ -966,6 +951,7 @@ impl World {
                 .push((position, block_state_id));
         }
 
+        self.refresh_light_borders().await;
         let dirty_light_chunks: Vec<Vector2<i32>> =
             self.unsent_light_chunks.lock().await.drain().collect();
 
@@ -2566,7 +2552,6 @@ impl World {
             paired,
         } = change;
         let position = &position;
-        let chunk_pos = position.chunk_and_chunk_relative_position().0;
         let Some(old_block) = Block::from_state_id(replaced_block_state_id) else {
             return;
         };
@@ -2578,42 +2563,12 @@ impl World {
             pumpkin_world::block::registry::get_light_props_by_state_id(replaced_block_state_id);
         let new_light_props =
             pumpkin_world::block::registry::get_light_props_by_state_id(block_state_id);
-        if old_light_props != new_light_props {
-            let rx = position.0.x.rem_euclid(16);
-            let rz = position.0.z.rem_euclid(16);
-            let mut affected = Vec::with_capacity(5);
-            affected.push(chunk_pos);
-            if rx < 14 {
-                let n = Vector2::new(chunk_pos.x - 1, chunk_pos.z);
-                if self.level.try_get_chunk(n).is_some() {
-                    affected.push(n);
-                }
-            }
-            if rx >= 2 {
-                let n = Vector2::new(chunk_pos.x + 1, chunk_pos.z);
-                if self.level.try_get_chunk(n).is_some() {
-                    affected.push(n);
-                }
-            }
-            if rz < 14 {
-                let n = Vector2::new(chunk_pos.x, chunk_pos.z - 1);
-                if self.level.try_get_chunk(n).is_some() {
-                    affected.push(n);
-                }
-            }
-            if rz >= 2 {
-                let n = Vector2::new(chunk_pos.x, chunk_pos.z + 1);
-                if self.level.try_get_chunk(n).is_some() {
-                    affected.push(n);
-                }
-            }
-            let mut dirty = self.unsent_light_chunks.lock().await;
-            for pos in affected {
-                dirty.insert(pos);
-                if pos != chunk_pos {
-                    self.invalidate_chunk_cache(pos);
-                }
-            }
+        if old_light_props != new_light_props
+            || pumpkin_world::block::registry::get_face_occlusion_by_state_id(
+                replaced_block_state_id,
+            ) != pumpkin_world::block::registry::get_face_occlusion_by_state_id(block_state_id)
+        {
+            self.mark_light_change(*position).await;
         }
 
         if let Some(other) = paired
