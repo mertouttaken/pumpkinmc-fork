@@ -534,19 +534,20 @@ impl Level {
             return;
         }
 
+        // A player can leave while reads or generation are still in flight.
+        // Drain the internal bridges so producers are never left blocked.
         let send_chunk =
-            move |is_new: bool,
-                  chunk: SyncChunk,
-                  channel: &mpsc::UnboundedSender<(SyncChunk, bool)>| {
-                let _ = channel
-                    .send((chunk, is_new))
-                    .inspect_err(|err| log::error!("unable to send chunk to channel: {}", err));
+            |is_new: bool, chunk: SyncChunk, channel: &mpsc::UnboundedSender<(SyncChunk, bool)>| {
+                let _ = channel.send((chunk, is_new));
             };
 
         // First send all chunks that we have cached
         // We expect best case scenario to have all cached
         let mut remaining_chunks = Vec::new();
         for chunk in chunks {
+            if channel.is_closed() {
+                return;
+            }
             if let Some(chunk) = self.loaded_chunks.get(chunk) {
                 send_chunk(false, chunk.value().clone(), &channel);
             } else if let Some(spawn_chunk) = self.spawn_chunks.get(chunk) {
@@ -579,6 +580,9 @@ impl Level {
         let changes = self.light_changes.clone();
         let handle_load = async move {
             while let Some(data) = load_bridge_recv.recv().await {
+                if load_channel.is_closed() {
+                    continue;
+                }
                 match data {
                     LoadedData::Loaded(chunk) => {
                         let position = chunk.read().await.position;
@@ -624,11 +628,17 @@ impl Level {
         let changes = self.light_changes.clone();
         let handle_generate = async move {
             while let Some(pos) = generate_bridge_recv.recv().await {
+                if channel.is_closed() {
+                    continue;
+                }
                 let loaded_chunks = loaded_chunks.clone();
                 let changes = changes.clone();
                 let world_gen = world_gen.clone();
                 let channel = channel.clone();
                 rayon::spawn(move || {
+                    if channel.is_closed() {
+                        return;
+                    }
                     let result = loaded_chunks
                         .entry(pos)
                         .or_insert_with(|| {

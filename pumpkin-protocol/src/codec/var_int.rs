@@ -36,7 +36,8 @@ impl Codec<Self> for VarInt {
     }
 
     fn encode(&self, write: &mut impl Write) -> Result<(), WritingError> {
-        let mut val = self.0;
+        // Logical shifts must terminate even for negative coordinates.
+        let mut val = self.0 as u32;
         for _ in 0..Self::MAX_SIZE.get() {
             let b: u8 = val as u8 & 0b01111111;
             val >>= 7;
@@ -84,7 +85,8 @@ impl VarInt {
         &self,
         write: &mut (impl AsyncWrite + Unpin),
     ) -> Result<(), WritingError> {
-        let mut val = self.0;
+        // Logical shifts must terminate even for negative coordinates.
+        let mut val = self.0 as u32;
         for _ in 0..Self::MAX_SIZE.get() {
             let b: u8 = val as u8 & 0b01111111;
             val >>= 7;
@@ -197,5 +199,24 @@ impl<'de> Deserialize<'de> for VarInt {
         }
 
         deserializer.deserialize_seq(VarIntVisitor)
+    }
+}
+
+#[cfg(test)]
+mod signed_wire_tests {
+    use super::*;
+    #[test]
+    fn negative_values_terminate_and_round_trip() {
+        for n in [i32::MIN, -128, -1, 0, 127, 128, i32::MAX] {
+            let value = VarInt(n);
+            let mut bytes = Vec::new();
+            value.encode(&mut bytes).unwrap();
+            assert_eq!(bytes.len(), value.written_size());
+            assert_eq!(bytes.last().unwrap() & 0x80, 0);
+            assert_eq!(VarInt::decode(&mut bytes.as_slice()).unwrap(), value);
+            if n == -1 {
+                assert_eq!(bytes, [0xff, 0xff, 0xff, 0xff, 0xf]);
+            }
+        }
     }
 }

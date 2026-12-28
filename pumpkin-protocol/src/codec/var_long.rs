@@ -30,12 +30,13 @@ impl Codec<Self> for VarLong {
     fn written_size(&self) -> usize {
         match self.0 {
             0 => 1,
-            n => (31 - n.leading_zeros() as usize) / 7 + 1,
+            n => (63 - n.leading_zeros() as usize) / 7 + 1,
         }
     }
 
     fn encode(&self, write: &mut impl Write) -> Result<(), WritingError> {
-        let mut x = self.0;
+        // Logical shifts must terminate even for negative coordinates.
+        let mut x = self.0 as u64;
         for _ in 0..Self::MAX_SIZE.get() {
             let byte = (x & 0x7F) as u8;
             x >>= 7;
@@ -159,5 +160,27 @@ impl<'de> Deserialize<'de> for VarLong {
         }
 
         deserializer.deserialize_seq(VarLongVisitor)
+    }
+}
+
+#[cfg(test)]
+mod signed_wire_tests {
+    use super::*;
+    #[test]
+    fn negative_values_terminate_and_round_trip() {
+        for n in [i64::MIN, -128, -1, 0, 127, 128, i64::MAX] {
+            let value = VarLong(n);
+            let mut bytes = Vec::new();
+            value.encode(&mut bytes).unwrap();
+            assert_eq!(bytes.len(), value.written_size());
+            assert_eq!(bytes.last().unwrap() & 0x80, 0);
+            assert_eq!(VarLong::decode(&mut bytes.as_slice()).unwrap(), value);
+            if n == -1 {
+                assert_eq!(
+                    bytes,
+                    [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x1]
+                );
+            }
+        }
     }
 }
