@@ -152,12 +152,18 @@ impl LivingEntity {
             .await
     }
     pub(super) async fn adjust_damage(&self, amount: f32, damage_type: DamageType) -> Option<f32> {
+        self.damage_multiplier(damage_type)
+            .await
+            .map(|factor| amount * factor)
+    }
+
+    pub(super) async fn damage_multiplier(&self, damage_type: DamageType) -> Option<f32> {
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type) {
             return None;
         }
         if !self.has_effects.load(std::sync::atomic::Ordering::Relaxed) {
-            return Some(amount);
+            return Some(1.0);
         }
 
         let effects = self.active_effects.lock().await;
@@ -172,12 +178,9 @@ impl LivingEntity {
         {
             return None;
         }
-        let amount = if let Some(res) = effects.get(&EffectType::Resistance) {
-            amount * (1.0 - 0.2 * (1.0 + f32::from(res.amplifier))).max(0.)
-        } else {
-            amount
-        };
-        Some(amount)
+        Some(effects.get(&EffectType::Resistance).map_or(1.0, |res| {
+            (1.0 - 0.2 * (1.0 + f32::from(res.amplifier))).max(0.)
+        }))
     }
 
     async fn apply_damage(
@@ -310,8 +313,12 @@ impl LivingEntity {
         Some(amount - previous)
     }
 
-    // Player mitigation, absorption and hurt cooldown have already been applied.
-    pub(super) async fn apply_player_damage(&self, amount: f32, damage_type: DamageType) -> bool {
+    // Caller has already applied mitigation and the hurt cooldown.
+    pub(super) async fn apply_mitigated_damage(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+    ) -> bool {
         if !self
             .apply_damage(amount, damage_type, None, None, None)
             .await
@@ -383,7 +390,6 @@ impl EntityBase for LivingEntity {
         }
     }
     async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
-        let world = self.entity.world.read().await.clone();
         let Some(amount) = self
             .adjust_damage(amount, damage_type)
             .await
@@ -391,22 +397,7 @@ impl EntityBase for LivingEntity {
         else {
             return false;
         };
-        let config = &advanced_config().pvp;
-
-        if !self
-            .apply_damage(amount, damage_type, None, None, None)
-            .await
-        {
-            return false;
-        }
-
-        if config.hurt_animation {
-            let entity_id = VarInt(self.entity.entity_id);
-            world
-                .broadcast_packet_all(&CHurtAnimation::new(entity_id, self.entity.yaw.load()))
-                .await;
-        }
-        true
+        self.apply_mitigated_damage(amount, damage_type).await
     }
     fn get_entity(&self) -> &Entity {
         &self.entity

@@ -4,7 +4,7 @@ use crate::block::blocks::redstone::dispenser::spawn_ejected_item;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{block::BlockDirection, item::ItemStack};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs, io,
     path::Path,
     sync::{Arc, Mutex},
@@ -19,9 +19,45 @@ struct Queue {
     counts: HashMap<BlockPos, usize>,
 }
 
+// Keep expiry in insertion order even when a blocked chunk is skipped.
+// The cursor advances independently, so one full chunk cannot stall the world.
+#[derive(Default)]
+struct Spills {
+    entries: BTreeMap<u64, (BlockPos, u32, ItemStack)>,
+    next: u64,
+    cursor: u64,
+}
+
+impl Spills {
+    fn expire(&mut self, now: u32) {
+        let lifetime = pumpkin_config::advanced_config()
+            .performance
+            .item_despawn_rate;
+        while self
+            .entries
+            .first_key_value()
+            .is_some_and(|(_, (_, born, _))| now.wrapping_sub(*born) >= lifetime)
+        {
+            self.entries.pop_first();
+        }
+    }
+
+    fn candidate(&mut self) -> Option<(u64, BlockPos, ItemStack)> {
+        let (&key, (pos, _, stack)) = self
+            .entries
+            .range(self.cursor..)
+            .next()
+            .or_else(|| self.entries.first_key_value())?;
+        self.cursor = key.wrapping_add(1);
+        Some((key, *pos, stack.clone()))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Pending {
     queue: Mutex<Queue>,
+    // Never serialized. A broken container cannot reclaim a rejected drop.
+    spills: Mutex<Spills>,
     draining: tokio::sync::Mutex<()>,
     failed: bool,
 }
@@ -89,11 +125,51 @@ impl Pending {
         *q.counts.entry(pos).or_default() += 1;
     }
 
+    pub(crate) async fn spill(&self, world: &Arc<World>, pos: BlockPos, stack: ItemStack) {
+        if !crate::block::try_drop_stack(world, &pos, stack.clone()).await {
+            let mut spills = self.spills.lock().unwrap();
+            let tick = world
+                .devices
+                .clock
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let id = spills.next;
+            spills.next = id.wrapping_add(1);
+            spills.entries.insert(id, (pos, tick, stack));
+        }
+    }
+
+    async fn retry_spills(&self, world: &Arc<World>) {
+        let budget = {
+            let mut spills = self.spills.lock().unwrap();
+            spills.expire(
+                world
+                    .devices
+                    .clock
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            );
+            spills.entries.len().min(16)
+        };
+        for _ in 0..budget {
+            let Some((key, pos, stack)) = self.spills.lock().unwrap().candidate() else {
+                break;
+            };
+            if world
+                .level
+                .try_get_chunk(pos.chunk_and_chunk_relative_position().0)
+                .is_some()
+                && crate::block::try_drop_stack(world, &pos, stack).await
+            {
+                self.spills.lock().unwrap().entries.remove(&key);
+            }
+        }
+    }
+
     pub(super) async fn retry(&self, world: &Arc<World>) {
         // One consumer. Keep the front in the save snapshot across awaits.
         let Ok(_drain) = self.draining.try_lock() else {
             return;
         };
+        self.retry_spills(world).await;
         let budget = self.queue.lock().unwrap().items.len().min(16);
         for _ in 0..budget {
             let Some((pos, facing, stack)) = self.queue.lock().unwrap().items.front().cloned()

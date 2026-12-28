@@ -1405,21 +1405,7 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
         if let Some(output) = result {
             let mut slots = locked.all_slots();
             for slot in slots.iter_mut().take(9) {
-                if let Some(stack) = slot.as_mut() {
-                    let remainder = match stack.item.registry_key {
-                        "water_bucket" | "lava_bucket" | "milk_bucket" => {
-                            Some(ItemStack::new(1, Item::BUCKET))
-                        }
-                        "honey_bottle" | "potion" => Some(ItemStack::new(1, Item::GLASS_BOTTLE)),
-                        _ => None,
-                    };
-                    if stack.item_count <= 1 {
-                        **slot = remainder;
-                    } else {
-                        stack.item_count -= 1;
-                        remainders.extend(remainder);
-                    }
-                }
+                pumpkin_inventory::crafting::consume_ingredient(slot, &mut remainders);
             }
             // Refresh preview output slot (index 9) if present.
             if slots.len() > 9 {

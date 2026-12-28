@@ -3,6 +3,7 @@
 This working backlog covers missing and partial Minecraft Java Edition **1.21.4** (protocol 769) features. The source review at `62bb9b5aa` provides the baseline. Gameplay verification is separate. The following areas are excluded.
 - Nether & End dimensions / portals
 - World & structure generation
+- Persistence of dropped item entities across restarts. Existing player inventories, containers and pending device outputs keep their current save rules.
 - Advancements *(explicitly out of scope)*
 - Phantom mobs and insomnia spawning. The protocol registry and phantom membrane brewing ingredient remain available.
 - Village raids, Raid Omen triggers, waves, raid boss bars and victory rewards. Bad Omen remains an ordinary status effect. Villager trading, restocking, curing and natural iron golem spawning remain in scope.
@@ -32,6 +33,65 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.3 implemented pending gameplay verification |
+
+### Phase 15 — Skyblock gameplay gaps and reliability
+
+The plan excludes dropped-item persistence. A successful drop ends the transfer. Do not save, restore or replay a ground item on restart. Existing recovery for transfers that have not produced their output remains in scope. Checkboxes track implementation separately from gameplay verification.
+
+#### High priority
+
+- [x] 15.1 Apply worn armor and toughness to mob damage, including horse body armor and mace Breach.
+- [x] 15.2 Review item loss and duplication during live inventory, container and drop transfers. Check rejected spawns, full destinations and concurrent clicks without adding ground-item persistence.
+- [x] 15.3 Improve Java inventory NBT import for unsupported components while preserving source data and preventing duplicate imports.
+- [ ] 15.4 Review light propagation and cost across loaded chunk boundaries, including stacked farms and skylight changes.
+
+#### Medium priority
+
+- [ ] 15.5 Add villager reputation sharing and negative price adjustments. Review biome-dependent trades.
+- [ ] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
+- [ ] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
+- [ ] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
+- [ ] 15.9 Refine spawn habitat, regional difficulty, iron golem placement and irrigation near unloaded chunks.
+
+#### Low priority
+
+- [ ] 15.10 Review bee flight, Guardian beams, Sniffer timing, Allay delivery, component copying and styled names. Reconcile the remaining gaps.
+
+#### 15.1 — Mob armor and damage
+
+Natural head, chest, leg and foot equipment and the current horse body slot use the shared defense and toughness formula when `survival.vanilla_armor_formula` is enabled. Horse values come from `assets/items.json`. A stronger hit during hurt immunity applies armor to the excess raw damage. Player melee forwards mace Breach to mobs. Resistance applies after armor. Closed Shulkers retain their shell and arrow immunity, and wolves keep their separate armor absorption path.
+
+The shared armor bypass list now includes cramming, flying into a wall, generic damage, dragon breath, stalagmites and damage outside the border. These sources also skip player armor wear. This change covers worn defense and toughness. It does not add intrinsic species armor, equipment durability for natural gear or custom armor attribute modifiers.
+
+**Owner verification pending.** Compare identical hits on armored and unarmored skeletons, then equip and remove diamond horse armor. Compare Breach with an ordinary mace, falls with arrows, successive hits during immunity, open and closed Shulkers and armored wolves. Repeat with the formula disabled.
+
+#### 15.2 — Live inventory, container and drop transfers
+
+| Severity | Source finding and correction | Owner verification pending |
+| --- | --- | --- |
+| HIGH | Right-clicking a full matching stack could reduce the cursor to one. Transfers now subtract only the accepted quantity. Double-click collection also uses the remaining capacity. | Right-click a stack of 64 with 32 identical items on the cursor. Repeat with 63 and with a renamed item. Expect 32, 31 and 32 left on the cursor respectively. |
+| HIGH | A middle drag could start in Creative and finish after a mode change. Recheck Creative at completion, discard empty drags and cancel interrupted selections. | Change to Survival between starting and finishing a Creative drag. Check that no slots are cloned. |
+| HIGH | Player crafting consumed buckets and bottles. Player grids, tables and automatic crafters now share ingredient consumption. Empty containers replace depleted inputs. Extra containers from stacked inputs are delivered after committing the output. | Craft cake, then shift-craft with stacks of honey bottles. Count filled and empty containers with a full inventory and with a blocked output. |
+| HIGH | A hopper or hopper minecart could accept items into an already detached inventory. Revalidate the exact menu under its lock and defer pickup if removal is in progress. Remove redundant post-break lookups that could affect a replacement furnace, barrel, dispenser, dropper or brewing stand. | Break and replace the block while two viewers interact with it. Destroy a hopper minecart during pickup. Count the original stacks and check the replacement separately. |
+| HIGH | A rejected storage spill could lose a packed shulker box, ordinary container contents or vehicle cargo. Retry only rejected stacks in memory at their original block position. | Reach the item cap, break loaded containers, then free space before expiry. Check contents, component data and quantities, including one half of a double chest. |
+| MEDIUM | An old despawn decision could remove a freshly merged stack. Recheck the age reset and retire the count under the pickup lock before removal. | Merge a fresh drop just before expiry with a hopper and a player nearby. Count the combined items once. |
+| MEDIUM | Menu returns and failed refunds ignored matching stacks with space. Fill compatible stacks before using empty slots. Only the remainder can drop or enter the existing player input recovery path. | Close a menu with 12 items, room for 5 matching items and no empty slots. Under an item cap, free a slot and verify that exactly 7 return. |
+
+**Runtime boundaries.** Broken-storage spills use a separate, unsaved queue. Every 20 device ticks the world attempts up to 16 entries in round-robin order, skipping unloaded chunks. Waiting entries expire after the configured `item_despawn_rate` in device ticks and disappear on shutdown. Successful drops and merges leave the queue. Ordinary ground items are never saved. The existing device output and player input recovery formats are unchanged. Source review does not verify live concurrent timing, plugin interactions or TPS.
+
+#### 15.3 — Java block inventory migration
+
+| Severity | Source finding and correction | Owner verification pending |
+| --- | --- | --- |
+| HIGH | An unsupported stack could suppress an entire chest, trapped chest, barrel or placed shulker box. Keep valid stacks at their original indices. Pair double chests before checking whether any stack survived. Leave the rejected stack in the original region archive. | Use a mixed chest across a chunk boundary with only unsupported items on one side. Compare positions, counts and components. Check that there are no substitutes in rejected slots. |
+| HIGH | A failed conversion must not free a source slot for a second entry. Track occupied indices independently. Reject duplicate or out-of-range slots, conflicting component changes, repeated enchantment keys, legacy item payloads and locked containers. | Try duplicate slots with the rejected item first, a locked container and conflicting added/removed component keys. Check that existing fork records win. |
+| HIGH | An interrupted import could resume with a missing or added region after publishing inventories. Record the sorted source names in `regions.json` before publication and compare both names and archived region bytes on retry. Keep the existing completion receipt and position checks. | Resume an interrupted import on a copy, first with a missing region and then with the original set. Empty a successfully imported chest and confirm that another launch does not refill it. |
+| MEDIUM | Extend Java conversion and the protocol 769 slot codec together. Re-read each converted top-level stack with a component patch through the slot codec and compare type, count, patch bytes and end of input. | Inspect the eight component types below in ordinary and nested stacks. Compare a renamed, signed player head before and after moving it between containers and saving. |
+
+**New component payloads.** `profile` (name, four-int UUID and a property list with optional signatures), `attribute_modifiers`, `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` (registered song keys) and `debug_stick_state`. The conversion preserves supported data for storage and transport. Gameplay systems can still use the base item's attributes, food, cooldown or song. Unknown components, unsupported representations and unsupported nested contents leave the entire affected stack in the archive.
+
+**Import boundaries.** `pumpkin-vanilla-1.21.4/archived-slots.json` lists failed source conversions by block coordinates, local slot, item ID and component keys. The list is diagnostic and may include positions already owned by the fork. It does not enumerate every structurally invalid or excluded container and cannot be replayed. The original region files hold the full source data. Hoppers, furnaces, brewing stands, dispensers, droppers and crafters remain all-or-nothing. Existing completed imports stay closed. This phase changes neither dropped-item persistence nor player profile migration.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 
@@ -221,7 +281,7 @@ The broader inventory and chunk audits remain open. Direct player use of vehicle
 - **Remaining architectural approximations and pending verification:**
   - All Phases 1–5 and 7–14 changes have had static source review, `cargo check --offline -p pumpkin -j 3`, `rustfmt` and whitespace checks only; live in-game, crash-recovery and concurrency verification by the server owner and independent `GPT-6.2-sol` (`xhigh`) review remain pending.
   - Intentional Skyblock exclusions remain unchanged (Nether/End dimensions, natural world/structure generation, Phase 6 Trial Chambers, Village Raids, Phantoms, full Advancements catalog, and the 20 excluded commands including `/data`).
-  - Non-player mobs do not simulate worn armor/toughness points during `MobEntity::damage` (status effects `Resistance` and `FireResistance` apply); tree shapes, grass/moss scatter, inter-villager gossip propagation, negative villager reputation and unloaded-chunk lighting/irrigation remain bounded approximations.
+  - Phase 15.1 adds worn armor and toughness to mob damage. Tree shapes, grass/moss scatter, inter-villager gossip propagation, negative villager reputation and unloaded-chunk lighting/irrigation remain bounded approximations.
 
 ### Remaining work after the first review
 
@@ -255,9 +315,9 @@ Cursor stacks and returnable workstation or merchant inputs use `PumpkinPendingI
 
 The import is opt-in. Use a trusted Java 1.21.4 overworld copy with Anvil storage and set `PUMPKIN_IMPORT_VANILLA=1` for the first startup, before ordinary chunk saves can discard vanilla block entities. Leave it unset for normal operation. The importer runs under the world lock before login. Keep an independent backup of the whole world.
 
-1. Read `region/r.*.*.mca` and preserve the original region bytes in `pumpkin-vanilla-1.21.4/` inside the world. A retry refuses a changed source if the archive already contains a different copy.
+1. Read `region/r.*.*.mca` and preserve the original region bytes in `pumpkin-vanilla-1.21.4/` inside the world. A retry refuses a changed region if the archive already contains a different copy. Once `regions.json` exists, the source file list must also match.
 2. Match each inventory to its chunk coordinates, block state and slot layout. Existing `pumpkin-furnaces-v1.json` entries win, including both positions of a double chest. Pair matching chest halves across chunk boundaries. Import barrels, shulker boxes, hoppers, furnace variants, brewing stands, dispensers, droppers and crafters.
-3. Preserve slot indices, counts and supported protocol 769 patches. Conversion covers damage, unbreakable flags, normal and stored enchantments, names, lore, model data, potions, stew, books, trims, banners, fireworks, registry instruments, maps, lodestones, nested inventories, component removals and other payloads in `pumpkin/src/server/vanilla_components.rs`. Namespaced enchantments resolve against the short registry keys. Unsupported items, duplicate slots or unsupported components skip the entire affected inventory. The archive preserves the original data. Locked and unresolved loot containers are excluded. Furnace recipe names resolve to the active recipe counter keys. Remaining burn time is preserved. Without an explicit original duration, the display duration is estimated from the current fuel slot and is never shorter than the remaining burn time.
+3. Preserve slot indices, counts and supported protocol 769 patches. Conversion covers damage, unbreakable flags, normal and stored enchantments, names, lore, model data, potions, stew, books, trims, banners, fireworks, registry instruments, maps, lodestones, nested inventories, component removals and other payloads in `pumpkin/src/server/vanilla_components.rs`. Namespaced enchantments resolve against the short registry keys. Phase 15.3 preserves valid slots in mixed passive storage, records unconverted stacks in `archived-slots.json` and leaves the original region bytes intact. Duplicate slots invalidate the whole layout. Active devices require every stack to convert. Locked and unresolved loot containers are excluded. Furnace recipe names resolve to the active recipe counter keys. Remaining burn time is preserved. Without an explicit original duration, the display duration is estimated from the current fuel slot and is never shorter than the remaining burn time.
 4. Validate the combined records with the normal loader, publish the inventory file, then write `pumpkin-vanilla-1.21.4/committed.json`. A completed import never repopulates emptied containers. A retry before the receipt uses the already published inventory positions.
 
 The importer does not write vanilla block entities back into chunks. Unknown components are preserved in the source archive rather than converted to plain items. This is an inventory migration, not a general world converter. No tests, crash simulations or live imports were run. Gameplay verification should cover transfers in both directions across a save, a filled cursor, partial crafting, a full inventory, an interrupted restore, a failed region write, a cross-chunk double chest, unsupported data and a second launch after emptying an imported container.

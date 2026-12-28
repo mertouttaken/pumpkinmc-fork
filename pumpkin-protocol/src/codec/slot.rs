@@ -181,14 +181,82 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
         4 | 19 => {
             byte!();
         }
-        0 | 47..=49 => {
+        13 => {
+            for _ in 0..var!(256) {
+                var!(31);
+                for _ in 0..var!(32767) {
+                    byte!();
+                }
+                for _ in 0..8 {
+                    byte!();
+                }
+                var!(2);
+                var!(9);
+            }
+            byte!();
+        }
+        21 => {
+            var!(i32::MAX as u32);
+            for _ in 0..5 {
+                byte!();
+            }
+        }
+        24 => {
+            for _ in 0..4 {
+                byte!();
+            }
+            if byte!() != 0 {
+                for _ in 0..var!(32767) {
+                    byte!();
+                }
+            }
+        }
+        27 => {
+            var!(i32::MAX as u32);
+        }
+        52 => {
+            if byte!() == 0 {
+                for _ in 0..var!(32767) {
+                    byte!();
+                }
+            } else if var!(65535) == 0 {
+                return Err(de::Error::custom("unsupported inline jukebox song"));
+            }
+            byte!();
+        }
+        57 => {
+            if byte!() != 0 {
+                for _ in 0..var!(16) {
+                    byte!();
+                }
+            }
+            if byte!() != 0 {
+                for _ in 0..16 {
+                    byte!();
+                }
+            }
+            for _ in 0..var!(16) {
+                for _ in 0..var!(64) {
+                    byte!();
+                }
+                for _ in 0..var!(32767) {
+                    byte!();
+                }
+                if byte!() != 0 {
+                    for _ in 0..var!(1024) {
+                        byte!();
+                    }
+                }
+            }
+        }
+        0 | 46..=49 => {
             text_nbt(seq, &mut bytes)?;
             if bytes.first() != Some(&10) {
                 return Err(de::Error::custom("expected compound payload"));
             }
         }
         5 | 6 => text_nbt(seq, &mut bytes)?,
-        7 | 31 | 58 => {
+        7 | 25 | 31 | 58 => {
             for _ in 0..var!(32767) {
                 byte!();
             }

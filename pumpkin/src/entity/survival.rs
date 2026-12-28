@@ -102,7 +102,7 @@ impl SurvivalState {
     }
 }
 
-fn armor_stats(key: &str) -> (f32, f32) {
+pub(super) fn armor_stats(key: &str) -> (f32, f32) {
     match key {
         "leather_helmet" | "leather_boots" => (1.0, 0.0),
         "leather_leggings" => (2.0, 0.0),
@@ -125,10 +125,26 @@ fn armor_stats(key: &str) -> (f32, f32) {
     }
 }
 
-fn bypasses_armor(dt: DamageType) -> bool {
+pub(super) fn after_armor(amount: f32, defense: f32, toughness: f32, breach: u8) -> f32 {
+    if defense <= 0.0 {
+        return amount;
+    }
+    let effective = (defense - 4.0 * amount / (toughness + 8.0)).clamp(defense / 5.0, 20.0);
+    let fraction = (effective / 25.0 - 0.15 * f32::from(breach)).clamp(0.0, 1.0);
+    amount * (1.0 - fraction)
+}
+
+// Keep in sync with the 1.21.4 bypasses_armor damage type tag.
+pub(super) fn bypasses_armor(dt: DamageType) -> bool {
     matches!(
         dt,
-        DamageType::FALL
+        DamageType::CRAMMING
+            | DamageType::FLY_INTO_WALL
+            | DamageType::GENERIC
+            | DamageType::DRAGON_BREATH
+            | DamageType::STALAGMITE
+            | DamageType::OUTSIDE_BORDER
+            | DamageType::FALL
             | DamageType::ENDER_PEARL
             | DamageType::DROWN
             | DamageType::STARVE
@@ -715,10 +731,7 @@ impl Player {
 
         if cfg.vanilla_armor_formula && !bypasses_armor(damage_type) && defense > 0.0 {
             self.damage_armor(amount).await;
-            let effective_def =
-                (defense - (4.0 * amount) / (toughness + 8.0)).clamp(defense / 5.0, 20.0);
-            let armor_fraction = (effective_def / 25.0 - 0.15 * f32::from(breach)).clamp(0.0, 1.0);
-            amount *= 1.0 - armor_fraction;
+            amount = after_armor(amount, defense, toughness, breach);
         }
 
         if epf > 0 {

@@ -58,9 +58,11 @@ impl DragHandler {
         container: &mut T,
         container_id: &u64,
         player: i32,
+        creative: bool,
     ) -> Result<(), InventoryError> {
         // The Minecraft client does still send dragging packets when not carrying an item!
         if maybe_carried_item.is_none() {
+            self.cancel(player).await;
             return Ok(());
         }
 
@@ -73,6 +75,10 @@ impl DragHandler {
 
         if player != drag.player {
             Err(InventoryError::MultiplePlayersDragging)?
+        }
+        // A mode change can occur between the start and end packets.
+        if drag.drag_type == MouseDragType::Middle && !creative {
+            return Ok(());
         }
         let disabled = container.disabled_slots();
         let slots = container.all_slots();
@@ -98,7 +104,7 @@ impl DragHandler {
         let amount = match drag.drag_type {
             MouseDragType::Middle => max,
             MouseDragType::Right => 1,
-            MouseDragType::Left => carried_item.item_count / valid.len() as u8,
+            MouseDragType::Left => (usize::from(carried_item.item_count) / valid.len()) as u8,
         };
         if amount == 0 {
             return Ok(());

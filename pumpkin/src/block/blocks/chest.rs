@@ -336,22 +336,9 @@ impl PumpkinBlock for StorageBlock {
                 | "enchanting_table"
         ) {
             super::close_workstations(block, player, pos, server).await;
-            return;
         }
-        if matches!(
-            block.name,
-            "barrel" | "dispenser" | "dropper" | "brewing_stand"
-        ) {
-            if let Some(id) = server.get_container_id(pos, block.clone()).await {
-                let container = server.open_containers.write().await.remove(&u64::from(id));
-                if let Some(container) = container {
-                    super::close_all_in_container(player, &container).await;
-                    for stack in container.snapshot_slots().await.into_iter().flatten() {
-                        player.drop_inventory_stack(stack).await;
-                    }
-                }
-            }
-        }
+        // World::remove_storage already drained the original block. A lookup
+        // here could instead remove a newly placed container at this position.
     }
 
     async fn placed(

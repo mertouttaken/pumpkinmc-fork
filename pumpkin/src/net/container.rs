@@ -259,6 +259,9 @@ impl Player {
             return Ok(());
         }
         let click = Click::new(packet.mode, packet.button, packet.slot)?;
+        if !matches!(click.click_type, ClickType::MouseDrag { .. }) {
+            drag_handler.cancel(self.entity_id()).await;
+        }
         if opened_container.is_none()
             && self.gamemode.load() != pumpkin_util::GameMode::Creative
             && (SLOT_HELM..=SLOT_BOOT).contains(&(packet.slot as usize))
@@ -447,6 +450,7 @@ impl Player {
         if let Some(result) = crafted_item_slot
             && matches!(click.slot,container_click::Slot::Normal(i) if i==result)
         {
+            let mut remainders = Vec::new();
             if matches!(
                 click.click_type,
                 ClickType::MouseClick(_) | ClickType::ShiftClick
@@ -473,7 +477,7 @@ impl Player {
                                 &mut inv,
                                 opened_container.as_deref_mut(),
                             );
-                            combined.recipe_used();
+                            combined.recipe_used(&mut remainders);
                             combined.craft();
                             items = next;
                             if !combined
@@ -504,11 +508,15 @@ impl Player {
                             _ => false,
                         };
                         if taken {
-                            combined.recipe_used();
+                            combined.recipe_used(&mut remainders);
                             combined.craft();
                         }
                     }
                 }
+            }
+            // The shift-click snapshot is committed and the inventory lock released.
+            for stack in remainders {
+                self.return_stack(stack).await;
             }
             self.set_container_content(opened_container.as_deref_mut())
                 .await;
@@ -908,24 +916,25 @@ impl Player {
             {
                 continue;
             }
-            if let Some(itemstack) = slot {
-                if *itemstack == *carried_item {
-                    if itemstack.item_count + carried_item.item_count
-                        <= carried_item.item.components.max_stack_size
-                    {
-                        carried_item.item_count += itemstack.item_count;
-                        *slot = None;
-                    } else {
-                        let overflow = itemstack.item_count
-                            - (carried_item.item.components.max_stack_size
-                                - carried_item.item_count);
-                        carried_item.item_count = carried_item.item.components.max_stack_size;
-                        itemstack.item_count = overflow;
-                    }
-
-                    if carried_item.item_count == carried_item.item.components.max_stack_size {
-                        break;
-                    }
+            if let Some(itemstack) = slot
+                && *itemstack == *carried_item
+            {
+                let room = carried_item
+                    .item
+                    .components
+                    .max_stack_size
+                    .saturating_sub(carried_item.item_count);
+                if room == 0 {
+                    break;
+                }
+                let moved = room.min(itemstack.item_count);
+                carried_item.item_count += moved;
+                itemstack.item_count -= moved;
+                if itemstack.item_count == 0 {
+                    *slot = None;
+                }
+                if moved == room {
+                    break;
                 }
             }
         }
@@ -965,7 +974,13 @@ impl Player {
                     OptionallyCombinedContainer::new(&mut inventory, opened_container);
                 let mut carried_item = self.carried_item.lock().await;
                 drag_handler
-                    .apply_drag(&mut carried_item, &mut container, &container_id, player_id)
+                    .apply_drag(
+                        &mut carried_item,
+                        &mut container,
+                        &container_id,
+                        player_id,
+                        self.gamemode.load() == GameMode::Creative,
+                    )
                     .await
             }
         }

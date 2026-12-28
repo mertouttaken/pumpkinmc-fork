@@ -434,44 +434,7 @@ impl EntityBase for MobEntity {
     }
 
     async fn damage(&self, amount: f32, kind: pumpkin_data::damage::DamageType) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        let living = &self.living_entity;
-        if living.entity.entity_type == EntityType::END_CRYSTAL {
-            return amount > 0. && living.health.swap(0.) > 0.;
-        }
-        if pumpkin_config::advanced_config().mob_ai.enderman_teleport
-            && living.entity.entity_type == EntityType::ENDERMAN
-            && matches!(
-                kind,
-                pumpkin_data::damage::DamageType::ARROW
-                    | pumpkin_data::damage::DamageType::TRIDENT
-                    | pumpkin_data::damage::DamageType::THROWN
-            )
-        {
-            return false;
-        }
-        if living.entity.entity_type == EntityType::WOLF
-            && let Some(hit) = self.wolf_guard(amount, kind).await
-        {
-            return hit;
-        }
-        if living.entity.entity_type != EntityType::SHULKER {
-            return living.damage(amount, kind).await;
-        }
-        let closed = !self.shell.open.load(Relaxed);
-        if closed && kind == pumpkin_data::damage::DamageType::ARROW {
-            return false;
-        }
-        let damage = if closed {
-            amount * (1. - (20. - amount * 0.5).clamp(4., 20.) / 25.)
-        } else {
-            amount
-        };
-        let hit = living.damage(damage, kind).await;
-        if hit && living.health.load() < 15. && rand::random::<u8>() % 4 == 0 {
-            self.shell.escape.store(true, Relaxed);
-        }
-        hit
+        self.damage_with_breach(amount, kind, 0).await
     }
     fn get_entity(&self) -> &Entity {
         &self.living_entity.entity
@@ -515,5 +478,102 @@ pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
 impl MobEntity {
     pub async fn goal<T: Goal + 'static>(&self, goal: T) {
         self.goals.lock().await.push((Arc::new(goal), false));
+    }
+}
+
+impl MobEntity {
+    pub(super) async fn damage_with_breach(
+        &self,
+        amount: f32,
+        kind: pumpkin_data::damage::DamageType,
+        breach: u8,
+    ) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let living = &self.living_entity;
+        if living.entity.entity_type == EntityType::END_CRYSTAL {
+            return amount > 0. && living.health.swap(0.) > 0.;
+        }
+        if pumpkin_config::advanced_config().mob_ai.enderman_teleport
+            && living.entity.entity_type == EntityType::ENDERMAN
+            && matches!(
+                kind,
+                pumpkin_data::damage::DamageType::ARROW
+                    | pumpkin_data::damage::DamageType::TRIDENT
+                    | pumpkin_data::damage::DamageType::THROWN
+            )
+        {
+            return false;
+        }
+        if living.entity.entity_type == EntityType::WOLF
+            && let Some(hit) = self.wolf_guard(amount, kind).await
+        {
+            return hit;
+        }
+        let species = living.entity.entity_type;
+        let shulker = species == EntityType::SHULKER;
+        let closed = shulker && !self.shell.open.load(Relaxed);
+        if closed && kind == pumpkin_data::damage::DamageType::ARROW {
+            return false;
+        }
+        let Some(multiplier) = living.damage_multiplier(kind).await else {
+            return false;
+        };
+        if multiplier <= 0.0 {
+            return false;
+        }
+        let (defense, toughness) = if super::survival::bypasses_armor(kind) {
+            (0., 0.)
+        } else if closed {
+            (20., 0.)
+        } else if pumpkin_config::advanced_config()
+            .survival
+            .vanilla_armor_formula
+        {
+            self.worn_armor().await
+        } else {
+            (0., 0.)
+        };
+        // Compare raw hits first. Armor only applies to the excess during immunity.
+        let Some(raw) = living.damage_after_cooldown(amount) else {
+            return false;
+        };
+        let damage = super::survival::after_armor(raw, defense, toughness, breach) * multiplier;
+        let hit = living.apply_mitigated_damage(damage, kind).await;
+        if shulker && hit && living.health.load() < 15. && rand::random::<u8>() % 4 == 0 {
+            self.shell.escape.store(true, Relaxed);
+        }
+        hit
+    }
+
+    async fn worn_armor(&self) -> (f32, f32) {
+        use pumpkin_protocol::client::play::EquipmentSlot::{Chest, Feet, Head, Legs};
+        if self.living_entity.entity.entity_type == EntityType::HORSE {
+            // Read the equipped slot, not the last equipment packet sent to viewers.
+            let Some(storage) = self.ride.lock().await.storage.clone() else {
+                return (0., 0.);
+            };
+            let menu = storage.lock().await;
+            return match menu
+                .all_slots_ref()
+                .get(1)
+                .and_then(|s| *s)
+                .map(|s| s.item.registry_key)
+            {
+                Some("leather_horse_armor") => (3., 0.),
+                Some("iron_horse_armor") => (5., 0.),
+                Some("golden_horse_armor") => (7., 0.),
+                Some("diamond_horse_armor") => (11., 2.),
+                _ => (0., 0.),
+            };
+        }
+        let mut stats = (0., 0.);
+        for (slot, stack) in &self.natural_gear {
+            if matches!(slot, Feet | Legs | Chest | Head) {
+                let (armor, toughness) = super::survival::armor_stats(stack.item.registry_key);
+                stats.0 += armor;
+                stats.1 += toughness;
+            }
+        }
+        stats
     }
 }

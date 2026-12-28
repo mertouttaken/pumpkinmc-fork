@@ -403,7 +403,10 @@ impl World {
                 && !flags.contains(BlockFlags::SKIP_DROPS)
                 && let Some(item) = pumpkin_data::item::Item::from_registry_key(b.name)
             {
-                super::drop_stack(self, &pos, ItemStack::new(1, item)).await;
+                self.devices
+                    .pending
+                    .spill(self, pos, ItemStack::new(1, item))
+                    .await;
             }
             return;
         };
@@ -471,7 +474,7 @@ impl World {
             {
                 let mut stack = ItemStack::new(1, item);
                 crate::net::workstations::pack(&mut stack, 62, &items);
-                super::drop_stack(self, &pos, stack).await;
+                self.devices.pending.spill(self, pos, stack).await;
             }
             return;
         }
@@ -491,7 +494,7 @@ impl World {
             }
         }
         for item in items.into_iter().flatten() {
-            super::drop_stack(self, &pos, item).await;
+            self.devices.pending.spill(self, pos, item).await;
         }
     }
     pub async fn tick_hoppers(self: &Arc<Self>, limit: usize) {

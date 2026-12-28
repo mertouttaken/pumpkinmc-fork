@@ -24,28 +24,6 @@ pub(crate) mod redstone;
 pub(crate) mod sugar_cane;
 pub(crate) mod tnt;
 pub(crate) mod torches;
-/// The standard destroy with container removes the player forcibly from the container,
-/// drops items to the floor, and back to the player's inventory if the item stack is in movement.
-pub async fn standard_on_broken_with_container(
-    block: &Block,
-    player: &Player,
-    location: BlockPos,
-    server: &Server,
-) {
-    // TODO: drop all items and back to players inventory if in motion
-    if let Some(all_container_ids) = server.get_all_container_ids(location, block.clone()).await {
-        let mut open_containers = server.open_containers.write().await;
-        for individual_id in all_container_ids {
-            if let Some(container) = open_containers.get_mut(&u64::from(individual_id)) {
-                container.clear_all_slots().await;
-                player.open_container.store(None);
-                close_all_in_container(player, container).await;
-                container.clear_all_players();
-            }
-        }
-    }
-}
-
 /// The standard open container creates a new container if a container of the same block
 /// type does not exist at the selected block location. If a container of the same type exists, the player
 /// is added to the currently connected players to that container.
@@ -125,14 +103,6 @@ pub async fn standard_open_container_unique<C: Container + Default + 'static>(
         }
     }
     player.open_container(server, window_type).await;
-}
-
-pub async fn close_all_in_container(player: &Player, container: &OpenContainer) {
-    for id in container.all_player_ids() {
-        if let Some(remote_player) = player.world().await.get_player_by_id(id).await {
-            remote_player.close_container().await;
-        }
-    }
 }
 
 /// Each workstation has a private menu. Close each viewer outside the map lock

@@ -517,7 +517,7 @@ impl MobEntity {
             let mut menu = menu.lock().await;
             for slot in menu.all_slots() {
                 if let Some(s) = slot.take() {
-                    crate::block::drop_stack(&w, &e.block_pos.load(), s).await;
+                    w.devices.pending.spill(&w, e.block_pos.load(), s).await;
                 }
             }
         }

@@ -637,6 +637,11 @@ impl Player {
                     Some(self.position()),
                 )
                 .await
+        } else if armor_breach > 0
+            && let Some(mob) = victim.mob()
+        {
+            mob.damage_with_breach(damage as f32, DamageType::PLAYER_ATTACK, armor_breach)
+                .await
         } else {
             victim
                 .damage(damage as f32, DamageType::PLAYER_ATTACK)
@@ -941,11 +946,14 @@ impl Player {
                 && let Ok(mut pending) = self.recovered_inputs.try_lock()
                 && !pending.is_empty()
                 && let Ok(mut inventory) = self.inventory.try_lock()
-                && let Some(slot) = inventory.get_empty_slot_no_order()
-                && let Some(stack) = pending.pop()
+                && let Some(stack) = pending.last_mut()
+                && let Some(slot) = inventory.insert_returned(stack)
             {
+                if stack.item_count == 0 {
+                    pending.pop();
+                }
                 drop(pending);
-                self.update_single_slot(&mut inventory, slot, stack).await;
+                self.sync_inventory_slot(&mut inventory, slot).await;
             }
             self.increment_stat(
                 crate::net::progression::STAT_CUSTOM,
@@ -2330,7 +2338,7 @@ impl Player {
         .contains(&damage_type);
         let result = self
             .living_entity
-            .apply_player_damage(mitigated - absorbed, damage_type)
+            .apply_mitigated_damage(mitigated - absorbed, damage_type)
             .await;
         if result {
             if combat {

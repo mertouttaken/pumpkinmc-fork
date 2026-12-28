@@ -139,16 +139,15 @@ impl Player {
         Some((slot, inv.get_slot(slot).ok()?.clone()?))
     }
 
-    pub async fn return_stack(&self, stack: ItemStack) {
+    pub async fn return_stack(&self, mut stack: ItemStack) {
         let mut inv = self.inventory.lock().await;
-        if let Some(slot) = inv.get_empty_slot_no_order() {
-            self.update_single_slot(&mut inv, slot, stack).await;
-        } else {
-            drop(inv);
-            if !self.drop_inventory_stack(stack.clone()).await {
-                // A closing menu no longer owns the stack. Keep it with the player.
-                self.recovered_inputs.lock().await.push(stack);
-            }
+        while let Some(slot) = inv.insert_returned(&mut stack) {
+            self.sync_inventory_slot(&mut inv, slot).await;
+        }
+        drop(inv);
+        if stack.item_count > 0 && !self.drop_inventory_stack(stack.clone()).await {
+            // Only the unplaced remainder still belongs to the player.
+            self.recovered_inputs.lock().await.push(stack);
         }
     }
 

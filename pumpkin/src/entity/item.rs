@@ -226,7 +226,7 @@ impl EntityBase for ItemEntity {
                     if let Some(m) = cart.mob()
                         && let Some(storage) = m.ride.lock().await.storage.clone()
                     {
-                        cart_menu = Some((storage, Vec::new()));
+                        cart_menu = Some((storage, Some(cart.clone()), None));
                         break;
                     }
                 }
@@ -257,14 +257,44 @@ impl EntityBase for ItemEntity {
                         .open_containers
                         .read()
                         .await
-                        .values()
-                        .find(|v| {
+                        .iter()
+                        .find(|(_, v)| {
                             v.is_location(p) && v.get_block().is_some_and(|b| b.name == "hopper")
                         })
-                        .map(|v| (v.contents(), v.all_player_ids()))
+                        .map(|(&id, v)| (v.contents(), None, Some(id)))
                 };
-                if let Some((storage, players)) = menu {
+                if let Some((storage, cart, view_id)) = menu {
                     let mut menu = storage.lock().await;
+                    // Removal may have drained this menu while we waited. A
+                    // remover locks the registry or ride before the menu.
+                    // Never wait for that outer lock while holding the menu.
+                    let players = if let Some(cart) = cart {
+                        let Some(mob) = cart.mob() else {
+                            break;
+                        };
+                        let Ok(ride) = mob.ride.try_lock() else {
+                            break;
+                        };
+                        if !ride
+                            .storage
+                            .as_ref()
+                            .is_some_and(|s| Arc::ptr_eq(s, &storage))
+                        {
+                            break;
+                        }
+                        Vec::new()
+                    } else {
+                        let Ok(views) = world.open_containers.try_read() else {
+                            break;
+                        };
+                        let Some(view) = view_id.and_then(|id| views.get(&id)) else {
+                            break;
+                        };
+                        if !view.is_location(p) || !Arc::ptr_eq(&view.contents(), &storage) {
+                            break;
+                        }
+                        view.all_player_ids()
+                    };
                     let mut count = self.item_count.lock().await;
                     let mut stack = ItemStack::new(1, self.item.clone());
                     stack.patch = self.patch.clone();
@@ -313,6 +343,14 @@ impl EntityBase for ItemEntity {
                 .performance
                 .item_despawn_rate
         {
+            // A merge can reset the age while this tick waits on a hopper.
+            // Retire the count under the same lock used by every pickup.
+            let mut count = self.item_count.lock().await;
+            if *count == 0 || self.item_age.load(std::sync::atomic::Ordering::Relaxed) <= age {
+                return;
+            }
+            *count = 0;
+            drop(count);
             self.entity.remove().await;
         }
     }

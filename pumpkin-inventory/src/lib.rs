@@ -100,7 +100,7 @@ pub trait Container: Sync + Send {
         *self.all_slots_ref().get(self.crafting_output_slot()?)?
     }
 
-    fn recipe_used(&mut self) {}
+    fn recipe_used(&mut self, _overflow: &mut Vec<ItemStack>) {}
 }
 
 pub struct EmptyContainer;
@@ -203,25 +203,23 @@ pub fn combine_stacks(
         return;
     };
 
-    debug_assert!(carried_item.item.id == slot.item.id);
-    let max_size = carried_item.item.components.max_stack_size;
-
-    let carried_change = match mouse_click {
+    if carried_item != slot {
+        return;
+    }
+    let room = slot
+        .item
+        .components
+        .max_stack_size
+        .saturating_sub(slot.item_count);
+    let requested = match mouse_click {
         MouseClick::Left => carried_item.item_count,
         MouseClick::Right => 1,
     };
-
-    // TODO: Check for item stack max size here
-    if slot.item_count + carried_change <= max_size {
-        slot.item_count += carried_change;
-        carried_item.item_count -= carried_change;
-        if carried_item.item_count == 0 {
-            *carried_slot = None;
-        }
-    } else {
-        let left_over = slot.item_count + carried_change - max_size;
-        slot.item_count = max_size;
-        carried_item.item_count = left_over;
+    let moved = requested.min(room).min(carried_item.item_count);
+    slot.item_count += moved;
+    carried_item.item_count -= moved;
+    if carried_item.item_count == 0 {
+        *carried_slot = None;
     }
 }
 
@@ -312,10 +310,10 @@ impl<'a> Container for OptionallyCombinedContainer<'a, 'a> {
         }
     }
 
-    fn recipe_used(&mut self) {
+    fn recipe_used(&mut self, overflow: &mut Vec<ItemStack>) {
         match &mut self.container {
-            Some(container) => container.recipe_used(),
-            None => self.inventory.recipe_used(),
+            Some(container) => container.recipe_used(overflow),
+            None => self.inventory.recipe_used(overflow),
         }
     }
 }

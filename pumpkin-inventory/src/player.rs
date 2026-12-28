@@ -252,6 +252,31 @@ impl PlayerInventory {
         self.get_slot_filtered(&|item_stack| item_stack.is_none())
     }
 
+    /// Move as much as fits in one matching or empty storage slot. The caller
+    /// owns the remainder and synchronizes the changed slot before unlocking.
+    pub fn insert_returned(&mut self, remaining: &mut ItemStack) -> Option<usize> {
+        if remaining.item_count == 0 {
+            return None;
+        }
+        let max = remaining.item.components.max_stack_size.max(1);
+        let index = self
+            .items
+            .iter()
+            .position(|s| {
+                s.as_ref()
+                    .is_some_and(|v| v == remaining && v.item_count < max)
+            })
+            .or_else(|| self.items.iter().position(Option::is_none))?;
+        let target = self.items[index].get_or_insert_with(|| ItemStack {
+            item_count: 0,
+            ..remaining.clone()
+        });
+        let moved = remaining.item_count.min(max - target.item_count);
+        target.item_count += moved;
+        remaining.item_count -= moved;
+        Some(index + SLOT_INV_START)
+    }
+
     pub fn get_empty_slot_no_order(&self) -> Option<usize> {
         self.items
             .iter()
@@ -374,15 +399,9 @@ impl Container for PlayerInventory {
         self.crafting.iter().any(|s| s.is_some())
     }
 
-    fn recipe_used(&mut self) {
+    fn recipe_used(&mut self, overflow: &mut Vec<ItemStack>) {
         for slot in &mut self.crafting {
-            if let Some(s) = slot {
-                if s.item_count > 1 {
-                    s.item_count -= 1;
-                } else {
-                    *slot = None;
-                }
-            }
+            crate::crafting::consume_ingredient(slot, overflow);
         }
     }
     fn crafting_output_slot(&self) -> Option<usize> {

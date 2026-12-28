@@ -19,6 +19,7 @@ type Pos = [i32; 3];
 struct Candidate {
     record: SavedFurnace,
     partner: Option<(Pos, bool)>,
+    incomplete: bool,
 }
 
 fn invalid(reason: &str) -> io::Error {
@@ -38,6 +39,10 @@ mod components;
 
 // Never turn unsupported components into ordinary, stackable items.
 pub(super) fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack> {
+    // Do not silently reinterpret pre-component item data as a plain item.
+    if tag.get("tag").is_some() || tag.get("Count").is_some() {
+        return None;
+    }
     let name = tag.get_string("id")?;
     let item = Item::from_registry_key(name.strip_prefix("minecraft:").unwrap_or(name))?;
     let count = match tag.get("count") {
@@ -49,20 +54,34 @@ pub(super) fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack>
     }
     let mut result = ItemStack::new(count, item);
     if tag.get("components").is_some() {
-        for (key, value) in &tag.get_compound("components")?.child_tags {
-            match key.as_str() {
-                "minecraft:damage" => crate::entity::survival::set_item_damage(
-                    &mut result,
-                    value.extract_int()?.try_into().ok()?,
-                ),
-                "minecraft:unbreakable" => {
+        let components = &tag.get_compound("components")?.child_tags;
+        if components.len() > 67 {
+            return None;
+        }
+        let mut names = HashSet::new();
+        for (key, value) in components {
+            let key = key.strip_prefix("minecraft:").unwrap_or(key);
+            if key.starts_with("minecraft:") {
+                return None;
+            }
+            let name = key.strip_prefix('!').unwrap_or(key);
+            if !names.insert(name.strip_prefix("minecraft:").unwrap_or(name)) {
+                return None;
+            }
+            match key {
+                "damage" => {
+                    let mut payload = Vec::new();
+                    varint(&mut payload, value.extract_int()?.try_into().ok()?);
+                    result.patch.added.push((3, payload));
+                }
+                "unbreakable" => {
                     let data = value.extract_compound()?;
                     result.patch.added.push((
                         4,
                         vec![u8::from(data.get_bool("show_in_tooltip").unwrap_or(true))],
                     ));
                 }
-                "minecraft:enchantments" | "minecraft:stored_enchantments" => {
+                "enchantments" | "stored_enchantments" => {
                     let data = value.extract_compound()?;
                     let levels = &data.get_compound("levels")?.child_tags;
                     let mut payload = Vec::new();
@@ -70,12 +89,17 @@ pub(super) fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack>
                         return None;
                     }
                     varint(&mut payload, levels.len());
+                    let mut enchanted = HashSet::new();
                     for (name, level) in levels {
+                        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+                        if !enchanted.insert(name) {
+                            return None;
+                        }
                         varint(
                             &mut payload,
                             pumpkin_registry::SYNCED_REGISTRIES
                                 .enchantment
-                                .get_index_of(name.trim_start_matches("minecraft:"))?,
+                                .get_index_of(name)?,
                         );
                         let level = u8::try_from(level.extract_int()?).ok()?;
                         if level == 0 {
@@ -84,14 +108,10 @@ pub(super) fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack>
                         varint(&mut payload, level.into());
                     }
                     payload.push(u8::from(data.get_bool("show_in_tooltip").unwrap_or(true)));
-                    result.patch.added.push((
-                        if key == "minecraft:enchantments" {
-                            10
-                        } else {
-                            33
-                        },
-                        payload,
-                    ));
+                    result
+                        .patch
+                        .added
+                        .push((if key == "enchantments" { 10 } else { 33 }, payload));
                 }
                 _ => components::apply(&mut result, key, value, parent)?,
             }
@@ -102,6 +122,27 @@ pub(super) fn stack(tag: &NbtCompound, parent: Option<i32>) -> Option<ItemStack>
         || result.patch.removed.iter().any(|id| !unique.insert(*id))
     {
         return None;
+    }
+    // Nested stacks are covered by the outer slot. Check the same codec that
+    // will read menu packets and unpack stored containers before publishing.
+    if parent.is_none() && (!result.patch.added.is_empty() || !result.patch.removed.is_empty()) {
+        use pumpkin_protocol::{
+            codec::slot::Slot,
+            ser::{deserializer::Deserializer, serializer::Serializer},
+        };
+        use serde::{Deserialize, Serialize};
+        let mut bytes = Vec::new();
+        Slot::from(&result)
+            .serialize(&mut Serializer::new(&mut bytes))
+            .ok()?;
+        let mut input = bytes.as_slice();
+        let decoded = Slot::deserialize(&mut Deserializer::new(&mut input))
+            .ok()?
+            .to_stack()
+            .ok()??;
+        if !input.is_empty() || decoded != result || decoded.item_count != count {
+            return None;
+        }
     }
     Some(result)
 }
@@ -230,13 +271,29 @@ fn furnace_history(tag: &NbtCompound, block: &str) -> Option<BTreeMap<u16, u32>>
     Some(counts)
 }
 
-fn convert(tag: &NbtCompound, pos: Pos, block: &Block, state: u16) -> Option<Candidate> {
+// Diagnostics describe source slots only. Never use them as an import queue.
+#[derive(serde::Serialize)]
+struct ArchivedSlot {
+    pos: Pos,
+    slot: usize,
+    item: String,
+    components: Vec<String>,
+}
+
+fn convert(
+    tag: &NbtCompound,
+    pos: Pos,
+    block: &Block,
+    state: u16,
+    archived: &mut Vec<ArchivedSlot>,
+) -> Option<Candidate> {
     let name = block.name;
-    let id = tag.get_string("id")?.strip_prefix("minecraft:")?;
+    let id = tag.get_string("id")?;
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
     if id != name && !(id == "shulker_box" && name.ends_with("shulker_box")) {
         return None;
     }
-    if tag.get("LootTable").is_some() || tag.get("Lock").is_some() {
+    if tag.get("LootTable").is_some() || tag.get("Lock").is_some() || tag.get("lock").is_some() {
         return None;
     }
     let size = match name {
@@ -258,15 +315,41 @@ fn convert(tag: &NbtCompound, pos: Pos, block: &Block, state: u16) -> Option<Can
         cooking: None,
         brew: (0, 0, 0),
     };
-    for entry in tag.get_list("Items")? {
+    // Check slot ownership independently of conversion success. A duplicate
+    // must invalidate the layout even when its first item was unsupported.
+    let entries = tag.get_list("Items")?;
+    if entries.len() > size {
+        return None;
+    }
+    let mut seen = 0u32;
+    let mut rejected = false;
+    for entry in entries {
         let item = entry.extract_compound()?;
         let slot = usize::try_from(item.get_byte("Slot")?).ok()?;
-        if slot >= size || record.slots[slot].is_some() {
+        if slot >= size || seen & (1 << slot) != 0 {
             return None;
         }
-        let value = stack(item, None)?;
+        seen |= 1 << slot;
+        let Some(value) = stack(item, None) else {
+            rejected = true;
+            archived.push(ArchivedSlot {
+                pos,
+                slot,
+                item: item.get_string("id").cloned().unwrap_or_default(),
+                components: item
+                    .get_compound("components")
+                    .map(|c| c.child_tags.iter().map(|(k, _)| k.clone()).collect())
+                    .unwrap_or_default(),
+            });
+            continue;
+        };
         record.slots[slot] = Some((value.item.registry_key.into(), value.item_count));
         record.patches[slot] = value.patch;
+    }
+    // Never run a machine with missing fuel, ingredients or output. Wait
+    // until double chest pairing to decide whether any slots survived.
+    if rejected && size != 27 {
+        return None;
     }
     if name == "crafter" {
         for &slot in tag.get_int_array("disabled_slots").unwrap_or_default() {
@@ -333,7 +416,11 @@ fn convert(tag: &NbtCompound, pos: Pos, block: &Block, state: u16) -> Option<Can
             ));
         }
     }
-    Some(Candidate { record, partner })
+    Some(Candidate {
+        record,
+        partner,
+        incomplete: rejected,
+    })
 }
 
 fn collect(
@@ -343,6 +430,7 @@ fn collect(
     pending: &mut BTreeMap<Pos, Candidate>,
     interactive: &mut BTreeMap<Pos, (String, crate::block::interactive::Contents)>,
     seen: &mut HashSet<Pos>,
+    archived: &mut Vec<ArchivedSlot>,
 ) -> io::Result<()> {
     let root = Nbt::read(&mut NbtReadHelper::new(raw))
         .map_err(|e| invalid(&e.to_string()))?
@@ -405,7 +493,7 @@ fn collect(
             .ok_or_else(|| invalid("Missing block state"))?;
         let block = Block::from_state_id(state).ok_or_else(|| invalid("Unknown block state"))?;
         if has_items {
-            if let Some(candidate) = convert(tag, pos, &block, state) {
+            if let Some(candidate) = convert(tag, pos, &block, state, archived) {
                 pending.insert(pos, candidate);
             } else {
                 log::warn!("Unsupported inventory at {pos:?} retained only in the import archive");
@@ -447,15 +535,47 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
     let mut pending = BTreeMap::new();
     let mut interactive = BTreeMap::new();
     let mut seen = HashSet::new();
-    let mut regions = 0;
+    let mut archived = Vec::new();
     fs::create_dir_all(&archive)?;
+    // Freeze the source file set before the first sidecar write. A retry may
+    // have already published positions, so a changed set is not a fresh import.
+    let mut files = Vec::new();
     for entry in fs::read_dir(root.join("region"))? {
-        let entry = entry?;
-        let file = entry.file_name();
-        let name = file.to_string_lossy();
-        if !name.ends_with(".mca") {
-            continue;
+        let file = entry?.file_name();
+        if file.to_string_lossy().ends_with(".mca") {
+            files.push(
+                file.into_string()
+                    .map_err(|_| invalid("Invalid region name"))?,
+            );
         }
+    }
+    if files.is_empty() {
+        return Err(invalid("No Java region files to import"));
+    }
+    files.sort();
+    let manifest = archive.join("regions.json");
+    let resumed = manifest.try_exists()?;
+    if resumed {
+        if serde_json::from_slice::<Vec<String>>(&fs::read(&manifest)?)? != files {
+            return Err(invalid(
+                "Region file set changed during interrupted migration",
+            ));
+        }
+    } else {
+        for entry in fs::read_dir(&archive)? {
+            let file = entry?.file_name();
+            if file.to_string_lossy().ends_with(".mca")
+                && files
+                    .binary_search(&file.to_string_lossy().into_owned())
+                    .is_err()
+            {
+                return Err(invalid("Archived region missing from import source"));
+            }
+        }
+    }
+    let regions = files.len();
+    for file in &files {
+        let name = file.as_str();
         let parts: Vec<_> = name.split('.').collect();
         let ["r", x, z, "mca"] = parts.as_slice() else {
             return Err(invalid("Invalid region name"));
@@ -464,8 +584,8 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
             x.parse().map_err(|_| invalid("Invalid region X"))?,
             z.parse().map_err(|_| invalid("Invalid region Z"))?,
         );
-        let bytes = fs::read(entry.path())?;
-        let backup = archive.join(&file);
+        let bytes = fs::read(root.join("region").join(file))?;
+        let backup = archive.join(file);
         if backup.try_exists()? {
             if fs::read(&backup)? != bytes {
                 return Err(invalid("Region changed during interrupted migration"));
@@ -481,12 +601,9 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
                 &mut pending,
                 &mut interactive,
                 &mut seen,
+                &mut archived,
             )
         })?;
-        regions += 1;
-    }
-    if regions == 0 {
-        return Err(invalid("No Java region files to import"));
     }
     let before = records.len();
     for pos in pending.keys().copied().collect::<Vec<_>>() {
@@ -509,13 +626,24 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
                 log::warn!("Skipping incomplete or conflicting double chest at {pos:?}");
                 continue;
             }
+            let mate = &pending[&other];
+            if (candidate.incomplete || mate.incomplete)
+                && candidate
+                    .record
+                    .slots
+                    .iter()
+                    .chain(&mate.record.slots)
+                    .all(Option::is_none)
+            {
+                continue;
+            }
             let mut record = pending.remove(&pos).unwrap().record;
             let mate = pending.remove(&other).unwrap().record;
             record.second = Some(other);
             record.slots.extend(mate.slots);
             record.patches.extend(mate.patches);
             records.push(record);
-        } else {
+        } else if !candidate.incomplete || candidate.record.slots.iter().any(Option::is_some) {
             records.push(pending.remove(&pos).unwrap().record);
         }
     }
@@ -524,10 +652,25 @@ pub(super) fn run(root: &Path) -> io::Result<()> {
     // Validate through the actual loader before committing. A retry after publication
     // but before the receipt sees all published positions as already occupied.
     super::restore_records(records)?;
+    if !resumed {
+        write_bytes_atomic(&manifest, &serde_json::to_vec(&files)?)?;
+    }
+    archived.sort_by_key(|s| (s.pos, s.slot));
+    write_bytes_atomic(
+        &archive.join("archived-slots.json"),
+        &serde_json::to_vec(&archived)?,
+    )?;
+    if !archived.is_empty() {
+        log::warn!(
+            "{} unconverted Java item slots. See pumpkin-vanilla-1.21.4/archived-slots.json",
+            archived.len()
+        );
+    }
     write_bytes_atomic(&dest, &bytes)?;
     let interactive_added = crate::block::interactive::merge_imported_devices(root, interactive)?;
     let summary = serde_json::json!({
         "regions": regions,
+        "archived_slots": archived.len(),
         "source_inventories": seen.len(),
         "added": added,
         "interactive_added": interactive_added,

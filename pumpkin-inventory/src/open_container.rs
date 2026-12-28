@@ -262,16 +262,10 @@ impl Container for CraftingTable {
     fn slot_in_crafting_input_slots(&self, slot: &usize) -> bool {
         (Self::SLOT_INPUT_START..=Self::SLOT_INPUT_END).contains(slot)
     }
-    fn recipe_used(&mut self) {
-        self.input.iter_mut().flatten().for_each(|slot| {
-            if let Some(item) = slot {
-                if item.item_count > 1 {
-                    item.item_count -= 1;
-                } else {
-                    *slot = None;
-                }
-            }
-        })
+    fn recipe_used(&mut self, overflow: &mut Vec<ItemStack>) {
+        for slot in self.input.iter_mut().flatten() {
+            crate::crafting::consume_ingredient(slot, overflow);
+        }
     }
 }
 

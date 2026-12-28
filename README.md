@@ -123,7 +123,7 @@ To import existing Java 1.21.4 Anvil container & block-entity inventories on the
 PUMPKIN_IMPORT_VANILLA=1 cargo run --release -p pumpkin
 ```
 
-Leave `PUMPKIN_IMPORT_VANILLA` unset for normal operation once `pumpkin-vanilla-1.21.4/committed.json` has been written.
+Leave `PUMPKIN_IMPORT_VANILLA` unset for normal operation once `pumpkin-vanilla-1.21.4/committed.json` has been written. New imports retain compatible slots in mixed chests, barrels and placed shulker boxes. Inspect `pumpkin-vanilla-1.21.4/archived-slots.json` for failed item conversions. Keep the original regions and completion receipt together. See the [Java inventory import notes](docs/missing-vanilla-1.21.4.md#one-time-java-inventory-import).
 
 ---
 

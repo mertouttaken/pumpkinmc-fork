@@ -182,10 +182,163 @@ fn filtered(out: &mut Vec<u8>, tag: &Tag, limit: Option<usize>) -> Option<()> {
     Some(())
 }
 
+fn flag(data: &NbtCompound, name: &str, default: bool) -> Option<u8> {
+    match data.get(name) {
+        None => Some(default as u8),
+        Some(t) => match t.extract_byte()? {
+            0 => Some(0),
+            1 => Some(1),
+            _ => None,
+        },
+    }
+}
+
+fn identifier(out: &mut Vec<u8>, value: &str) -> Option<()> {
+    let (ns, path) = value.split_once(':').unwrap_or(("minecraft", value));
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b);
+    if ns.is_empty()
+        || path.is_empty()
+        || !ns.bytes().all(valid)
+        || !path.bytes().all(|b| b == b'/' || valid(b))
+    {
+        return None;
+    }
+    string(out, &format!("{ns}:{path}"), 32767)
+}
+
+fn profile(out: &mut Vec<u8>, tag: &Tag) -> Option<()> {
+    let data = tag.extract_compound();
+    let name = match data {
+        Some(d) if d.get("name").is_none() => None,
+        Some(d) => Some(d.get_string("name")?),
+        None => Some(tag.extract_string()?),
+    };
+    out.push(name.is_some() as u8);
+    if let Some(name) = name {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        string(out, name, 16)?;
+    }
+    let uuid = data.and_then(|d| d.get("id"));
+    out.push(uuid.is_some() as u8);
+    if let Some(uuid) = uuid {
+        let words = uuid.extract_int_array()?;
+        if words.len() != 4 {
+            return None;
+        }
+        for word in words {
+            out.extend(word.to_be_bytes());
+        }
+    }
+    let props = match data.and_then(|d| d.get("properties")) {
+        None => &[][..],
+        Some(t) => t.extract_list()?,
+    };
+    if props.len() > 16 {
+        return None;
+    }
+    varint(out, props.len());
+    for p in props {
+        let p = p.extract_compound()?;
+        string(out, p.get_string("name")?, 64)?;
+        string(out, p.get_string("value")?, 32767)?;
+        out.push(p.get("signature").is_some() as u8);
+        if let Some(s) = p.get("signature") {
+            string(out, s.extract_string()?, 1024)?;
+        }
+    }
+    Some(())
+}
+
+fn attributes(out: &mut Vec<u8>, tag: &Tag) -> Option<()> {
+    // Protocol 769 IDs follow the registry order in assets/attributes.json.
+    const ATTRIBUTES: [&str; 32] = [
+        "armor",
+        "armor_toughness",
+        "attack_damage",
+        "attack_knockback",
+        "attack_speed",
+        "block_break_speed",
+        "block_interaction_range",
+        "burning_time",
+        "explosion_knockback_resistance",
+        "entity_interaction_range",
+        "fall_damage_multiplier",
+        "flying_speed",
+        "follow_range",
+        "gravity",
+        "jump_strength",
+        "knockback_resistance",
+        "luck",
+        "max_absorption",
+        "max_health",
+        "mining_efficiency",
+        "movement_efficiency",
+        "movement_speed",
+        "oxygen_bonus",
+        "safe_fall_distance",
+        "scale",
+        "sneaking_speed",
+        "spawn_reinforcements",
+        "step_height",
+        "submerged_mining_speed",
+        "sweeping_damage_ratio",
+        "tempt_range",
+        "water_movement_efficiency",
+    ];
+    let (list, show) = if let Some(data) = tag.extract_compound() {
+        (
+            data.get_list("modifiers")?,
+            flag(data, "show_in_tooltip", true)?,
+        )
+    } else {
+        (tag.extract_list()?, 1)
+    };
+    if list.len() > 256 {
+        return None;
+    }
+    varint(out, list.len());
+    for m in list {
+        let m = m.extract_compound()?;
+        let key = vanilla(m.get_string("type")?);
+        varint(out, ATTRIBUTES.iter().position(|&k| k == key)?);
+        identifier(out, m.get_string("id")?)?;
+        let amount = m.get_double("amount")?;
+        if !amount.is_finite() {
+            return None;
+        }
+        out.extend(amount.to_be_bytes());
+        out.push(match m.get_string("operation")?.as_str() {
+            "add_value" => 0,
+            "add_multiplied_base" => 1,
+            "add_multiplied_total" => 2,
+            _ => return None,
+        });
+        let slot = match m.get("slot") {
+            None => "any",
+            Some(t) => t.extract_string()?.as_str(),
+        };
+        out.push(
+            [
+                "any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor",
+                "body",
+            ]
+            .iter()
+            .position(|&s| s == slot)? as u8,
+        );
+    }
+    out.push(show);
+    Some(())
+}
+
 pub(super) fn apply(item: &mut ItemStack, key: &str, tag: &Tag, parent: Option<i32>) -> Option<()> {
     let mut out = vec![];
     let key = vanilla(key);
     if let Some(removed) = key.strip_prefix('!') {
+        if !tag.extract_compound()?.child_tags.is_empty() {
+            return None;
+        }
         // Registry order for Java protocol 769.
         const TYPES: &str = "custom_data max_stack_size max_damage damage unbreakable custom_name item_name item_model lore rarity enchantments can_place_on can_break attribute_modifiers custom_model_data hide_additional_tooltip hide_tooltip repair_cost creative_slot_lock enchantment_glint_override intangible_projectile food consumable use_remainder use_cooldown damage_resistant tool enchantable equippable repairable glider tooltip_style death_protection stored_enchantments dyed_color map_color map_id map_decorations map_post_processing charged_projectiles bundle_contents potion_contents suspicious_stew_effects writable_book_content written_book_content trim debug_stick_state entity_data bucket_entity_data block_entity_data instrument ominous_bottle_amplifier jukebox_playable recipes lodestone_tracker firework_explosion fireworks profile note_block_sound banner_patterns base_color pot_decorations container block_state bees lock container_loot";
         item.patch.removed.push(
@@ -196,7 +349,74 @@ pub(super) fn apply(item: &mut ItemStack, key: &str, tag: &Tag, parent: Option<i
         return Some(());
     }
     let id = match key {
-        "custom_data" | "entity_data" | "bucket_entity_data" | "block_entity_data" => {
+        "profile" => {
+            profile(&mut out, tag)?;
+            57
+        }
+        "attribute_modifiers" => {
+            attributes(&mut out, tag)?;
+            13
+        }
+        "food" => {
+            let d = tag.extract_compound()?;
+            if d.child_tags
+                .iter()
+                .any(|(k, _)| !matches!(k.as_str(), "nutrition" | "saturation" | "can_always_eat"))
+            {
+                return None;
+            }
+            varint(&mut out, d.get_int("nutrition")?.try_into().ok()?);
+            let saturation = d.get_float("saturation")?;
+            if !saturation.is_finite() || saturation < 0. {
+                return None;
+            }
+            out.extend(saturation.to_be_bytes());
+            out.push(flag(d, "can_always_eat", false)?);
+            21
+        }
+        "use_cooldown" => {
+            let d = tag.extract_compound()?;
+            let seconds = d.get_float("seconds")?;
+            if !seconds.is_finite() || seconds <= 0. {
+                return None;
+            }
+            out.extend(seconds.to_be_bytes());
+            out.push(d.get("cooldown_group").is_some() as u8);
+            if let Some(t) = d.get("cooldown_group") {
+                identifier(&mut out, t.extract_string()?)?;
+            }
+            24
+        }
+        "damage_resistant" => {
+            identifier(
+                &mut out,
+                tag.extract_compound()?
+                    .get_string("types")?
+                    .strip_prefix('#')?,
+            )?;
+            25
+        }
+        "enchantable" => {
+            let value = tag.extract_compound()?.get_int("value")?;
+            if value <= 0 {
+                return None;
+            }
+            varint(&mut out, value as usize);
+            27
+        }
+        "jukebox_playable" => {
+            let d = tag.extract_compound()?;
+            let name = vanilla(d.get_string("song")?);
+            pumpkin_registry::SYNCED_REGISTRIES
+                .jukebox_song
+                .get_index_of(name)?;
+            out.push(0); // Resource key, not an inline holder.
+            identifier(&mut out, name)?;
+            out.push(flag(d, "show_in_tooltip", true)?);
+            52
+        }
+        "custom_data" | "debug_stick_state" | "entity_data" | "bucket_entity_data"
+        | "block_entity_data" => {
             tag.extract_compound()?;
             tag.serialize(&mut WriteAdaptor::new(&mut out)).ok()?;
             if out.len() > 65536 {
@@ -204,6 +424,7 @@ pub(super) fn apply(item: &mut ItemStack, key: &str, tag: &Tag, parent: Option<i
             }
             match key {
                 "custom_data" => 0,
+                "debug_stick_state" => 46,
                 "entity_data" => 47,
                 "bucket_entity_data" => 48,
                 _ => 49,

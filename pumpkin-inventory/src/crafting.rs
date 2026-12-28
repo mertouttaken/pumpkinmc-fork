@@ -7,6 +7,35 @@ use pumpkin_util::registry::{RegistryEntryList, TagType};
 use pumpkin_world::item::ItemStack;
 use rayon::prelude::*;
 
+/// Consume a single ingredient only after its result has a destination.
+/// Empty containers stay in the grid when possible. If ingredients are
+/// stacked, the caller must deliver the extra containers separately.
+pub fn consume_ingredient(slot: &mut Option<ItemStack>, overflow: &mut Vec<ItemStack>) {
+    let Some(stack) = slot else {
+        return;
+    };
+    let remainder = match stack.item.registry_key {
+        "water_bucket" | "lava_bucket" | "milk_bucket" => Some(Item::BUCKET),
+        "honey_bottle" | "potion" => Some(Item::GLASS_BOTTLE),
+        _ => None,
+    };
+    if stack.item_count <= 1 {
+        *slot = remainder.map(|item| ItemStack::new(1, item));
+    } else {
+        stack.item_count -= 1;
+        if let Some(item) = remainder {
+            if let Some(last) = overflow.last_mut()
+                && last.item.id == item.id
+                && last.item_count < item.components.max_stack_size
+            {
+                last.item_count += 1;
+            } else {
+                overflow.push(ItemStack::new(1, item));
+            }
+        }
+    }
+}
+
 #[inline(always)]
 fn check_ingredient_type(ingredient_type: &TagType, input: &ItemStack) -> bool {
     match ingredient_type {
