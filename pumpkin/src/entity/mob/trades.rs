@@ -460,6 +460,7 @@ fn rows(profession:Profession,level:u8)-> &'static [Row] {
 #[derive(Clone)]
 pub(crate) struct Trade {
     pub base: u8,
+    pub special_price: i32,
     pub cost: ItemStack,
     pub second: Option<ItemStack>,
     pub result: ItemStack,
@@ -470,8 +471,18 @@ pub(crate) struct Trade {
 }
 
 impl Trade {
+    pub fn price_for(&mut self, reputation: u16) {
+        self.special_price = -((f32::from(reputation) * self.multiplier).floor() as i32);
+        let extra =
+            (f32::from(self.base) * self.demand.max(0) as f32 * self.multiplier).floor() as i32;
+        let price = i32::from(self.base).saturating_add(extra) + self.special_price;
+        self.cost.item_count =
+            price.clamp(1, i32::from(self.cost.item.components.max_stack_size)) as u8;
+    }
+
     pub fn same_as(&self, other: &Self) -> bool {
         self.base == other.base
+            && self.special_price == other.special_price
             && self.multiplier == other.multiplier
             && self.cost == other.cost
             && self.cost.item_count == other.cost.item_count
@@ -543,19 +554,15 @@ fn make(row: &Row, seed: u64, demand: i32) -> Option<Trade> {
         }
     }
     let item = Item::from_registry_key(first)?;
-    let extra = (f32::from(base) * demand.max(0) as f32 * multiplier).floor() as u8;
-    let cost = ItemStack::new(
-        base.saturating_add(extra)
-            .clamp(1, item.components.max_stack_size),
-        item,
-    );
+    let cost = ItemStack::new(base, item);
     let second = if count == 0 {
         None
     } else {
         Some(ItemStack::new(count, Item::from_registry_key(second)?))
     };
-    Some(Trade {
+    let mut trade = Trade {
         base,
+        special_price: 0,
         cost,
         second,
         result,
@@ -567,7 +574,9 @@ fn make(row: &Row, seed: u64, demand: i32) -> Option<Trade> {
         xp,
         demand,
         multiplier,
-    })
+    };
+    trade.price_for(0);
+    Some(trade)
 }
 
 impl Profession {
@@ -589,10 +598,5 @@ impl Profession {
             }
         }
         offers
-    }
-    pub(crate) fn offer_count(self, level: u8) -> usize {
-        (1..=level.min(5))
-            .map(|tier| rows(self, tier).len().min(2))
-            .sum()
     }
 }

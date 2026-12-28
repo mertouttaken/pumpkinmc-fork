@@ -1452,14 +1452,16 @@ impl Player {
         next: u16,
         result: Item,
     ) -> bool {
-        let creative = self.gamemode.load() == GameMode::Creative;
-        if expected == next || !self.consume_one(slot, held, None).await {
+        if expected == next {
             return false;
         }
+        let Some(paid) = self.debit_one(slot, held, None).await else {
+            return false;
+        };
         let changed = world
             .replace_block_state(&pos, expected, next, BlockFlags::NOTIFY_ALL)
             .await;
-        if !creative {
+        if paid {
             let mut item = if changed {
                 ItemStack::new(1, result)
             } else {
@@ -1497,7 +1499,6 @@ impl Player {
         }
 
         let location = use_item_on.location;
-        let mut should_try_decrement = false;
 
         if !self.can_interact_with_block_at(&location, 1.0) {
             // TODO: maybe log?
@@ -1558,6 +1559,15 @@ impl Player {
             && let Some(s) = held_item.as_ref()
             && let Some(kind) = entity_from_egg(s.item.id)
         {
+            // Spawners store only a species. Do not strip custom entity data.
+            if kind.resource_name == "phantom"
+                || s.patch
+                    .added
+                    .iter()
+                    .any(|(key, _)| matches!(key, 5 | 47..=49 | 62))
+            {
+                return Ok(());
+            }
             let ev =
                 crate::plugin::emit(crate::plugin::gameplay::PlayerSetSpawnerTypeWithEggEvent {
                     player_id: self.gameprofile.id,
@@ -1569,6 +1579,20 @@ impl Player {
             if !ev.cancelled && self.consume_one(slot_id, s, None).await {
                 world.configure_spawner(location, kind).await;
             }
+            return Ok(());
+        }
+        if sneaking
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+            && let Some(stack) = held_item
+                .as_ref()
+                .filter(|s| s.item.id == Item::BONE_MEAL.id)
+            && self
+                .fertilize(world, &block, location, slot_id, stack)
+                .await
+        {
             return Ok(());
         }
         if !sneaking || held_item.is_none() {
@@ -1672,12 +1696,18 @@ impl Player {
             }
             return Ok(());
         };
-        if !sneaking {
-            server
+        if (!sneaking || stack.item.registry_key.ends_with("_hoe"))
+            && server
                 .item_registry
-                .use_on_block(&stack.item, self, location, &face, &block, server)
-                .await;
-
+                .try_use_on_block(&stack.item, self, location, &face, &block, server)
+                .await
+        {
+            if stack.item.registry_key.ends_with("_hoe") {
+                self.wear(slot_id, &stack).await;
+            }
+            return Ok(());
+        }
+        if !sneaking {
             let action_result = server
                 .block_registry
                 .use_with_item(&block, self, location, &stack.item, server, world)
@@ -1785,6 +1815,128 @@ impl Player {
                 return Ok(());
             }
         }
+        if stack.item.id == Item::POWDER_SNOW_BUCKET.id
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+            && stack
+                .patch
+                .added
+                .iter()
+                .all(|(k, _)| !matches!(k, 47..=49 | 62))
+        {
+            let target = if world
+                .get_block_state(&location)
+                .await
+                .is_ok_and(|s| s.replaceable)
+            {
+                location
+            } else {
+                location.offset(face.to_offset())
+            };
+            if (-64..320).contains(&target.0.y)
+                && world.worldborder.lock().await.contains_block(&target)
+                && let Ok(target_state) = world.get_block_state(&target).await
+                && (target_state.air || target_state.replaceable)
+                && self
+                    .exchange_bucket(
+                        world,
+                        slot_id,
+                        &stack,
+                        target,
+                        target_state.id,
+                        Block::POWDER_SNOW.default_state_id,
+                        Item::BUCKET,
+                    )
+                    .await
+            {
+                world
+                    .play_block_sound(
+                        Sound::ItemBucketEmptyPowderSnow,
+                        SoundCategory::Blocks,
+                        target,
+                    )
+                    .await;
+                return Ok(());
+            }
+        }
+        if let Some(aquatic_name) = stack
+            .item
+            .registry_key
+            .strip_suffix("_bucket")
+            .filter(|n| mob::spawn_data::aquatic(n))
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            let target = if world
+                .get_block_state(&location)
+                .await
+                .is_ok_and(|s| s.replaceable)
+            {
+                location
+            } else {
+                location.offset(face.to_offset())
+            };
+            if (-64..320).contains(&target.0.y)
+                && world.worldborder.lock().await.contains_block(&target)
+                && let Ok(target_state) = world.get_block_state(&target).await
+                && (target_state.air || target_state.replaceable || target_state.is_liquid)
+                && let Some(kind) = EntityType::from_name(aquatic_name)
+            {
+                let center = Vector3::new(
+                    f64::from(target.0.x) + 0.5,
+                    f64::from(target.0.y),
+                    f64::from(target.0.z) + 0.5,
+                );
+                let Some(spawned) =
+                    mob::spawn_data::from_item(world, kind, center, &stack, true).await
+                else {
+                    return Ok(());
+                };
+                let yaw = wrap_degrees(rand::random::<f32>() * 360.0) % 360.0;
+                spawned.get_entity().set_rotation(yaw, 0.0);
+                let Some(paid) = self.debit_one(slot_id, &stack, None).await else {
+                    return Ok(());
+                };
+                if !world
+                    .place_aquatic_bucket(&target, target_state.id, spawned)
+                    .await
+                {
+                    if paid {
+                        self.refund_placement(slot_id, &stack).await;
+                    }
+                    return Ok(());
+                }
+                if paid {
+                    let empty = ItemStack::new(1, Item::BUCKET);
+                    let mut inv = self.inventory.lock().await;
+                    if inv.get_slot(slot_id).is_ok_and(|s| s.is_none()) {
+                        self.update_single_slot(&mut inv, slot_id, empty).await;
+                    } else if let Ok(Some(existing)) = inv.get_slot(slot_id)
+                        && *existing == empty
+                        && existing.item_count < existing.item.components.max_stack_size
+                    {
+                        existing.item_count += 1;
+                        self.sync_inventory_slot(&mut inv, slot_id).await;
+                    } else {
+                        drop(inv);
+                        self.return_stack(empty).await;
+                    }
+                }
+                let sound = match aquatic_name {
+                    "axolotl" => Sound::ItemBucketEmptyAxolotl,
+                    "tadpole" => Sound::ItemBucketEmptyTadpole,
+                    _ => Sound::ItemBucketEmptyFish,
+                };
+                world
+                    .play_block_sound(sound, SoundCategory::Blocks, target)
+                    .await;
+                return Ok(());
+            }
+        }
         if stack.item.id == Item::BUCKET.id
             && matches!(
                 self.gamemode.load(),
@@ -1824,6 +1976,10 @@ impl Player {
                         Some((Item::WATER_BUCKET, Sound::ItemBucketFill))
                     } else if b.id == Block::LAVA.id && s.id == Block::LAVA.default_state_id {
                         Some((Item::LAVA_BUCKET, Sound::ItemBucketFillLava))
+                    } else if b.id == Block::POWDER_SNOW.id
+                        && s.id == Block::POWDER_SNOW.default_state_id
+                    {
+                        Some((Item::POWDER_SNOW_BUCKET, Sound::ItemBucketFillPowderSnow))
                     } else {
                         None
                     };
@@ -1877,7 +2033,7 @@ impl Player {
                 }
             }
             if self.gamemode.load() != GameMode::Adventure
-                && self.consume_one(slot_id, &stack, None).await
+                && let Some(paid) = self.debit_one(slot_id, &stack, None).await
             {
                 let stand = mob::from_type(
                     EntityType::ARMOR_STAND,
@@ -1888,31 +2044,33 @@ impl Player {
                 stand
                     .get_entity()
                     .set_rotation(entity.yaw.load() + 180., 0.);
-                world.spawn_entity(stand).await;
+                if !world.spawn_entity(stand).await && paid {
+                    self.refund_placement(slot_id, &stack).await;
+                }
             }
             return Ok(());
         }
         // Check if the item is a block, because not every item can be placed :D
         if let Some(block) = get_block_by_item(stack.item.id) {
-            should_try_decrement = self
-                .run_is_block_place(
-                    block.clone(),
-                    server,
-                    use_item_on,
-                    location,
-                    &face,
-                    slot_id,
-                    &stack,
-                )
-                .await?;
-        }
-        // Check if the item is a spawn egg
-        if let Some(entity) = entity_from_egg(stack.item.id) {
-            should_try_decrement = self.spawn_entity_from_egg(entity, location, &face).await;
-        };
-
-        if should_try_decrement && !self.consume_one(slot_id, &stack, None).await {
-            self.send_inventory().await;
+            self.run_is_block_place(
+                block.clone(),
+                server,
+                use_item_on,
+                location,
+                &face,
+                slot_id,
+                &stack,
+            )
+            .await?;
+        } else if let Some(entity) = entity_from_egg(stack.item.id)
+            && self.gamemode.load() != GameMode::Adventure
+            && let Some(paid) = self.debit_one(slot_id, &stack, None).await
+            && !self
+                .spawn_entity_from_egg(entity, location, &face, &stack)
+                .await
+            && paid
+        {
+            self.refund_placement(slot_id, &stack).await;
         }
 
         Ok(())
@@ -2152,6 +2310,7 @@ impl Player {
 
     pub(crate) async fn checkpoint_items(&self) -> Vec<ItemStack> {
         let mut items: Vec<_> = self.carried_item.lock().await.clone().into_iter().collect();
+        items.extend(self.recovered_inputs.lock().await.iter().cloned());
         if let Some(id) = self.open_container.load() {
             let world = self.world().await;
             let views = world.open_containers.read().await;
@@ -2295,8 +2454,16 @@ impl Player {
         entity_type: EntityType,
         location: BlockPos,
         face: &BlockDirection,
+        stack: &ItemStack,
     ) -> bool {
         let world_pos = BlockPos(location.0 + face.to_offset());
+        if !(-64..320).contains(&world_pos.0.y) {
+            return false;
+        }
+        let world = self.world().await;
+        if !world.worldborder.lock().await.contains_block(&world_pos) {
+            return false;
+        }
         // Align the position like Vanilla does
         let pos = Vector3::new(
             f64::from(world_pos.0.x) + 0.5,
@@ -2306,20 +2473,19 @@ impl Player {
         // Create rotation like Vanilla
         let yaw = wrap_degrees(rand::random::<f32>() * 360.0) % 360.0;
 
-        let world = self.world().await;
-        // Create a new mob and UUID based on the spawn egg id
+        // Create a new mob and UUID based on the spawn egg id and validated item NBT
         let Some(kind) = EntityType::from_raw(entity_type.id) else {
             return false;
         };
-        let mob = mob::from_type(kind, pos, &world).await;
+        let Some(mob) = mob::spawn_data::from_item(&world, kind, pos, stack, false).await else {
+            return false;
+        };
 
         // Set the rotation
         mob.get_entity().set_rotation(yaw, 0.0);
 
         // Broadcast the new mob to all players
         world.spawn_entity(mob).await
-
-        // TODO: send/configure additional commands/data based on the type of entity (horse, slime, etc)
     }
 
     fn get_player_direction(&self) -> HorizontalFacing {
@@ -2335,7 +2501,7 @@ impl Player {
     }
 
     const WORLD_LOWEST_Y: i8 = -64;
-    const WORLD_MAX_Y: u16 = 384;
+    const WORLD_MAX_Y: u16 = 320;
 
     #[allow(clippy::too_many_lines)]
     async fn run_is_block_place(
@@ -2347,13 +2513,12 @@ impl Player {
         face: &BlockDirection,
         slot_id: usize,
         stack: &ItemStack,
-    ) -> Result<bool, Box<dyn PumpkinError>> {
+    ) -> Result<(), Box<dyn PumpkinError>> {
         let entity = &self.living_entity.entity;
         let world = &entity.world.read().await.clone();
 
         let clicked_block_pos = BlockPos(location.0);
         let clicked_block_state = world.get_block_state(&clicked_block_pos).await?;
-        let _clicked_block = world.get_block(&clicked_block_pos).await?;
 
         // Check if the block is under the world
         if location.0.y + face.to_offset().y < i32::from(Self::WORLD_LOWEST_Y) {
@@ -2381,22 +2546,12 @@ impl Player {
             _ => {}
         }
 
-        // TODO: Implement this
-        let updateable = false;
-
-        let (final_block_pos, final_face) = if updateable {
-            (clicked_block_pos, face)
-        } else {
-            let block_pos = BlockPos(location.0 + face.to_offset());
-            //let previous_block = world.get_block(&block_pos).await?;
-            let previous_block_state = world.get_block_state(&block_pos).await?;
-
-            if !previous_block_state.replaceable && !updateable {
-                return Ok(false);
-            }
-
-            (block_pos, &face.opposite())
-        };
+        let final_block_pos = location.offset(face.to_offset());
+        let final_face = &face.opposite();
+        let current = world.get_block_state(&final_block_pos).await?;
+        if !current.replaceable {
+            return Ok(());
+        }
 
         let new_state = server
             .block_registry
@@ -2408,11 +2563,25 @@ impl Player {
                 &final_block_pos,
                 &use_item_on,
                 &self.get_player_direction(),
-                !(clicked_block_state.replaceable || updateable),
+                !clicked_block_state.replaceable,
             )
             .await;
 
-        let new_state = if block.name == "dragon_head" || block.name == "dragon_wall_head" {
+        let new_state = if block.name == "cocoa" {
+            if matches!(face, BlockDirection::Up | BlockDirection::Down)
+                || !world
+                    .get_block(&location)
+                    .await
+                    .is_ok_and(|b| crate::block::blocks::crops::cocoa_support(&b))
+            {
+                return Ok(());
+            }
+            crate::block::fixtures::state(
+                &block,
+                new_state,
+                &[("facing", &format!("{final_face:?}").to_lowercase())],
+            )
+        } else if block.name == "dragon_head" || block.name == "dragon_wall_head" {
             let rotation = ((entity.yaw.load() / 22.5).round() as i32 + 8).rem_euclid(16);
             if !matches!(face, BlockDirection::Up | BlockDirection::Down) {
                 crate::block::fixtures::state(
@@ -2459,7 +2628,7 @@ impl Player {
         )
         .await
         else {
-            return Ok(false);
+            return Ok(());
         };
         // At this point, we must have the new block state.
         let shapes = get_block_collision_shapes(new_state).unwrap_or_default();
@@ -2484,7 +2653,7 @@ impl Player {
             let Some((new_state, mut contents)) =
                 crate::block::interactive::Contents::placed(block.name, new_state, stack)
             else {
-                return Ok(false);
+                return Ok(());
             };
             let is_shulker = block.name.ends_with("shulker_box");
             let has_inventory = crate::block::storage::container_slot_limit(block.name).is_some();
@@ -2492,7 +2661,7 @@ impl Player {
                 && stack.patch.added.iter().any(|(id, _)| *id == 62)
             {
                 let Some(items) = crate::net::workstations::unpack(stack, 62, limit) else {
-                    return Ok(false);
+                    return Ok(());
                 };
                 if is_shulker
                     && items
@@ -2500,70 +2669,83 @@ impl Player {
                         .flatten()
                         .any(|item| item.item.registry_key.ends_with("shulker_box"))
                 {
-                    return Ok(false);
+                    return Ok(());
                 }
                 contents.stage_slots(items);
             }
-            let reserved = if contents.has_data() || is_shulker {
-                let current = world.get_block_state(&final_block_pos).await?;
-                if !current.replaceable || !self.consume_one(slot_id, stack, None).await {
-                    return Ok(false);
+            let reserved = contents.has_data() || is_shulker;
+            if current.id == new_state {
+                return Ok(());
+            }
+            let door = block.name.ends_with("_door");
+            let extra = if door {
+                if final_block_pos.0.y >= i32::from(Self::WORLD_MAX_Y) - 1 {
+                    return Ok(());
                 }
-                let placed = if contents.has_data() {
-                    world
-                        .place_with_contents(&final_block_pos, new_state, current.id, contents)
-                        .await
-                } else {
-                    world
-                        .replace_block_state(
-                            &final_block_pos,
-                            current.id,
-                            new_state,
-                            BlockFlags::NOTIFY_ALL,
-                        )
-                        .await
-                };
-                if !placed {
-                    if self.gamemode.load() != GameMode::Creative {
-                        self.return_stack(ItemStack {
-                            item_count: 1,
-                            ..stack.clone()
-                        })
-                        .await;
-                    }
-                    return Ok(false);
+                Some((
+                    final_block_pos.up(),
+                    crate::block::fixtures::state(&block, new_state, &[("half", "upper")]),
+                ))
+            } else {
+                extra
+            };
+            let paired = if let Some((other, next)) = extra {
+                let old = world.get_block_state(&other).await?;
+                if !old.replaceable || contents.has_data() {
+                    return Ok(());
                 }
-                if block.name == "decorated_pot" {
-                    world.show_pot(final_block_pos).await;
-                }
-                true
+                Some((other, old.id, next))
+            } else {
+                None
+            };
+            let Some(paid) = self.debit_one(slot_id, stack, None).await else {
+                self.send_inventory().await;
+                return Ok(());
+            };
+            let placed = if let Some((other, old, next)) = paired {
+                world
+                    .commit_block_group(
+                        &std::collections::HashMap::from([
+                            (final_block_pos, current.id),
+                            (other, old),
+                        ]),
+                        &[(final_block_pos, new_state), (other, next)],
+                        if door {
+                            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                        } else {
+                            BlockFlags::NOTIFY_ALL
+                        },
+                    )
+                    .await
+            } else if contents.has_data() {
+                world
+                    .place_with_contents(&final_block_pos, new_state, current.id, contents)
+                    .await
             } else {
                 world
-                    .set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL)
-                    .await;
-                false
+                    .replace_block_state(
+                        &final_block_pos,
+                        current.id,
+                        new_state,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
             };
+            if !placed {
+                if paid {
+                    self.refund_placement(slot_id, stack).await;
+                }
+                return Ok(());
+            }
+            if block.name == "decorated_pot" {
+                world.show_pot(final_block_pos).await;
+            }
             if block.name == "spawner"
                 && let Some(kind) = crate::block::spawner::placed_kind(stack)
             {
                 world.configure_spawner(final_block_pos, kind).await;
             }
 
-            if block.name == "daylight_detector" {
-                crate::block::blocks::redstone::plates::daylight(
-                    world,
-                    &block,
-                    final_block_pos,
-                    new_state,
-                    false,
-                )
-                .await;
-            }
-            if let Some((pos, id)) = extra {
-                world
-                    .set_block_state(&pos, id, BlockFlags::NOTIFY_ALL)
-                    .await;
-            }
             if has_inventory
                 && (reserved || matches!(block.name, "hopper" | "chest" | "trapped_chest"))
             {
@@ -2573,11 +2755,8 @@ impl Player {
                 }
             }
             self.send_sign_packet(block, final_block_pos, face).await;
-            // Already consumed above when reserved; otherwise let handle_use_item_on decrement once.
-            return Ok(!reserved);
         }
-
-        Ok(false)
+        Ok(())
     }
 
     /// Checks if the block placed was a sign, then opens a dialog.

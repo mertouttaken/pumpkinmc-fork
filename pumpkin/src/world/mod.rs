@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod block_group;
 mod bubbles;
 pub mod chunker;
 pub mod explosion;
@@ -189,6 +190,19 @@ pub struct World {
     // TODO: entities
 }
 
+struct BlockChange {
+    position: BlockPos,
+    old: u16,
+    new: u16,
+    released: Option<crate::block::interactive::Contents>,
+    paired: Option<BlockPos>,
+}
+
+enum Placement {
+    Contents(crate::block::interactive::Contents),
+    AquaticMob(Arc<dyn EntityBase>),
+}
+
 impl World {
     #[must_use]
     pub fn load(
@@ -208,8 +222,10 @@ impl World {
         });
         let admin =
             crate::net::world_admin::WorldAdminState::load(&world_path).unwrap_or_else(|err| {
-                log::error!("Cannot load world admin state: {err}");
-                crate::net::world_admin::WorldAdminState::default()
+                log::error!(
+                    "Cannot load world admin state, refusing overwrites until restart: {err}"
+                );
+                crate::net::world_admin::WorldAdminState::failed()
             });
         let rules = gamerules::GameRules::load(&world_path).unwrap_or_else(|err| {
             log::error!("Cannot load gamerules: {err}");
@@ -1052,31 +1068,40 @@ impl World {
             let chunk_guard = chunk.read().await;
             if let pumpkin_world::chunk::ChunkBlocks::Subchunks(subchunks) = &chunk_guard.blocks {
                 for (section_idx, subchunk) in subchunks.iter().enumerate() {
-                    if let pumpkin_world::chunk::SubchunkBlocks::Heterogeneous(blocks) = subchunk {
-                        let base_y = (section_idx as i32) * 16 - 64;
-                        for _ in 0..samples {
-                            let idx = next_block_idx();
-                            let state_id = blocks[idx];
-                            if state_id == 0 {
-                                continue;
+                    if matches!(
+                        subchunk,
+                        pumpkin_world::chunk::SubchunkBlocks::Homogeneous(0)
+                    ) {
+                        continue;
+                    }
+                    let base_y = (section_idx as i32) * 16 - 64;
+                    for _ in 0..samples {
+                        let idx = next_block_idx();
+                        let state_id = match subchunk {
+                            pumpkin_world::chunk::SubchunkBlocks::Homogeneous(s) => *s,
+                            pumpkin_world::chunk::SubchunkBlocks::Heterogeneous(blocks) => {
+                                blocks[idx]
                             }
-                            if let Some(block) = Block::from_state_id(state_id)
-                                && (block.name.contains("copper")
-                                    || matches!(block.name, "bee_nest" | "beehive" | "conduit")
-                                    || self.block_registry.get_pumpkin_block(&block).is_some())
-                            {
-                                let x = (idx & 0xF) as i32;
-                                let z = ((idx >> 4) & 0xF) as i32;
-                                let y = ((idx >> 8) & 0xF) as i32;
-                                to_tick.push((
-                                    BlockPos::new(
-                                        chunk_pos.x * 16 + x,
-                                        base_y + y,
-                                        chunk_pos.z * 16 + z,
-                                    ),
-                                    block,
-                                ));
-                            }
+                        };
+                        if state_id == 0 {
+                            continue;
+                        }
+                        if let Some(block) = Block::from_state_id(state_id)
+                            && (block.name.contains("copper")
+                                || matches!(block.name, "bee_nest" | "beehive" | "conduit")
+                                || self.block_registry.get_pumpkin_block(&block).is_some())
+                        {
+                            let x = (idx & 0xF) as i32;
+                            let z = ((idx >> 4) & 0xF) as i32;
+                            let y = ((idx >> 8) & 0xF) as i32;
+                            to_tick.push((
+                                BlockPos::new(
+                                    chunk_pos.x * 16 + x,
+                                    base_y + y,
+                                    chunk_pos.z * 16 + z,
+                                ),
+                                block,
+                            ));
                         }
                     }
                 }
@@ -2281,7 +2306,13 @@ impl World {
     pub(crate) async fn publish_spawn(&self, entity: &dyn EntityBase) {
         let players: Vec<_> = self.players.read().await.values().cloned().collect();
         for p in players {
-            crate::entity::tracker::watch(entity, &p, false).await;
+            crate::entity::tracker::watch(
+                entity,
+                &p,
+                entity.get_entity().item_traits.get().is_some()
+                    || entity.get_entity().entity_type.resource_name == "command_block_minecart",
+            )
+            .await;
         }
     }
     pub async fn remove_entity(&self, entity: &Entity) {
@@ -2291,10 +2322,17 @@ impl World {
             .await
             .remove(&entity.entity_uuid)
             .is_some()
-            && entity.entity_type.resource_name == "hopper_minecart"
         {
-            self.hopper_minecart_count
-                .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            if entity.entity_type.resource_name == "hopper_minecart" {
+                self.hopper_minecart_count
+                    .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            } else if entity.entity_type.resource_name == "command_block_minecart" {
+                self.admin
+                    .write()
+                    .await
+                    .command_minecarts
+                    .remove(&entity.entity_uuid);
+            }
         }
         entity.release_leash(None).await;
         entity.forget_all().await;
@@ -2345,21 +2383,42 @@ impl World {
             next,
             BlockFlags::NOTIFY_ALL,
             Some(expected),
-            Some(placed),
+            Some(Placement::Contents(placed)),
             None,
         )
         .await
         .1
     }
+    pub(crate) async fn place_aquatic_bucket(
+        self: &Arc<Self>,
+        pos: &BlockPos,
+        expected: u16,
+        mob: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.write_block_state(
+            pos,
+            Block::WATER.default_state_id,
+            BlockFlags::NOTIFY_ALL,
+            Some(expected),
+            Some(Placement::AquaticMob(mob)),
+            None,
+        )
+        .await
+        .1
+    }
+
     async fn write_block_state(
         self: &Arc<Self>,
         position: &BlockPos,
         block_state_id: u16,
         flags: BlockFlags,
         expected: Option<u16>,
-        placed: Option<crate::block::interactive::Contents>,
+        placement: Option<Placement>,
         capture: Option<&mut block::DropContext>,
     ) -> (u16, bool, bool) {
+        if !(-64..320).contains(&position.0.y) {
+            return (block_state_id, false, false);
+        }
         let Ok(chunk) = self.get_chunk(position).await else {
             // No backing chunk was loaded. Never create a replacement on a write.
             return (block_state_id, false, false);
@@ -2375,8 +2434,42 @@ impl World {
             return (replaced_block_state_id, false, false);
         }
         let block_state_id = bubbles::resolve(&chunk.blocks, relative, block_state_id);
-        if replaced_block_state_id == block_state_id {
+        if replaced_block_state_id == block_state_id
+            && !matches!(&placement, Some(Placement::AquaticMob(_)))
+        {
             return (block_state_id, false, false);
+        }
+        // A bucket must commit both changes before observers can see either.
+        // Never wait for the entity registry while holding the chunk lock.
+        let (placed, aquatic) = match placement {
+            Some(Placement::Contents(data)) => (Some(data), None),
+            Some(Placement::AquaticMob(mob)) => (None, Some(mob)),
+            None => (None, None),
+        };
+        let mut registry = if let Some(mob) = &aquatic {
+            let Ok(entities) = self.entities.try_write() else {
+                return (replaced_block_state_id, false, false);
+            };
+            let base = mob.get_entity();
+            if base.chunk_pos.load() != chunk_pos
+                || entities.contains_key(&base.entity_uuid)
+                || !Self::can_admit(&entities, mob.as_ref(), None)
+            {
+                return (replaced_block_state_id, false, false);
+            }
+            Some(entities)
+        } else {
+            None
+        };
+        // A bucket released into an existing source only adds the mob.
+        if replaced_block_state_id == block_state_id
+            && let (Some(entities), Some(mob)) = (&mut registry, &aquatic)
+        {
+            entities.insert(mob.get_entity().entity_uuid, mob.clone());
+            drop(registry);
+            drop(chunk);
+            self.publish_spawn(mob.as_ref()).await;
+            return (replaced_block_state_id, true, false);
         }
         chunk.dirty = true;
         self.invalidate_chunk_cache(chunk_pos);
@@ -2423,6 +2516,10 @@ impl World {
                 Some(other)
             });
         chunk.blocks.set_block(relative, block_state_id);
+        if let (Some(entities), Some(mob)) = (&mut registry, &aquatic) {
+            entities.insert(mob.get_entity().entity_uuid, mob.clone());
+        }
+        drop(registry);
         let mut changes = self.unsent_block_changes.lock().await;
         changes.insert(*position, block_state_id);
         if let Some(other) = paired {
@@ -2441,12 +2538,40 @@ impl World {
         );
         drop(changes);
         drop(chunk);
+        if let Some(mob) = aquatic {
+            self.publish_spawn(mob.as_ref()).await;
+        }
 
-        let Some(old_block) = old_block else {
-            return (replaced_block_state_id, true, paired.is_some());
+        self.finish_block_change(
+            BlockChange {
+                position: *position,
+                old: replaced_block_state_id,
+                new: block_state_id,
+                released,
+                paired,
+            },
+            flags,
+        )
+        .await;
+        (replaced_block_state_id, true, paired.is_some())
+    }
+
+    // Run listeners and secondary effects only after the chunk locks are released.
+    async fn finish_block_change(self: &Arc<Self>, change: BlockChange, flags: BlockFlags) {
+        let BlockChange {
+            position,
+            old: replaced_block_state_id,
+            new: block_state_id,
+            released,
+            paired,
+        } = change;
+        let position = &position;
+        let chunk_pos = position.chunk_and_chunk_relative_position().0;
+        let Some(old_block) = Block::from_state_id(replaced_block_state_id) else {
+            return;
         };
-        let Some(new_block) = new_block else {
-            return (replaced_block_state_id, true, paired.is_some());
+        let Some(new_block) = Block::from_state_id(block_state_id) else {
+            return;
         };
 
         let old_light_props =
@@ -2562,7 +2687,7 @@ impl World {
         }
 
         let Ok(block_state) = self.get_block_state(position).await else {
-            return (replaced_block_state_id, true, paired.is_some());
+            return;
         };
 
         // WorldChunk.java line 318
@@ -2620,8 +2745,6 @@ impl World {
                     .await;
             }
         }
-
-        (replaced_block_state_id, true, paired.is_some())
     }
 
     pub async fn schedule_block_tick(
@@ -2692,6 +2815,36 @@ impl World {
         flags: BlockFlags,
         expected: Option<u16>,
     ) -> bool {
+        self.break_checked(position, cause, flags, expected, None)
+            .await
+    }
+
+    pub(crate) async fn break_for_piston(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        flags: BlockFlags,
+        expected: u16,
+        base: BlockPos,
+        piston_state: u16,
+    ) -> bool {
+        self.break_checked(
+            position,
+            None,
+            flags,
+            Some(expected),
+            Some((base, piston_state)),
+        )
+        .await
+    }
+
+    async fn break_checked(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<Arc<Player>>,
+        flags: BlockFlags,
+        expected: Option<u16>,
+        piston: Option<(BlockPos, u16)>,
+    ) -> bool {
         let Ok((block, state)) = self.get_block_and_block_state(position).await else {
             return false;
         };
@@ -2745,12 +2898,30 @@ impl World {
 
         let event = crate::plugin::emit(event).await;
 
-        let replacement = if matches!(block.name, "kelp" | "kelp_plant") {
+        let ice_turns_to_water = block.name == "ice"
+            && cause.as_ref().is_some_and(|p| {
+                matches!(
+                    p.gamemode.load(),
+                    pumpkin_util::GameMode::Survival | pumpkin_util::GameMode::Adventure
+                )
+            })
+            && context.enchantment("silk_touch") == 0
+            && crate::entity::ai::path::loaded_state(self, position.down())
+                .await
+                .and_then(pumpkin_world::block::registry::get_state_by_state_id)
+                .is_some_and(|below| !below.collision_shapes.is_empty() || below.is_liquid);
+        let replacement = if matches!(block.name, "kelp" | "kelp_plant") || ice_turns_to_water {
             Block::WATER.default_state_id
         } else {
             Block::AIR.default_state_id
         };
         if event.cancelled {
+            return false;
+        }
+        // A break listener can remove, rotate or extend the piston while deciding.
+        if let Some((base, state)) = piston
+            && crate::entity::ai::path::loaded_state(self, base).await != Some(state)
+        {
             return false;
         }
         let (_, changed, paired) = self
@@ -2842,6 +3013,9 @@ impl World {
     }
 
     pub async fn get_block_state_id(&self, position: &BlockPos) -> Result<u16, GetBlockError> {
+        if !(-64..320).contains(&position.0.y) {
+            return Err(GetBlockError::BlockOutOfWorldBounds);
+        }
         let chunk = self.get_chunk(position).await?;
         let (_, relative) = position.chunk_and_chunk_relative_position();
         let relative = ChunkRelativeBlockCoordinates::from(relative);

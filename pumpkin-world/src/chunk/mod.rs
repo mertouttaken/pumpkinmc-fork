@@ -97,7 +97,7 @@ impl From<i32> for TickPriority {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledTick {
     pub block_pos: BlockPos,
     pub delay: u16,

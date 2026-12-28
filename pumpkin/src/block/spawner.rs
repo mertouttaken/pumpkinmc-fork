@@ -1,5 +1,7 @@
 use crate::{
-    entity::{mob, player::Player},
+    entity::{
+        EntityBase, ai::goal::target_goal::TargetGoal, animals::animal_kind, mob, player::Player,
+    },
     world::World,
 };
 use pumpkin_data::entity::EntityType;
@@ -7,7 +9,14 @@ use pumpkin_protocol::{
     client::play::{CBlockEntityData, CWorldEvent},
     codec::var_int::VarInt,
 };
-use pumpkin_util::{Difficulty, GameMode, math::position::BlockPos};
+use pumpkin_util::{
+    Difficulty, GameMode,
+    math::{
+        boundingbox::{BoundingBox, EntityDimensions},
+        position::BlockPos,
+        vector3::Vector3,
+    },
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io, sync::Arc};
 
@@ -82,7 +91,218 @@ impl Spawner {
         )
     }
 }
+fn active_player(p: &Player) -> bool {
+    p.has_client_loaded()
+        && p.gamemode.load() != GameMode::Spectator
+        && p.living_entity.health.load() > 0.
+}
+
+fn hostile(name: &str) -> bool {
+    TargetGoal::range_for(name).is_some()
+        || matches!(
+            name,
+            "shulker" | "piglin" | "zombified_piglin" | "breeze" | "illusioner"
+        )
+}
+
+fn live_mob(m: &dyn EntityBase) -> bool {
+    m.mob().is_some() && m.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+}
+
+fn in_category(name: &str, passive: bool) -> bool {
+    if passive {
+        animal_kind(name)
+    } else {
+        hostile(name)
+    }
+}
+
+pub(crate) enum MobSource {
+    Natural { passive: bool, limit: usize },
+    Spawner(BlockPos),
+    Village(Vector3<f64>),
+}
+
 impl World {
+    // Check the entire spawn box, including overhanging geometry in the block below.
+    // Do not force-load a neighbor to spawn a wide mob near a chunk boundary.
+    async fn spawn_space(&self, kind: EntityType, point: Vector3<f64>) -> Option<BoundingBox> {
+        let bounds = BoundingBox::new_from_pos(
+            point.x,
+            point.y,
+            point.z,
+            &EntityDimensions {
+                width: kind.dimension[0],
+                height: kind.dimension[1],
+            },
+        );
+        if bounds.min.y < -64. || bounds.max.y > 320. {
+            return None;
+        }
+        for x in bounds.min.x.floor() as i32..bounds.max.x.ceil() as i32 {
+            for z in bounds.min.z.floor() as i32..bounds.max.z.ceil() as i32 {
+                for y in (bounds.min.y.floor() as i32 - 1).max(-64)..bounds.max.y.ceil() as i32 {
+                    let pos = BlockPos::new(x, y, z);
+                    let id = crate::entity::ai::path::loaded_state(self, pos).await?;
+                    if id == 0 {
+                        continue;
+                    }
+                    let state = pumpkin_world::block::registry::get_state_by_state_id(id)?;
+                    if state.is_liquid && f64::from(y + 1) > bounds.min.y {
+                        return None;
+                    }
+                    let base = BoundingBox::from_block_raw(&pos);
+                    if pumpkin_world::block::registry::get_block_collision_shapes(id)?
+                        .iter()
+                        .any(|shape| {
+                            bounds.intersects(
+                                &base.offset(BoundingBox::new_array(shape.min, shape.max)),
+                            )
+                        })
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(bounds)
+    }
+
+    pub(crate) async fn spawn_checked_mob(
+        self: &Arc<Self>,
+        kind: EntityType,
+        point: Vector3<f64>,
+        source: MobSource,
+    ) -> bool {
+        let Some(bounds) = self.spawn_space(kind, point).await else {
+            return false;
+        };
+        if kind.resource_name == "phantom"
+            || (hostile(kind.resource_name) && self.current_difficulty() == Difficulty::Peaceful)
+        {
+            return false;
+        }
+        if matches!(source, MobSource::Natural { limit: 0, .. }) {
+            return false;
+        }
+        let cfg = &pumpkin_config::advanced_config().spawner;
+        let candidate = mob::from_type(kind, point, self).await;
+        let Some(m) = candidate.mob() else {
+            return false;
+        };
+        let spawner = if let MobSource::Spawner(at) = source {
+            if !crate::entity::ai::path::loaded_state(self, at)
+                .await
+                .and_then(pumpkin_data::block::Block::from_state_id)
+                .is_some_and(|b| b.name == "spawner")
+            {
+                return false;
+            }
+            m.from_spawner
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            Some(at.0.to_f64().add_raw(0.5, 0.5, 0.5))
+        } else {
+            None
+        };
+        {
+            let players = self.players.read().await;
+            let mut active = players.values().filter(|p| active_player(p));
+            if active
+                .clone()
+                .any(|p| bounds.intersects(&p.get_entity().bounding_box.load()))
+            {
+                return false;
+            }
+            if let Some(center) = spawner
+                && !active.clone().any(|p| {
+                    p.position().squared_distance_to_vec(center)
+                        < f64::from(cfg.required_player_range).powi(2)
+                })
+            {
+                return false;
+            }
+            if matches!(source, MobSource::Natural { .. })
+                && (active
+                    .clone()
+                    .any(|p| p.position().squared_distance_to_vec(point) < 576.)
+                    || !active.any(|p| p.position().squared_distance_to_vec(point) <= 16384.))
+            {
+                return false;
+            }
+        }
+        {
+            // Check counts against the live registry in the same critical section as insertion.
+            let mut entities = self.entities.write().await;
+            if entities.contains_key(&candidate.get_entity().entity_uuid)
+                || !Self::can_admit(&entities, candidate.as_ref(), None)
+            {
+                return false;
+            }
+            let mut count = 0usize;
+            let mut villagers = 0usize;
+            for other in entities.values().filter(|o| live_mob(o.as_ref())) {
+                let e = other.get_entity();
+                if bounds.intersects(&e.bounding_box.load()) {
+                    return false;
+                }
+                match source {
+                    MobSource::Natural { passive, limit }
+                        if in_category(e.entity_type.resource_name, passive) =>
+                    {
+                        count += 1;
+                        if count >= limit {
+                            return false;
+                        }
+                    }
+                    MobSource::Spawner(at) if e.entity_type == kind => {
+                        let center = at.0.to_f64().add_raw(0.5, 0.5, 0.5);
+                        let d = e.pos.load().sub(&center);
+                        let r = f64::from(cfg.spawn_range) + 0.5;
+                        if d.x.abs() <= r && d.y.abs() <= r && d.z.abs() <= r {
+                            count += 1;
+                            if count >= cfg.max_nearby_entities as usize {
+                                return false;
+                            }
+                        }
+                    }
+                    MobSource::Village(center)
+                        if e.entity_type == EntityType::VILLAGER
+                            && e.pos.load().squared_distance_to_vec(center) <= 256. =>
+                    {
+                        villagers += 1;
+                    }
+                    MobSource::Village(center)
+                        if e.entity_type == EntityType::IRON_GOLEM
+                            && e.pos.load().squared_distance_to_vec(center) <= 576. =>
+                    {
+                        return false;
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(source, MobSource::Village(_)) && villagers < 3 {
+                return false;
+            }
+            if let MobSource::Spawner(at) = source {
+                let Ok(all) = self.spawners.try_lock() else {
+                    return false;
+                };
+                if cfg.max_nearby_entities == 0
+                    || !all
+                        .get(&at)
+                        .is_some_and(|s| s.kind == kind.resource_name && s.delay == 0)
+                {
+                    return false;
+                }
+                entities.insert(candidate.get_entity().entity_uuid, candidate.clone());
+            } else {
+                entities.insert(candidate.get_entity().entity_uuid, candidate.clone());
+            }
+        }
+        self.publish_spawn(candidate.as_ref()).await;
+        true
+    }
+
     pub async fn configure_spawner(&self, p: BlockPos, t: EntityType) {
         let spawner = Spawner {
             pos: [p.0.x, p.0.y, p.0.z],
@@ -117,9 +337,7 @@ impl World {
                 .read()
                 .await
                 .values()
-                .filter(|p| {
-                    p.gamemode.load() != GameMode::Spectator && p.living_entity.health.load() > 0.
-                })
+                .filter(|p| active_player(p))
                 .map(|p| p.position())
                 .collect()
         };
@@ -161,13 +379,12 @@ impl World {
             .read()
             .await
             .values()
-            .filter(|e| e.mob().is_some())
+            .filter(|e| live_mob(e.as_ref()))
             .map(|e| {
                 let ent = e.get_entity();
                 (ent.entity_type, ent.pos.load())
             })
             .collect();
-        let daytime = self.level_time.lock().await.query_daytime();
         let difficulty = self.current_difficulty();
         let ignore_light = pumpkin_config::advanced_config()
             .entities
@@ -183,25 +400,7 @@ impl World {
             let Some(kind) = mob_kind(&name) else {
                 continue;
             };
-            let hostile = matches!(
-                name.as_str(),
-                "zombie"
-                    | "skeleton"
-                    | "creeper"
-                    | "spider"
-                    | "cave_spider"
-                    | "silverfish"
-                    | "blaze"
-                    | "slime"
-                    | "witch"
-                    | "enderman"
-                    | "drowned"
-                    | "husk"
-                    | "stray"
-                    | "wither_skeleton"
-                    | "magma_cube"
-                    | "zombie_villager"
-            );
+            let hostile = hostile(&name);
             if hostile && difficulty == Difficulty::Peaceful {
                 continue;
             }
@@ -243,21 +442,7 @@ impl World {
                 {
                     continue;
                 }
-                let mut free = true;
-                for y in 0..(kind.dimension[1].ceil() as i32).max(1) {
-                    if !crate::entity::ai::path::loaded_state(
-                        self,
-                        BlockPos::new(p.0.x, p.0.y + y, p.0.z),
-                    )
-                    .await
-                    .and_then(pumpkin_world::block::registry::get_state_by_state_id)
-                    .is_some_and(|s| s.air)
-                    {
-                        free = false;
-                        break;
-                    }
-                }
-                if !free {
+                if self.spawn_space(kind, point).await.is_none() {
                     continue;
                 }
                 if hostile
@@ -273,11 +458,9 @@ impl World {
                             | "enderman"
                             | "zombie_villager"
                     )
-                    && !(12542..=23459).contains(&daytime)
-                    && self
-                        .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(p.0.x, p.0.z))
-                        .await
-                        .is_none_or(|top| top < p.0.y)
+                    && (crate::block::blocks::frosted_ice::sky_light_at_least(self, p, 8).await
+                        || crate::block::blocks::frosted_ice::block_light_at_least(self, p, 1)
+                            .await)
                 {
                     continue;
                 }
@@ -291,13 +474,12 @@ impl World {
                 if ev.cancelled {
                     continue;
                 }
-                let spawned_mob = mob::from_type(kind, point, self).await;
-                if let Some(m) = spawned_mob.mob() {
-                    m.from_spawner
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                if !self.spawn_entity(spawned_mob).await {
-                    break;
+                if !self
+                    .spawn_checked_mob(kind, point, MobSource::Spawner(pos))
+                    .await
+                {
+                    // A full chunk must not suppress attempts across the boundary.
+                    continue;
                 }
                 live_mobs.push((kind, point));
                 occupied.push(point);
@@ -310,6 +492,9 @@ impl World {
                     let Some(s) = all.get_mut(&pos) else {
                         continue;
                     };
+                    if s.kind != name || s.delay != 0 {
+                        continue;
+                    }
                     s.delay = next_delay();
                     s.packet(pos)
                 };
@@ -347,10 +532,7 @@ impl World {
         players: &[Arc<Player>],
         entities: &[Arc<dyn crate::entity::EntityBase>],
     ) {
-        use crate::entity::{
-            ai::{goal::target_goal::TargetGoal, path::loaded_state},
-            animals::animal_kind,
-        };
+        use crate::entity::ai::path::loaded_state;
         if !self
             .gamerules
             .read()
@@ -368,6 +550,7 @@ impl World {
             ))
             .min(8) as i32
             * 16;
+        let players: Vec<_> = players.iter().filter(|p| active_player(p)).collect();
         if range == 0 || players.is_empty() {
             return;
         }
@@ -388,21 +571,14 @@ impl World {
             if !enabled || interval == 0 || limit == 0 || tick % i64::from(interval) != 0 {
                 continue;
             }
-            if !passive
-                && (self.current_difficulty() == Difficulty::Peaceful
-                    || !(12542..=23459).contains(&self.level_time.lock().await.query_daytime()))
-            {
+            if !passive && self.current_difficulty() == Difficulty::Peaceful {
                 continue;
             }
             if entities
                 .iter()
                 .filter(|e| {
-                    let n = e.get_entity().entity_type.resource_name;
-                    if passive {
-                        animal_kind(n)
-                    } else {
-                        TargetGoal::range_for(n).is_some()
-                    }
+                    live_mob(e.as_ref())
+                        && in_category(e.get_entity().entity_type.resource_name, passive)
                 })
                 .take(limit)
                 .count()
@@ -411,9 +587,6 @@ impl World {
                 continue;
             }
             let player = &players[rand::random::<u32>() as usize % players.len()];
-            if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
-                continue;
-            }
             let origin = player.position();
             let offset = || i32::from(rand::random::<u16>()) % (2 * range + 1) - range;
             let x = origin.x.floor() as i32 + offset();
@@ -436,7 +609,8 @@ impl World {
                     continue;
                 }
                 if air < 2 {
-                    break;
+                    air = 0;
+                    continue;
                 }
                 let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(id) else {
                     break;
@@ -444,9 +618,11 @@ impl World {
                 if block.name != "grass_block"
                     && (passive || !matches!(block.name, "stone" | "dirt" | "sand" | "gravel"))
                 {
-                    break;
+                    air = 0;
+                    continue;
                 }
-                let point = BlockPos::new(x, y + 1, z).0.to_f64().add_raw(0.5, 0., 0.5);
+                let spawn_cell = BlockPos::new(x, y + 1, z);
+                let point = spawn_cell.0.to_f64().add_raw(0.5, 0., 0.5);
                 let info = &self.level.level_info;
                 let (sx, sz) = self
                     .custom_spawn
@@ -457,11 +633,27 @@ impl World {
                     || players
                         .iter()
                         .any(|p| p.position().squared_distance_to_vec(point) < 576.)
-                    || entities
-                        .iter()
-                        .any(|e| e.get_entity().pos.load().squared_distance_to_vec(point) < 2.)
+                    || entities.iter().any(|e| {
+                        live_mob(e.as_ref())
+                            && e.get_entity().pos.load().squared_distance_to_vec(point) < 2.
+                    })
                 {
-                    break;
+                    air = 0;
+                    continue;
+                }
+                let light_ok = if passive {
+                    crate::block::blocks::frosted_ice::light_at_least(self, spawn_cell, 9).await
+                } else {
+                    !crate::block::blocks::frosted_ice::sky_light_at_least(self, spawn_cell, 8)
+                        .await
+                        && !crate::block::blocks::frosted_ice::block_light_at_least(
+                            self, spawn_cell, 1,
+                        )
+                        .await
+                };
+                if !light_ok {
+                    air = 0;
+                    continue;
                 }
                 let types = if passive {
                     ["cow", "pig", "sheep", "chicken"]
@@ -471,7 +663,7 @@ impl World {
                 if let Some(kind) =
                     EntityType::from_name(types[usize::from(rand::random::<u8>() % 4)])
                 {
-                    self.spawn_entity(mob::from_type(kind, point, self).await)
+                    self.spawn_checked_mob(kind, point, MobSource::Natural { passive, limit })
                         .await;
                 }
                 break;

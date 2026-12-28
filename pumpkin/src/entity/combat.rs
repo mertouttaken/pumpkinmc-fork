@@ -38,13 +38,42 @@ impl AttackType {
             return Self::Knockback;
         }
 
-        // TODO: even more checks
-        if is_strong && !on_ground {
-            // !sprinting omitted
-            return Self::Critical;
+        // Vanilla 1.21.4 critical hit: falling (fall_distance > 0), not on ground,
+        // not sprinting, not riding, and not affected by Blindness.
+        if is_strong
+            && !on_ground
+            && player.living_entity.fall_distance.load() > 0.0
+            && player.riding.load(std::sync::atomic::Ordering::Relaxed) == 0
+            && !player
+                .living_entity
+                .has_effect(pumpkin_data::entity::EffectType::Blindness)
+                .await
+        {
+            let world = player.world().await;
+            let at = entity.block_pos.load();
+            if let Some(id) = super::ai::path::loaded_state(&world, at).await
+                && let Some(block) = pumpkin_data::block::Block::from_state_id(id)
+                && !crate::block::fixtures::contains_water(&block, id)
+                && !matches!(
+                    block.name,
+                    "ladder"
+                        | "vine"
+                        | "scaffolding"
+                        | "weeping_vines"
+                        | "weeping_vines_plant"
+                        | "twisting_vines"
+                        | "twisting_vines_plant"
+                        | "cave_vines"
+                        | "cave_vines_plant"
+                )
+            {
+                return Self::Critical;
+            }
         }
 
         if sword
+            && on_ground
+            && player.riding.load(std::sync::atomic::Ordering::Relaxed) == 0
             && is_strong
             && !player
                 .survival

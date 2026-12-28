@@ -43,15 +43,20 @@ fn plan_transfer(
     src: &dyn Container,
     dst: &dyn Container,
     from_top: bool,
+    into_shulker: bool,
     limit: usize,
 ) -> Option<Transfer> {
     let furnace = src.furnace_state().is_some();
     let to_furnace = dst.furnace_state().is_some();
+    let from_brewing = *src.window_type() == WindowType::BrewingStand;
+    let to_brewing = *dst.window_type() == WindowType::BrewingStand;
     let sources = src.all_slots_ref();
     let targets = dst.all_slots_ref();
     let disabled = dst.disabled_slots();
     let len = if furnace {
         2
+    } else if from_brewing {
+        3
     } else if *src.window_type() == WindowType::Crafter3x3 {
         9
     } else {
@@ -68,6 +73,7 @@ fn plan_transfer(
             continue;
         };
         if item.item_count == 0
+            || (into_shulker && item.item.registry_key.ends_with("shulker_box"))
             || (furnace
                 && source == 1
                 && !matches!(item.item.registry_key, "bucket" | "water_bucket"))
@@ -88,11 +94,29 @@ fn plan_transfer(
             {
                 continue;
             }
+            if to_brewing
+                && (if from_top {
+                    destination != 3
+                } else if item.item.registry_key == "blaze_powder" {
+                    destination != 4
+                } else {
+                    destination > 2
+                        || target.is_some()
+                        || !matches!(
+                            item.item.registry_key,
+                            "potion" | "splash_potion" | "lingering_potion" | "glass_bottle"
+                        )
+                })
+            {
+                continue;
+            }
             if target.is_some_and(|d| d != item) {
                 continue;
             }
             let destination_count = target.map_or(0, |s| s.item_count);
-            let max = if to_furnace && destination == 1 && item.item.registry_key == "bucket" {
+            let max = if (to_furnace && destination == 1 && item.item.registry_key == "bucket")
+                || (to_brewing && destination <= 2)
+            {
                 1
             } else {
                 item.item.components.max_stack_size
@@ -486,19 +510,21 @@ impl World {
             && crate::plugin::listening::<crate::plugin::gameplay::InventoryMoveItemEvent>().await;
         let mut edges = std::collections::HashSet::new();
         let is_hopper_storage = |name: &str| {
-            matches!(
-                name,
-                "chest"
-                    | "trapped_chest"
-                    | "hopper"
-                    | "barrel"
-                    | "dispenser"
-                    | "dropper"
-                    | "crafter"
-                    | "furnace"
-                    | "smoker"
-                    | "blast_furnace"
-            )
+            name.ends_with("shulker_box")
+                || matches!(
+                    name,
+                    "chest"
+                        | "trapped_chest"
+                        | "hopper"
+                        | "barrel"
+                        | "dispenser"
+                        | "dropper"
+                        | "crafter"
+                        | "furnace"
+                        | "smoker"
+                        | "blast_furnace"
+                        | "brewing_stand"
+                )
         };
         let (positions, mut index): (Vec<BlockPos>, std::collections::HashMap<BlockPos, u64>) = {
             let all = self.open_containers.read().await;
@@ -553,7 +579,7 @@ impl World {
                 if a == b || !edges.insert((a, b)) {
                     continue;
                 }
-                let (left, right) = {
+                let (left, right, into_shulker) = {
                     let all = self.open_containers.read().await;
                     let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
                         continue;
@@ -561,7 +587,12 @@ impl World {
                     if !src.is_location(from) || !dst.is_location(to) {
                         continue;
                     }
-                    (src.contents(), dst.contents())
+                    (
+                        src.contents(),
+                        dst.contents(),
+                        dst.get_block()
+                            .is_some_and(|b| b.name.ends_with("shulker_box")),
+                    )
                 };
                 let mut remaining = limit;
                 let mut updates = None;
@@ -571,7 +602,13 @@ impl World {
                         else {
                             break;
                         };
-                        plan_transfer(&**source, &**destination, from == to.up(), remaining)
+                        plan_transfer(
+                            &**source,
+                            &**destination,
+                            from == to.up(),
+                            into_shulker,
+                            remaining,
+                        )
                     }) else {
                         break;
                     };
@@ -601,7 +638,9 @@ impl World {
                     let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
                         break;
                     };
-                    if !Arc::ptr_eq(&src.contents(), &left)
+                    if !src.is_location(from)
+                        || !dst.is_location(to)
+                        || !Arc::ptr_eq(&src.contents(), &left)
                         || !Arc::ptr_eq(&dst.contents(), &right)
                         || !self.hopper_active(from)
                         || !self.hopper_active(to)
@@ -612,7 +651,14 @@ impl World {
                     else {
                         break;
                     };
-                    if plan_transfer(&**source, &**destination, from == to.up(), remaining).as_ref()
+                    if plan_transfer(
+                        &**source,
+                        &**destination,
+                        from == to.up(),
+                        into_shulker,
+                        remaining,
+                    )
+                    .as_ref()
                         != Some(&plan)
                     {
                         break;
@@ -620,8 +666,20 @@ impl World {
                     let reduced = amount < plan.amount;
                     plan.apply(&mut **source, &mut **destination, amount);
                     updates = Some([
-                        (a, src.all_player_ids(), left.clone()),
-                        (b, dst.all_player_ids(), right.clone()),
+                        (
+                            a,
+                            src.all_player_ids(),
+                            left.clone(),
+                            src.get_location(),
+                            src.second,
+                        ),
+                        (
+                            b,
+                            dst.all_player_ids(),
+                            right.clone(),
+                            dst.get_location(),
+                            dst.second,
+                        ),
                     ]);
                     remaining -= usize::from(amount);
                     if reduced {
@@ -631,17 +689,18 @@ impl World {
                 let Some(updates) = updates else {
                     continue;
                 };
-                for (key, ids, menu) in updates {
+                for (key, ids, menu, first, second) in updates {
                     for id in ids {
                         if let Some(p) = self.get_player_by_id(id).await
                             && p.open_container.load() == Some(key)
                         {
-                            p.set_container_content(Some(&mut *menu.lock().await)).await;
+                            p.sync_shared_menu(self, key, &menu).await;
                         }
                     }
+                    for at in first.into_iter().chain(second) {
+                        self.update_comparators(&at).await;
+                    }
                 }
-                self.update_comparators(&from).await;
-                self.update_comparators(&to).await;
             }
         }
     }

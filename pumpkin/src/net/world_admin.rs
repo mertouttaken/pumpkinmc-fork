@@ -162,10 +162,15 @@ impl AdminBlockData {
 }
 
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 struct SavedWorldAdmin {
     blocks: Vec<([i32; 3], AdminBlockData)>,
     command_minecarts: Vec<(Uuid, String, bool)>,
     chunk_biomes: Vec<([i32; 2], Vec<i32>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    command_storage: Vec<(String, Vec<u8>)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    imported_vanilla_storage: bool,
 }
 
 #[derive(Default)]
@@ -173,36 +178,227 @@ pub struct WorldAdminState {
     pub blocks: HashMap<BlockPos, AdminBlockData>,
     pub command_minecarts: HashMap<Uuid, (String, bool)>,
     pub chunk_biomes: HashMap<Vector2<i32>, [i32; SUBCHUNKS_COUNT]>,
+    command_storage: std::collections::BTreeMap<String, NbtCompound>,
+    imported_vanilla_storage: bool,
+    failed: bool,
+}
+
+fn valid_namespace(ns: &str) -> bool {
+    !ns.is_empty()
+        && ns.len() <= 64
+        && ns
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.'))
+}
+
+fn valid_storage_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 192
+        && path
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/'))
+}
+
+fn normalize_storage_id(id: &str) -> Option<String> {
+    if id.len() > 256 {
+        return None;
+    }
+    let (ns, path) = match id.split_once(':') {
+        Some((ns, path)) => (ns, path),
+        None => ("minecraft", id),
+    };
+    (ns.len() + 1 + path.len() <= 256 && valid_namespace(ns) && valid_storage_path(path))
+        .then(|| format!("{ns}:{path}"))
 }
 
 impl WorldAdminState {
+    pub fn failed() -> Self {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn get_command_storage(&self, id: &str) -> Option<&NbtCompound> {
+        let key = normalize_storage_id(id)?;
+        self.command_storage.get(&key)
+    }
+
+    pub fn set_command_storage(&mut self, id: &str, value: NbtCompound) -> bool {
+        if self.failed {
+            return false;
+        }
+        let Some(key) = normalize_storage_id(id) else {
+            return false;
+        };
+        if value.child_tags.is_empty() {
+            self.command_storage.remove(&key);
+            return true;
+        }
+        if !self.command_storage.contains_key(&key) && self.command_storage.len() >= 4096 {
+            return false;
+        }
+        let encoded = pumpkin_nbt::Nbt::new(String::new(), value.clone()).write_unnamed();
+        if encoded.len() > 65536
+            || pumpkin_nbt::nbt_compress::read_storage_compound(&encoded, false).is_err()
+        {
+            return false;
+        }
+        self.command_storage.insert(key, value);
+        true
+    }
+
+    pub fn command_storage_keys(&self) -> impl Iterator<Item = &str> {
+        self.command_storage.keys().map(String::as_str)
+    }
+
+    fn import_vanilla_command_storage(&mut self, world_path: &Path) {
+        if self.imported_vanilla_storage {
+            return;
+        }
+        // Import as a unit. A partial import must not set the one-time marker,
+        // nor resurrect a deleted entry during a later retry.
+        if let Err(err) = self.try_import_storage(world_path) {
+            log::warn!("Vanilla command storage import deferred: {err}");
+        }
+    }
+
+    fn try_import_storage(&mut self, world_path: &Path) -> io::Result<()> {
+        let dir = world_path.join("data");
+        let entries = match fs::read_dir(dir) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        let mut pending = std::collections::BTreeMap::new();
+        let mut found = false;
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid or oversized command storage",
+            )
+        };
+        for entry in entries {
+            let entry = entry?;
+            let filename = entry.file_name();
+            let Some(ns) = filename
+                .to_str()
+                .and_then(|s| s.strip_prefix("command_storage_"))
+                .and_then(|s| s.strip_suffix(".dat"))
+            else {
+                continue;
+            };
+            if !entry.file_type()?.is_file() || !valid_namespace(ns) {
+                continue;
+            }
+            if entry.metadata()?.len() > 4 * 1024 * 1024 {
+                return Err(invalid());
+            }
+            let bytes = fs::read(entry.path())?;
+            let root = pumpkin_nbt::nbt_compress::read_storage_compound(&bytes, true)?;
+            let contents = root
+                .get_compound("data")
+                .and_then(|data| data.get_compound("contents"))
+                .ok_or_else(invalid)?;
+            found = true;
+            for (path, tag) in &contents.child_tags {
+                let key = normalize_storage_id(&format!("{ns}:{path}")).ok_or_else(invalid)?;
+                let NbtTag::Compound(value) = tag else {
+                    return Err(invalid());
+                };
+                if value.child_tags.is_empty() || self.command_storage.contains_key(&key) {
+                    continue;
+                }
+                if self.command_storage.len() + pending.len() >= 4096
+                    || pumpkin_nbt::Nbt::new(String::new(), value.clone())
+                        .write_unnamed()
+                        .len()
+                        > 65536
+                {
+                    return Err(invalid());
+                }
+                pending.insert(key, value.clone());
+            }
+        }
+        self.command_storage.extend(pending);
+        self.imported_vanilla_storage = found;
+        Ok(())
+    }
+
     pub fn load(world_path: &Path) -> io::Result<Self> {
         let path = world_path.join(ADMIN_FILE);
-        let data = match fs::read(&path) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            res => res?,
-        };
-        let saved: SavedWorldAdmin = serde_json::from_slice(&data)?;
         let mut state = Self::default();
-        for ([x, y, z], block_data) in saved.blocks {
-            state.blocks.insert(BlockPos::new(x, y, z), block_data);
-        }
-        for (uuid, cmd, track) in saved.command_minecarts {
-            state.command_minecarts.insert(uuid, (cmd, track));
-        }
-        for ([cx, cz], biomes) in saved.chunk_biomes {
-            if let Ok(sections) = <[i32; SUBCHUNKS_COUNT]>::try_from(biomes) {
-                state.chunk_biomes.insert(Vector2::new(cx, cz), sections);
+        match fs::read(&path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                state.import_vanilla_command_storage(world_path);
+                return Ok(state);
+            }
+            Err(err) => return Err(err),
+            Ok(data) => {
+                let saved: SavedWorldAdmin = serde_json::from_slice(&data)?;
+                state.imported_vanilla_storage = saved.imported_vanilla_storage;
+                for ([x, y, z], block_data) in saved.blocks {
+                    state.blocks.insert(BlockPos::new(x, y, z), block_data);
+                }
+                for (uuid, cmd, track) in saved.command_minecarts {
+                    state.command_minecarts.insert(uuid, (cmd, track));
+                }
+                for ([cx, cz], biomes) in saved.chunk_biomes {
+                    let sections = <[i32; SUBCHUNKS_COUNT]>::try_from(biomes).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidData, "Invalid biome section count")
+                    })?;
+                    state.chunk_biomes.insert(Vector2::new(cx, cz), sections);
+                }
+                if saved.command_storage.len() > 4096 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Too many command storage entries",
+                    ));
+                }
+                let mut seen = std::collections::HashSet::new();
+                for (key, raw) in saved.command_storage {
+                    let Some(normalized) = normalize_storage_id(&key) else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Invalid command storage identifier",
+                        ));
+                    };
+                    if raw.len() > 65536 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Oversized command storage compound",
+                        ));
+                    }
+                    if !seen.insert(normalized.clone()) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Duplicate command storage key",
+                        ));
+                    }
+                    let compound = pumpkin_nbt::nbt_compress::read_storage_compound(&raw, false)?;
+                    if !compound.child_tags.is_empty() {
+                        state.command_storage.insert(normalized, compound);
+                    }
+                }
+                if !state.imported_vanilla_storage {
+                    state.import_vanilla_command_storage(world_path);
+                }
             }
         }
         Ok(state)
     }
 
     pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other(
+                "Refusing to overwrite unreadable world admin state",
+            ));
+        }
         let path = world_path.join(ADMIN_FILE);
         if self.blocks.is_empty()
             && self.command_minecarts.is_empty()
             && self.chunk_biomes.is_empty()
+            && self.command_storage.is_empty()
+            && !self.imported_vanilla_storage
         {
             if path.exists() {
                 fs::remove_file(path)?;
@@ -225,6 +421,20 @@ impl WorldAdminState {
                 .iter()
                 .map(|(pos, sections)| ([pos.x, pos.z], sections.to_vec()))
                 .collect(),
+            command_storage: self
+                .command_storage
+                .iter()
+                .filter(|(_, tag)| !tag.child_tags.is_empty())
+                .map(|(id, tag)| {
+                    (
+                        id.clone(),
+                        pumpkin_nbt::Nbt::new(String::new(), tag.clone())
+                            .write_unnamed()
+                            .to_vec(),
+                    )
+                })
+                .collect(),
+            imported_vanilla_storage: self.imported_vanilla_storage,
         };
         pumpkin_world::data::write_bytes_atomic(&path, &serde_json::to_vec(&saved)?)
     }
@@ -664,13 +874,24 @@ impl Player {
         if e.entity_type.resource_name != "command_block_minecart" {
             return Ok(());
         }
-        world
-            .admin
-            .write()
-            .await
-            .command_minecarts
-            .insert(e.entity_uuid, (command.clone(), track_output));
-        e.send_meta_data(&[Metadata::new(23, MetaDataType::String, command)])
+        {
+            // Removal takes the entity lock before clearing admin state.
+            let entities = world.entities.read().await;
+            if !entities
+                .get(&e.entity_uuid)
+                .is_some_and(|t| t.get_entity().entity_id == entity_id)
+            {
+                return Ok(());
+            }
+            let mut admin = world.admin.write().await;
+            if admin.failed {
+                return Ok(());
+            }
+            admin
+                .command_minecarts
+                .insert(e.entity_uuid, (command.clone(), track_output));
+        }
+        e.send_meta_data(&[Metadata::new(14, MetaDataType::String, command)])
             .await;
         Ok(())
     }

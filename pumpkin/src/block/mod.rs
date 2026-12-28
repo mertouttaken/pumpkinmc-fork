@@ -98,6 +98,8 @@ pub fn default_registry() -> Arc<BlockRegistry> {
     structures::register(&mut manager);
     manager.register(DirtPathBlock);
     manager.register(blocks::frosted_ice::FrostedIce);
+    manager.register(blocks::frosted_ice::IceBlock);
+    manager.register(blocks::frosted_ice::SnowLayerBlock);
     manager.register(FarmLandBlock);
     manager.register(RedstoneWireBlock);
     manager.register(RedstoneBlock);
@@ -275,6 +277,10 @@ pub(crate) async fn drop_with_context(
 
 #[allow(dead_code)]
 pub(crate) async fn drop_stack(world: &Arc<World>, pos: &BlockPos, stack: ItemStack) {
+    try_drop_stack(world, pos, stack).await;
+}
+
+async fn try_drop_stack(world: &Arc<World>, pos: &BlockPos, stack: ItemStack) -> bool {
     let height = EntityType::ITEM.dimension[1] / 2.0;
     let pos = Vector3::new(
         f64::from(pos.0.x) + 0.5 + rand::thread_rng().gen_range(-0.25..0.25),
@@ -284,8 +290,11 @@ pub(crate) async fn drop_stack(world: &Arc<World>, pos: &BlockPos, stack: ItemSt
 
     let entity = world.create_entity(pos, EntityType::ITEM);
     let item_entity = Arc::new(ItemEntity::from_stack(entity, stack).await);
-    world.spawn_entity(item_entity.clone()).await;
+    if !world.spawn_entity(item_entity.clone()).await {
+        return false;
+    }
     item_entity.send_meta_packet().await;
+    true
 }
 
 pub async fn calc_block_breaking(player: &Player, state: &BlockState, block_name: &str) -> f32 {

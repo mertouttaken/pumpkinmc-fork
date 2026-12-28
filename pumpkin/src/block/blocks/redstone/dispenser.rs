@@ -357,16 +357,25 @@ async fn sync_storage(world: &Arc<World>, pos: BlockPos) {
         .await
         .iter()
         .find(|(_, v)| v.is_location(pos))
-        .map(|(id, v)| (*id, v.all_player_ids(), v.contents()));
-    if let Some((id, players, menu)) = view {
+        .map(|(id, v)| {
+            (
+                *id,
+                v.all_player_ids(),
+                v.contents(),
+                v.get_location(),
+                v.second,
+            )
+        });
+    if let Some((id, players, menu, first, second)) = view {
         for viewer in players {
             if let Some(player) = world.get_player_by_id(viewer).await
                 && player.open_container.load() == Some(id)
             {
-                player
-                    .set_container_content(Some(&mut *menu.lock().await))
-                    .await;
+                player.sync_shared_menu(world, id, &menu).await;
             }
+        }
+        if let Some(other) = second.and_then(|last| if last == pos { first } else { Some(last) }) {
+            world.update_comparators(&other).await;
         }
     }
     world.update_comparators(&pos).await;
@@ -464,12 +473,12 @@ fn insert_into_container(
     remaining
 }
 
-async fn spawn_ejected_item(
+pub(crate) async fn spawn_ejected_item(
     world: &Arc<World>,
     origin: BlockPos,
     dir: BlockDirection,
     stack: ItemStack,
-) {
+) -> bool {
     let offset = dir.to_offset();
     let spawn_pos = Vector3::new(
         f64::from(origin.0.x) + 0.5 + f64::from(offset.x) * 0.7,
@@ -489,8 +498,11 @@ async fn spawn_ejected_item(
             f64::from(offset.z) * speed + spread(),
         ))
         .await;
-    world.spawn_entity(item_entity.clone()).await;
+    if !world.spawn_entity(item_entity.clone()).await {
+        return false;
+    }
     item_entity.send_meta_packet().await;
+    true
 }
 
 async fn trigger_dispenser_or_dropper(
@@ -516,6 +528,9 @@ async fn trigger_dispenser_or_dropper(
         return;
     };
 
+    if world.devices.pending.blocked(*pos) {
+        return;
+    }
     // Reservoir sampling across the 9 slots: O(9), zero heap allocation.
     let chosen: Option<(usize, ItemStack)> = {
         let Some(mut locked) = lock_storage(world, *pos, &container).await else {
@@ -562,7 +577,14 @@ async fn trigger_dispenser_or_dropper(
             }
             sync_storage(world, front).await;
         } else {
-            spawn_ejected_item(world, *pos, dir, chosen_stack).await;
+            if !spawn_ejected_item(world, *pos, dir, chosen_stack.clone()).await {
+                return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
+                world
+                    .play_block_sound(Sound::BlockDispenserFail, SoundCategory::Blocks, *pos)
+                    .await;
+                sync_storage(world, *pos).await;
+                return;
+            }
         }
         world
             .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
@@ -575,7 +597,13 @@ async fn trigger_dispenser_or_dropper(
     let allow_tnt_fluids = pumpkin_config::advanced_config()
         .redstone
         .dispenser_tnt_and_fluids;
-    if !is_dropper && crate::entity::shots::dispense(world, *pos, dir, &chosen_stack).await {
+    if let Some(launched) = crate::entity::shots::dispense(world, *pos, dir, &chosen_stack).await {
+        if !launched {
+            return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
+            world
+                .play_block_sound(Sound::BlockDispenserFail, SoundCategory::Blocks, *pos)
+                .await;
+        }
         sync_storage(world, *pos).await;
         return;
     }
@@ -609,7 +637,14 @@ async fn trigger_dispenser_or_dropper(
             );
             let entity = world.create_entity(spawn_pos, EntityType::TNT);
             let tnt = Arc::new(TNTEntity::new(entity, 4.0, 80));
-            world.spawn_entity(tnt.clone()).await;
+            if !world.spawn_entity(tnt.clone()).await {
+                return_item(world, *pos, dir, &container, slot_idx, chosen_stack).await;
+                world
+                    .play_block_sound(Sound::BlockDispenserFail, SoundCategory::Blocks, *pos)
+                    .await;
+                sync_storage(world, *pos).await;
+                return;
+            }
             tnt.send_meta_packet().await;
             world
                 .play_block_sound(Sound::EntityTntPrimed, SoundCategory::Blocks, front)
@@ -758,7 +793,14 @@ async fn trigger_dispenser_or_dropper(
     // Default dispenser behavior: eject 1 item in facing direction.
     let mut single = chosen_stack;
     single.item_count = 1;
-    spawn_ejected_item(world, *pos, dir, single).await;
+    if !spawn_ejected_item(world, *pos, dir, single.clone()).await {
+        return_item(world, *pos, dir, &container, slot_idx, single).await;
+        world
+            .play_block_sound(Sound::BlockDispenserFail, SoundCategory::Blocks, *pos)
+            .await;
+        sync_storage(world, *pos).await;
+        return;
+    }
     world
         .play_block_sound(Sound::BlockDispenserDispense, SoundCategory::Blocks, *pos)
         .await;
@@ -789,7 +831,13 @@ async fn return_item(
             return;
         }
     }
-    spawn_ejected_item(world, pos, dir, item).await;
+    eject_or_defer(world, pos, dir, item).await;
+}
+
+async fn eject_or_defer(world: &Arc<World>, pos: BlockPos, dir: BlockDirection, item: ItemStack) {
+    if !spawn_ejected_item(world, pos, dir, item.clone()).await {
+        world.devices.pending.push(pos, dir, &item);
+    }
 }
 
 // The reserved head is the final piece. Validate the entire shape before
@@ -804,16 +852,14 @@ async fn construct(w: &Arc<World>, head: BlockPos, wither: bool) -> Option<bool>
         && w.get_block(&body).await.ok()?.name == "snow_block"
         && w.get_block(&base).await.ok()?.name == "snow_block"
     {
-        return Some(
-            assemble(
-                w,
-                head,
-                base,
-                EntityType::SNOW_GOLEM,
-                &[(base, "snow_block"), (body, "snow_block")],
-            )
-            .await,
-        );
+        return assemble(
+            w,
+            head,
+            base,
+            EntityType::SNOW_GOLEM,
+            &[(base, "snow_block"), (body, "snow_block")],
+        )
+        .await;
     }
     for (dx, dz) in [(1, 0), (0, 1)] {
         for offset in -1..=1 {
@@ -852,27 +898,28 @@ async fn construct(w: &Arc<World>, head: BlockPos, wither: bool) -> Option<bool>
             } else {
                 EntityType::IRON_GOLEM
             };
-            if assemble(w, head, target, kind, &parts).await {
-                return Some(true);
+            if let Some(created) = assemble(w, head, target, kind, &parts).await {
+                return Some(created);
             }
         }
     }
     None
 }
+// None means the shape did not match. A matched but rejected spawn must refund the head.
 async fn assemble(
     w: &Arc<World>,
     head: BlockPos,
     base: BlockPos,
     kind: EntityType,
     parts: &[(BlockPos, &str)],
-) -> bool {
+) -> Option<bool> {
     let mut plan = Vec::new();
     for &(pos, expected) in parts {
         let Ok((b, s)) = w.get_block_and_block_state(&pos).await else {
-            return false;
+            return None;
         };
         if b.name != expected && !(expected == "soul_sand" && b.name == "soul_soil") {
-            return false;
+            return None;
         }
         plan.push((pos, s.id, b.item_id));
     }
@@ -883,23 +930,31 @@ async fn assemble(
         if !w.get_block_state(&head).await.is_ok_and(|s| s.air)
             || !w.replace_block_state(&pos, id, air, flags).await
         {
-            for (at, old, key) in removed.into_iter().rev() {
-                if !w.replace_block_state(&at, air, old, flags).await
-                    && let Some(item) = Item::from_id(key)
-                {
-                    crate::block::drop_stack(w, &at, ItemStack::new(1, item)).await;
-                }
-            }
-            return false;
+            break;
         }
         removed.push((pos, id, item));
     }
-    let mob = crate::entity::mob::from_type(kind, base.to_f64().add_raw(0., 0.05, 0.), w).await;
-    w.spawn_entity(mob).await;
+    let admitted = removed.len() == plan.len()
+        && w.get_block_state(&head).await.is_ok_and(|s| s.air)
+        && w.spawn_entity(
+            crate::entity::mob::from_type(kind, base.to_f64().add_raw(0., 0.05, 0.), w).await,
+        )
+        .await;
+    if !admitted {
+        // Only restore parts removed by this attempt. Never replace a concurrent edit.
+        for (at, old, key) in removed.into_iter().rev() {
+            if !w.replace_block_state(&at, air, old, flags).await
+                && let Some(item) = Item::from_id(key)
+            {
+                eject_or_defer(w, at, BlockDirection::Up, ItemStack::new(1, item)).await;
+            }
+        }
+        return Some(false);
+    }
     for (pos, _, _) in plan {
         w.update_neighbors(&pos, None).await;
     }
-    true
+    Some(true)
 }
 
 fn wear_tool(stack: &ItemStack, used: bool) -> Option<ItemStack> {
@@ -1006,13 +1061,13 @@ async fn special(
             if name == "shears" && kind == "sheep" && a.age >= 0 && a.sheared == 0 {
                 a.sheared = 400;
                 drop(a);
-                e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 16i8)])
+                e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 16i8 | e.wool_color())])
                     .await;
                 e.play_sound(Sound::EntitySheepShear).await;
                 crate::block::drop_stack(
                     w,
                     &p,
-                    ItemStack::new(1 + rand::random::<u8>() % 3, Item::WHITE_WOOL),
+                    ItemStack::new(1 + rand::random::<u8>() % 3, e.wool()),
                 )
                 .await;
                 return Some((true, wear_tool(s, true)));
@@ -1048,8 +1103,10 @@ async fn special(
         }
     }
     // Do not discard payloads that the target cannot restore.
-    if (name.ends_with("_spawn_egg")
-        || name.ends_with("_bucket")
+    if ((name.ends_with("_bucket")
+        && !name
+            .strip_suffix("_bucket")
+            .is_some_and(mob::spawn_data::aquatic))
         || name == "armor_stand"
         || riding::vehicle(name))
         && s.patch
@@ -1078,7 +1135,20 @@ async fn special(
     {
         return None;
     }
-    let (block, bs) = w.get_block_and_block_state(&p).await.ok()?;
+    let custom_spawn = (name.ends_with("_spawn_egg")
+        || name
+            .strip_suffix("_bucket")
+            .is_some_and(mob::spawn_data::aquatic))
+        && s.patch
+            .added
+            .iter()
+            .any(|(key, _)| matches!(key, 5 | 47..=49 | 62));
+    if custom_spawn && !w.worldborder.lock().await.contains_block(&p) {
+        return fail;
+    }
+    let Ok((block, bs)) = w.get_block_and_block_state(&p).await else {
+        return if custom_spawn { fail } else { None };
+    };
     if matches!(name, "glass_bottle" | "shears")
         && matches!(block.name, "bee_nest" | "beehive")
         && prop(&block, bs.id, "honey_level") == "5"
@@ -1141,25 +1211,23 @@ async fn special(
         )
         && (bs.air || bs.replaceable)
     {
-        let snow = name == "powder_snow_bucket";
-        let kind = if snow {
-            None
-        } else {
-            Some(EntityType::from_name(name.strip_suffix("_bucket")?)?)
-        };
-        let next = if snow {
-            Block::POWDER_SNOW
-        } else {
-            Block::WATER
-        };
-        if !w
-            .replace_block_state(&p, bs.id, next.default_state_id, BlockFlags::NOTIFY_ALL)
+        let placed = if name == "powder_snow_bucket" {
+            w.replace_block_state(
+                &p,
+                bs.id,
+                Block::POWDER_SNOW.default_state_id,
+                BlockFlags::NOTIFY_ALL,
+            )
             .await
-        {
+        } else {
+            let kind = EntityType::from_name(name.strip_suffix("_bucket")?)?;
+            let Some(target) = mob::spawn_data::from_item(w, kind, center, s, true).await else {
+                return fail;
+            };
+            w.place_aquatic_bucket(&p, bs.id, target).await
+        };
+        if !placed {
             return fail;
-        }
-        if let Some(kind) = kind {
-            w.spawn_entity(mob::from_type(kind, center, w).await).await;
         }
         return Some((true, Some(ItemStack::new(1, Item::BUCKET))));
     }
@@ -1185,45 +1253,20 @@ async fn special(
             b.default_state_id,
             &[("facing", &format!("{dir:?}").to_lowercase())],
         );
-        if !w
-            .replace_block_state(&p, bs.id, next, BlockFlags::NOTIFY_ALL)
-            .await
-        {
+        // Publish the inventory with the block before hopper or player access.
+        let placed = if items.is_empty() {
+            w.replace_block_state(&p, bs.id, next, BlockFlags::NOTIFY_ALL)
+                .await
+        } else {
+            let mut contents = crate::block::interactive::Contents::default();
+            contents.stage_slots(items);
+            w.place_with_contents(&p, next, bs.id, contents).await
+        };
+        if !placed {
             return fail;
         }
-        let storage = w.ensure_storage(p, &b).await;
-        if !items.is_empty() {
-            // Never overwrite an insertion racing placement. If the new box has
-            // already been removed, release the contents once at the placement site.
-            let target = if let Some(id) = storage {
-                w.open_containers
-                    .read()
-                    .await
-                    .get(&id)
-                    .filter(|v| {
-                        v.is_location(p) && v.get_block().is_some_and(|block| block.id == b.id)
-                    })
-                    .map(|v| v.contents())
-            } else {
-                None
-            };
-            if let Some(storage) = target
-                && let Some(mut container) = lock_storage(w, p, &storage).await
-            {
-                let mut slots = container.all_slots();
-                if slots.len() >= items.len() && slots.iter().all(|s| s.is_none()) {
-                    for (slot, item) in slots.iter_mut().zip(items) {
-                        **slot = item;
-                    }
-                    drop(slots);
-                    drop(container);
-                    sync_storage(w, p).await;
-                    return Some((true, None));
-                }
-            }
-            for item in items.into_iter().flatten() {
-                crate::block::drop_stack(w, &p, item).await;
-            }
+        if w.ensure_storage(p, &b).await.is_some() {
+            sync_storage(w, p).await;
         }
         return Some((true, None));
     }
@@ -1234,8 +1277,21 @@ async fn special(
         && bs.collision_shapes.is_empty()
     {
         let kind = EntityType::from_name(mob_name)?;
-        w.spawn_entity(mob::from_type(kind, center, w).await).await;
+        let target = if name == "armor_stand" {
+            mob::from_type(kind, center, w).await
+        } else {
+            let Some(target) = mob::spawn_data::from_item(w, kind, center, s, false).await else {
+                return fail;
+            };
+            target
+        };
+        if !w.spawn_entity(target).await {
+            return fail;
+        }
         return Some((true, None));
+    }
+    if custom_spawn {
+        return fail;
     }
     if riding::vehicle(name) {
         let kind = EntityType::from_name(name)?;
@@ -1263,35 +1319,19 @@ async fn special(
             return None;
         }
         let d = dir.to_offset().to_f64();
-        riding::spawn_vehicle(w, kind, pos, (-d.x).atan2(d.z).to_degrees() as f32).await;
+        if !riding::spawn_vehicle(w, kind, pos, (-d.x).atan2(d.z).to_degrees() as f32).await {
+            return fail;
+        }
         return Some((true, None));
     }
     None
 }
 
 async fn try_bonemeal_block(world: &Arc<World>, pos: &BlockPos) -> bool {
-    let Ok((b, s)) = world.get_block_and_block_state(pos).await else {
+    let Some(plan) = crate::block::blocks::crops::bone_meal(world, *pos, None).await else {
         return false;
     };
-    let max = match b.name {
-        "wheat" | "potatoes" | "carrots" | "pumpkin_stem" | "melon_stem" => 7u8,
-        "beetroots" | "sweet_berry_bush" => 3u8,
-        "cocoa" => 2u8,
-        _ => return false,
-    };
-    let age = prop(&b, s.id, "age").parse::<u8>().unwrap_or(0);
-    if age >= max {
-        return false;
-    }
-    let step = if max == 7 {
-        2 + rand::random::<u8>() % 4
-    } else {
-        1
-    };
-    let next = state(&b, s.id, &[("age", &(age + step).min(max).to_string())]);
-    world
-        .replace_block_state(pos, s.id, next, BlockFlags::NOTIFY_ALL)
-        .await
+    plan.apply(world, *pos).await
 }
 
 fn orientation_front(orientation: Orientation) -> BlockDirection {
@@ -1337,6 +1377,18 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
         return;
     };
 
+    if world.devices.pending.blocked(*pos) {
+        props.crafting = Boolean::False;
+        world
+            .replace_block_state(
+                pos,
+                state.id,
+                props.to_state_id(block),
+                BlockFlags::NOTIFY_LISTENERS,
+            )
+            .await;
+        return;
+    }
     let mut remainders = Vec::new();
     let crafted: Option<ItemStack> = {
         let Some(mut locked) = lock_storage(world, *pos, &container).await else {
@@ -1404,7 +1456,7 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
             stack.item_count = insert_at(world, front, dir, dst, &stack).await;
         }
         if stack.item_count > 0 {
-            spawn_ejected_item(world, *pos, dir, stack).await;
+            eject_or_defer(world, *pos, dir, stack).await;
         }
     }
     if destination.is_some() {

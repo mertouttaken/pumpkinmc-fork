@@ -12,8 +12,25 @@ static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
         let Some(block) = Block::from_id(block_id) else {
             continue;
         };
-        let is_water = block.name == "water";
-        let is_leaves = block.name.ends_with("_leaves");
+        let is_tinted_glass = block.name == "tinted_glass";
+        let attenuates_one = matches!(
+            block.name,
+            "water"
+                | "lava"
+                | "bubble_column"
+                | "ice"
+                | "frosted_ice"
+                | "cobweb"
+                | "powder_snow"
+                | "slime_block"
+                | "honey_block"
+                | "spawner"
+                | "beacon"
+                | "conduit"
+                | "chorus_plant"
+                | "chorus_flower"
+                | "end_gateway"
+        ) || block.name.ends_with("_leaves");
         for state in block.states {
             let idx = state.id as usize;
             if idx >= table.len() {
@@ -23,7 +40,8 @@ static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
             let lum = st.luminance.min(15);
             let opacity = match st.opacity {
                 Some(op) => op.min(15) as u8,
-                None if is_water || is_leaves => 1,
+                None if is_tinted_glass => 15,
+                None if attenuates_one => 1,
                 None => 0,
             };
             table[idx] = (opacity << 4) | lum;

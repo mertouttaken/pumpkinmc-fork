@@ -215,7 +215,17 @@ impl Goal for TargetGoal {
         world_difficulty(&world) != Difficulty::Peaceful
     }
     async fn should_continue(&self, mob: &MobEntity) -> bool {
-        self.can_start(mob).await
+        if self.can_start(mob).await {
+            return true;
+        }
+        *self.focus.lock().await = Focus::default();
+        mob.navigator.lock().await.cancel();
+        if mob.fuse.swap(0, Relaxed) > 0 && mob.get_entity().entity_type == EntityType::CREEPER {
+            mob.get_entity()
+                .send_meta_data(&[Metadata::new(16, MetaDataType::Integer, VarInt(-1))])
+                .await;
+        }
+        false
     }
     async fn tick(&self, mob: &MobEntity) {
         let wait = self.cooldown.load(Ordering::Relaxed);
@@ -252,6 +262,13 @@ impl Goal for TargetGoal {
                 .await;
         }
         focus.ticks = focus.ticks.wrapping_add(1);
+        // Idle acquisition runs on ticks 1, 11, ... . Decay must also run on tick 20.
+        if name == "warden" && focus.ticks % 20 == 0 {
+            focus.warden_anger.retain(|_, v| {
+                *v = v.saturating_sub(1);
+                *v > 0
+            });
+        }
         if focus.id.is_none() && focus.ticks % 10 != 1 && mob.fuse.load(Relaxed) == 0 {
             return;
         }
@@ -267,14 +284,15 @@ impl Goal for TargetGoal {
         });
         let eye = pos.add_raw(0., f64::from(attacker.standing_eye_height), 0.);
 
+        let provoked_by = |p: &Player| {
+            mob.living_entity.player_hit_ticks.load(Relaxed) > 0
+                && mob.living_entity.last_player_hit.load() == Some(p.entity_id())
+        };
         // Warden sound/vibration anger system (0-150 anger per player)
         if name == "warden" {
-            if focus.ticks % 20 == 0 {
-                focus.warden_anger.retain(|_, v| {
-                    *v = v.saturating_sub(1);
-                    *v > 0
-                });
-            }
+            focus
+                .warden_last_pos
+                .retain(|id, _| candidates.iter().any(|p| p.gameprofile.id == *id));
             for p in &candidates {
                 let pid = p.gameprofile.id;
                 let p_pos = p.position();
@@ -289,7 +307,7 @@ impl Goal for TargetGoal {
                     && ((!sneaking && (moved_sq > 0.04 || airborne))
                         || sprinting
                         || dist_sq <= 2.25
-                        || mob.living_entity.player_hit_ticks.load(Relaxed) > 0);
+                        || provoked_by(p));
                 if vibrated && focus.ticks % 10 == 1 {
                     let entry = focus.warden_anger.entry(pid).or_insert(0);
                     let was_angry = *entry >= 80;
@@ -317,7 +335,7 @@ impl Goal for TargetGoal {
             let dist = pos.squared_distance_to_vec(dest);
             // Enderman neutrality: stays passive until stared at in the eyes or provoked by damage.
             if name == "enderman" && !tracking {
-                let hurt = mob.living_entity.player_hit_ticks.load(Relaxed) > 0;
+                let hurt = provoked_by(&p);
                 if !hurt {
                     let stared = player_staring_at_enderman(&p, eye).await
                         && visible(
@@ -404,7 +422,9 @@ impl Goal for TargetGoal {
             }
         }
         let Some((target, dist, seen)) = selected else {
-            focus.id = None;
+            if focus.id.take().is_some() {
+                mob.navigator.lock().await.cancel();
+            }
             focus.lost = 0;
             focus.last_seen = None;
             // Warden investigates suspicious vibrations (anger 40..79) even before full aggro.
@@ -436,7 +456,7 @@ impl Goal for TargetGoal {
                 .await;
         }
         let mut navigator = mob.navigator.lock().await;
-        navigator.cancel();
+        // A chase refreshes the goal each tick. Preserve the A* route between replans.
         let speed = match name {
             "ender_dragon" => 0.55,
             "wither" => 0.35,
@@ -508,6 +528,8 @@ impl Goal for TargetGoal {
                 destination: pos.add(&strafe),
                 speed: 0.16,
             });
+        } else {
+            navigator.cancel();
         }
         drop(navigator);
 

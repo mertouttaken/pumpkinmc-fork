@@ -38,14 +38,14 @@
   - Lock-free nanosecond profiling across all **14 `World::tick` phases**, 1,200-tick MSPT percentile ring buffer (`min / avg / p50 / p95 / p99 / max`), `>50ms` / `>100ms` lag spike counters, toggleable batched per-entity-type CPU profiling, top-10 heaviest chunk inspection (with `/tp` coordinates), and atomic full report export to `timings/timings-<timestamp>.txt`.
 - **Crash-Safe World Persistence & Java 1.21.4 Import (Phase 8):**
   - Dual-slot `.pumpkin-checkpoints-v1/` checkpointing with atomic `session.json` commits, SHA-256 verification, unchanged-file reuse, and automatic replayable restoration on crash recovery.
-  - Synced atomic writes (`write_bytes_atomic`) for `level.dat`, player profiles, Anvil/Linear regions, and all 12 JSON sidecars.
+  - Synced atomic writes (`write_bytes_atomic`) for `level.dat`, player profiles, Anvil/Linear regions, and all 13 JSON sidecars.
   - Fail-closed corrupted profile/villager protection, failed-write memory retry queues, and `PumpkinPendingInputs` cursor/workstation restoration on rejoin.
   - Opt-in one-time Java 1.21.4 Anvil block inventory & block-entity importer (`PUMPKIN_IMPORT_VANILLA=1`) with original region archiving (`pumpkin-vanilla-1.21.4/`).
 - **Paper/Purpur-Style Configuration:** 120+ validated, live-wired settings in `config/features.toml` covering `[gameplay]`, `[blocks]`, `[entities]`, `[combat]`, `[limits]`, `[survival]`, `[mob_ai]`, `[redstone]`, `[world_physics]`, `[hopper]`, `[auto_piston]`, `[spawner]`, `[performance]`, and `[networking]` — all with vanilla-compatible defaults.
 
 ---
 
-## Implemented Gameplay Scope (Phases 1–5, 7–13)
+## Implemented Gameplay Scope (Phases 1–5, 7–14)
 
 | Phase | Area | Key Implemented Mechanics |
 | :---: | --- | --- |
@@ -57,6 +57,7 @@
 | **7** | Administration Commands | `/enchant`, `/spawnpoint`, `/setworldspawn`, `/whitelist` (plus `/scoreboard`, `/team`, `/difficulty`, `/gamerule` with 22 bool + 5 int rules, `/spawner`, `/fill`, `/bossbar`, `/title`, `/tps`, `/timings`, and more). |
 | **8** | Save Safety & Vanilla Import | Coordinated `.pumpkin-checkpoints-v1/` SHA-256 crash recovery, synced atomic sidecar/profile/region writes, `PumpkinPendingInputs`, opt-in Java 1.21.4 Anvil inventory migration (`PUMPKIN_IMPORT_VANILLA=1`). |
 | **13** | Skyblock Engine Polish | Cross-chunk border light bleed (block & sky light), Creative Ctrl+Middle-Click Pick Block NBT copying & round-trip placement (containers with double-chest half-slicing, hives, decorated pots, brushable blocks, spawners), `teleport_world` `CRespawn` parity, configurable Skyblock Heavy Core Breeze drop (`survival.skyblock_heavy_core_breeze_chance`, default `0.075`). |
+| **14** | Vanilla Compatibility & Stabilization | Dupe & item-loss hardening (entity-cap refunds across hand/dispenser placements & projectiles, `pumpkin-pending-outputs-v1.json` retry queue, chunk tick snapshots), shulker & brewing-stand hopper routing, ordered multi-chunk grouped block writes (`block_group.rs` for pistons, trees, crops, beds, doors), personal villager cure/trade discounts, shared bone meal & farmland hydration, validated spawn-egg and aquatic-bucket NBT fields, Survival ice-to-water & block-light ice/snow melting with weather/indirect skylight math, combat and enchantment fixes (`Breach`, crits, sprint-reset, Piercing arrow consumption), and fail-closed `command_storage` persistence. |
 
 ---
 
@@ -110,9 +111,10 @@ All managed files inside the world folder are checkpointed atomically under `.pu
 Managed sidecars alongside `level.dat`, `playerdata/`, and `region/`:
 - `pumpkin-furnaces-v1.json` (furnaces, chests/double chests, barrels, hoppers, brewing stands, dispensers, droppers, crafters, shulker boxes)
 - `pumpkin-interactive-v1.json` (hives/bees, campfires, conduits, lecterns, decorated pots, brushable blocks, copied block components)
+- `pumpkin-pending-outputs-v1.json` (deferred crafter outputs and dispenser/dropper refunds queued at chunk item limits)
 - `pumpkin-mobs-v1.json`, `pumpkin-villagers-v1.json`, `pumpkin-spawners-v1.json`
 - `pumpkin-beacons-v1.json`, `pumpkin-signs.json`, `pumpkin-maps-v1.json`
-- `pumpkin-scoreboard-v1.json`, `pumpkin-bossbars-v1.json`, `pumpkin-gamerules-v1.json`, `pumpkin-admin-v1.json`
+- `pumpkin-scoreboard-v1.json`, `pumpkin-bossbars-v1.json`, `pumpkin-gamerules-v1.json`, `pumpkin-admin-v1.json` (admin blocks, command minecarts, chunk biomes, `command_storage`)
 
 ### One-Time Java 1.21.4 World Inventory Import
 To import existing Java 1.21.4 Anvil container & block-entity inventories on the first launch of a copied world (make a full backup first):

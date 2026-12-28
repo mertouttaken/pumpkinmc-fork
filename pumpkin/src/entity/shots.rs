@@ -58,7 +58,12 @@ impl Player {
     pub async fn wear(&self, slot: usize, stack: &ItemStack) {
         self.damage_matching_slot(slot, 1, false, Some(stack)).await;
     }
-    async fn ammo(&self, weapon: &ItemStack, slot: usize, consume: bool) -> Option<ItemStack> {
+    async fn ammo(
+        &self,
+        weapon: &ItemStack,
+        slot: usize,
+        consume: bool,
+    ) -> Option<(ItemStack, bool)> {
         let creative = self.gamemode.load() == GameMode::Creative;
         let mut inv = self.inventory.lock().await;
         if inv.get_slot(slot).ok()?.as_ref() != Some(weapon) {
@@ -87,7 +92,7 @@ impl Player {
         };
         ammo.item_count = 1;
         if !consume {
-            return Some(ammo);
+            return Some((ammo, false));
         }
         if crossbow {
             let mut stack = weapon.clone();
@@ -117,7 +122,7 @@ impl Player {
         if crossbow || !free {
             self.send_inventory().await;
         }
-        Some(ammo)
+        Some((ammo, !free))
     }
     pub async fn draw(&self, slot: usize, mut stack: ItemStack) {
         let name = stack.item.registry_key;
@@ -138,16 +143,24 @@ impl Player {
             drop(inv);
             let mut wear = 0;
             for (projectile, angle) in ammo.into_iter().zip([0., -10., 10.]) {
-                wear += if projectile.item.id == Item::FIREWORK_ROCKET.id {
+                let cost = if projectile.item.id == Item::FIREWORK_ROCKET.id {
                     3
                 } else {
                     1
                 };
-                self.launch(stack.clone(), 1., angle, Some(projectile))
+                if self
+                    .launch(stack.clone(), 1., angle, Some(projectile.clone()))
+                    .await
+                {
+                    wear += cost;
+                } else if angle == 0. && self.gamemode.load() != GameMode::Creative {
+                    self.return_stack(projectile).await;
+                }
+            }
+            if wear > 0 {
+                self.damage_matching_slot(slot, wear, false, Some(&stack))
                     .await;
             }
-            self.damage_matching_slot(slot, wear, false, Some(&stack))
-                .await;
             return;
         }
         if name != "trident" && self.ammo(&stack, slot, false).await.is_none() {
@@ -163,7 +176,7 @@ impl Player {
     pub async fn release_draw(&self) {
         let Some(Draw {
             slot,
-            mut stack,
+            stack,
             started,
         }) = self.draw.lock().await.take()
         else {
@@ -197,7 +210,7 @@ impl Player {
                     let pos = e.block_pos.load();
                     let rain = world.weather.lock().await.raining;
                     if !world.get_block(&pos).await.is_ok_and(|b| b.name == "water")
-                        && !(rain && exposed(&world, pos).await)
+                        && !(rain && exposed(&world, pos).await && world.rains_at(pos).await)
                     {
                         return;
                     }
@@ -233,19 +246,22 @@ impl Player {
                     self.wear(slot, &stack).await;
                     return;
                 }
-                if ticks < 10
-                    || limit.is_some_and(|max| damage >= max - 1)
-                    || !self.consume_one(slot, &stack, None).await
-                {
+                if ticks < 10 || limit.is_some_and(|max| damage >= max - 1) {
                     return;
                 }
-                if self.gamemode.load() != GameMode::Creative
+                let Some(paid) = self.debit_one(slot, &stack, None).await else {
+                    return;
+                };
+                let mut thrown = stack.clone();
+                if paid
                     && limit.is_some()
-                    && rand::random::<u16>() % (u16::from(level(&stack, "unbreaking")) + 1) == 0
+                    && rand::random::<u16>() % (u16::from(level(&thrown, "unbreaking")) + 1) == 0
                 {
-                    super::survival::set_item_damage(&mut stack, damage + 1);
+                    super::survival::set_item_damage(&mut thrown, damage + 1);
                 }
-                self.launch(stack, 1., 0., None).await;
+                if !self.launch(thrown, 1., 0., None).await && paid {
+                    self.refund_placement(slot, &stack).await;
+                }
             }
             _ => {
                 let t = ticks as f64 / 20.;
@@ -253,11 +269,17 @@ impl Player {
                 if power < 0.1 {
                     return;
                 }
-                let Some(ammo) = self.ammo(&stack, slot, true).await else {
+                let Some((ammo, paid_ammo)) = self.ammo(&stack, slot, true).await else {
                     return;
                 };
-                self.launch(stack.clone(), power, 0., Some(ammo)).await;
-                self.wear(slot, &stack).await;
+                if self
+                    .launch(stack.clone(), power, 0., Some(ammo.clone()))
+                    .await
+                {
+                    self.wear(slot, &stack).await;
+                } else if paid_ammo {
+                    self.return_stack(ammo).await;
+                }
             }
         }
     }
@@ -266,9 +288,9 @@ impl Player {
         let pearl = s.item.id == Item::ENDER_PEARL.id;
         let snowball = s.item.id == Item::SNOWBALL.id;
         let wind = s.item.id == Item::WIND_CHARGE.id;
-        if !self.consume_one(slot, s, None).await {
+        let Some(paid) = self.debit_one(slot, s, None).await else {
             return;
-        }
+        };
         let w = self.world().await;
         let e = &self.living_entity.entity;
         let yaw = f64::from(e.yaw.load()).to_radians();
@@ -299,22 +321,29 @@ impl Player {
         entity.spawn_data.store(self.entity_id(), Relaxed);
         let (yaw, pitch) = angles(v);
         entity.set_rotation(yaw, pitch);
-        w.spawn_entity(Arc::new(Shot {
-            entity,
-            owner: self.entity_id(),
-            player_owned: true,
-            pickup: None,
-            effects: Default::default(),
-            damage: if fire {
-                5.
-            } else if wind {
-                1.
-            } else {
-                0.
-            },
-            age: AtomicU32::new(0),
-        }))
-        .await;
+        if !w
+            .spawn_entity(Arc::new(Shot {
+                entity,
+                owner: self.entity_id(),
+                player_owned: true,
+                pickup: None,
+                effects: Default::default(),
+                damage: if fire {
+                    5.
+                } else if wind {
+                    1.
+                } else {
+                    0.
+                },
+                age: AtomicU32::new(0),
+            }))
+            .await
+        {
+            if paid {
+                self.refund_placement(slot, s).await;
+            }
+            return;
+        }
         e.play_sound(if fire {
             Sound::EntityBlazeShoot
         } else if pearl {
@@ -328,7 +357,13 @@ impl Player {
         })
         .await;
     }
-    async fn launch(&self, stack: ItemStack, power: f64, angle: f64, ammo: Option<ItemStack>) {
+    async fn launch(
+        &self,
+        stack: ItemStack,
+        power: f64,
+        angle: f64,
+        ammo: Option<ItemStack>,
+    ) -> bool {
         let world = self.world().await;
         let e = &self.living_entity.entity;
         let trident = stack.item.id == Item::TRIDENT.id;
@@ -373,9 +408,11 @@ impl Player {
         entity.set_rotation(yaw, pitch);
         entity.velocity.store(v);
         if rocket && let Some(projectile) = &ammo {
-            super::use_item::spawn_rocket(&world, entity, projectile, None, true).await;
+            if !super::use_item::spawn_rocket(&world, entity, projectile, None, true).await {
+                return false;
+            }
             e.play_sound(Sound::ItemCrossbowShoot).await;
-            return;
+            return true;
         }
         let bonus = level(&stack, "power");
         let damage = if trident {
@@ -414,7 +451,7 @@ impl Player {
         } else {
             ammo
         };
-        world
+        if !world
             .spawn_entity(Arc::new(Shot {
                 entity,
                 owner: self.entity_id(),
@@ -424,7 +461,10 @@ impl Player {
                 damage,
                 age: AtomicU32::new(0),
             }))
-            .await;
+            .await
+        {
+            return false;
+        }
         e.play_sound(if trident {
             Sound::ItemTridentThrow
         } else if crossbow {
@@ -433,15 +473,17 @@ impl Player {
             Sound::EntityArrowShoot
         })
         .await;
+        true
     }
 }
 // AbstractArrow uses positive pitch above the horizon and yaw measured toward +X.
+/// None delegates to ordinary dispensing. Some(false) returns the reserved ammunition.
 pub(crate) async fn dispense(
     w: &Arc<crate::world::World>,
     at: BlockPos,
     dir: pumpkin_world::block::BlockDirection,
     s: &ItemStack,
-) -> bool {
+) -> Option<bool> {
     let (kind, damage, speed) = match s.item.registry_key {
         "arrow" | "tipped_arrow" => (EntityType::ARROW, 3., 1.1),
         "spectral_arrow" => (EntityType::SPECTRAL_ARROW, 3., 1.1),
@@ -452,7 +494,7 @@ pub(crate) async fn dispense(
         "experience_bottle" => (EntityType::EXPERIENCE_BOTTLE, 0., 1.375),
         "firework_rocket" => (EntityType::FIREWORK_ROCKET, 0., 0.5),
         "splash_potion" | "lingering_potion" => (EntityType::POTION, 0., 1.375),
-        _ => return false,
+        _ => return None,
     };
     let d = dir.to_offset().to_f64();
     let origin = at
@@ -476,10 +518,10 @@ pub(crate) async fn dispense(
     entity.velocity.store(v);
     let (yaw, pitch) = angles(v);
     entity.set_rotation(yaw, pitch);
-    if kind == EntityType::FIREWORK_ROCKET {
-        super::use_item::spawn_rocket(w, entity, s, None, true).await;
+    let admitted = if kind == EntityType::FIREWORK_ROCKET {
+        super::use_item::spawn_rocket(w, entity, s, None, true).await
     } else if matches!(kind, EntityType::POTION | EntityType::EXPERIENCE_BOTTLE) {
-        super::potions::launch_bottle(w, entity, -1, s.clone()).await;
+        super::potions::launch_bottle(w, entity, -1, s.clone()).await
     } else {
         let ammo = arrow(s).then(|| s.clone());
         let effects = ProjectileEffects {
@@ -496,7 +538,10 @@ pub(crate) async fn dispense(
             damage,
             age: AtomicU32::new(0),
         }))
-        .await;
+        .await
+    };
+    if !admitted {
+        return Some(false);
     }
     w.play_block_sound(
         Sound::BlockDispenserLaunch,
@@ -504,7 +549,7 @@ pub(crate) async fn dispense(
         at,
     )
     .await;
-    true
+    Some(true)
 }
 fn angles(v: Vector3<f64>) -> (f32, f32) {
     (
@@ -513,9 +558,9 @@ fn angles(v: Vector3<f64>) -> (f32, f32) {
     )
 }
 async fn exposed(w: &crate::world::World, p: BlockPos) -> bool {
-    w.get_top_block(pumpkin_util::math::vector2::Vector2::new(p.0.x, p.0.z))
+    w.loaded_top_block(pumpkin_util::math::vector2::Vector2::new(p.0.x, p.0.z))
         .await
-        <= p.0.y
+        .is_some_and(|top| top <= p.0.y)
 }
 #[derive(Default)]
 pub(super) struct ProjectileEffects {
@@ -544,9 +589,11 @@ impl ProjectileEffects {
         }
     }
     async fn channel(&self, w: &Arc<crate::world::World>, pos: Vector3<f64>) {
+        let block_pos = BlockPos::floored(pos.x, pos.y, pos.z);
         if !self.channeling
             || !w.weather.lock().await.thundering
-            || !exposed(w, BlockPos::floored(pos.x, pos.y, pos.z)).await
+            || !exposed(w, block_pos).await
+            || !w.rains_at(block_pos).await
         {
             return;
         }
@@ -800,6 +847,7 @@ impl EntityBase for Shot {
                             super::potions::arrow_mob(ammo, target.as_ref(), l).await;
                         }
                         if player_owned {
+                            l.last_player_hit.store(Some(self.owner));
                             l.player_hit_ticks.store(100, Relaxed);
                             let looting = if let Some(owner) = w.get_player_by_id(self.owner).await
                             {
@@ -1006,7 +1054,7 @@ impl EntityBase for Shot {
             }
             self.entity.remove().await;
             if let Some(stack) = self.pickup.clone()
-                && (!hit || self.effects.piercing > 0 || stack.item.id == Item::TRIDENT.id)
+                && (!hit || stack.item.id == Item::TRIDENT.id)
             {
                 if level(&stack, "loyalty") > 0
                     && let Some(owner) = w.get_player_by_id(self.owner).await

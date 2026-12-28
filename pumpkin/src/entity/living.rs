@@ -39,6 +39,7 @@ pub struct LivingEntity {
     pub(super) looting: AtomicU8,
     pub(super) burning: std::sync::atomic::AtomicU16,
     pub(super) player_hit_ticks: AtomicU8,
+    pub(super) last_player_hit: AtomicCell<Option<i32>>,
     /// The distance the entity has been falling.
     pub fall_distance: AtomicCell<f32>,
     pub active_effects: Mutex<HashMap<EffectType, Effect>>,
@@ -58,6 +59,7 @@ impl LivingEntity {
             looting: AtomicU8::new(0),
             burning: std::sync::atomic::AtomicU16::new(0),
             player_hit_ticks: AtomicU8::new(0),
+            last_player_hit: AtomicCell::new(None),
             active_effects: Mutex::new(HashMap::new()),
             has_effects: std::sync::atomic::AtomicBool::new(false),
         }
@@ -208,6 +210,13 @@ impl LivingEntity {
                 .chain(cause)
                 .any(|e| e.entity_type == pumpkin_data::entity::EntityType::PLAYER)
         {
+            self.last_player_hit.store(
+                source
+                    .into_iter()
+                    .chain(cause)
+                    .find(|e| e.entity_type == pumpkin_data::entity::EntityType::PLAYER)
+                    .map(|e| e.entity_id),
+            );
             self.looting.store(0, std::sync::atomic::Ordering::Relaxed);
             self.player_hit_ticks
                 .store(100, std::sync::atomic::Ordering::Relaxed);

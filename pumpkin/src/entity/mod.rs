@@ -115,6 +115,7 @@ pub struct Entity {
     tracker: tracker::Tracker,
     /// A unique identifier for the entity
     pub spawn_data: AtomicI32,
+    pub(crate) item_traits: std::sync::OnceLock<Box<mob::spawn_data::SpawnTraits>>,
     pub(crate) leash: tokio::sync::Mutex<Option<(i32, bool)>>,
     pub(crate) has_leash: AtomicBool,
     pub entity_id: EntityId,
@@ -183,6 +184,7 @@ impl Entity {
         Self {
             tracker: Default::default(),
             spawn_data: AtomicI32::new(0),
+            item_traits: Default::default(),
             leash: Default::default(),
             has_leash: AtomicBool::new(false),
             entity_id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -439,6 +441,7 @@ impl Entity {
         let mut b = i8::from(self.on_fire.load(Ordering::Relaxed))
             | i8::from(self.sneaking.load(Ordering::Relaxed)) << 1
             | i8::from(self.sprinting.load(Ordering::Relaxed)) << 3
+            | i8::from(self.item_traits.get().is_some_and(|d| d.glowing)) << 6
             | i8::from(self.fall_flying.load(Ordering::Relaxed)) << 7;
         if value {
             b |= 1 << index;
@@ -451,6 +454,9 @@ impl Entity {
 
     /// Plays sound at this entity's position with the entity's sound category
     pub async fn play_sound(&self, sound: Sound) {
+        if self.item_traits.get().is_some_and(|d| d.silent) {
+            return;
+        }
         let category = if self.entity_type == EntityType::PLAYER {
             SoundCategory::Players
         } else {

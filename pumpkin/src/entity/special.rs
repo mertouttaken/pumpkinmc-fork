@@ -286,13 +286,14 @@ impl MobEntity {
                     T::WITCH
                 };
                 let new = mob::from_type(kind, e.pos.load(), w).await;
-                let (old_age, saddled) = {
-                    let mut a = self.animal.lock().await;
-                    let saddled = is_pig && std::mem::take(&mut a.saddle);
-                    (a.age, saddled)
-                };
+                let old_age = self.animal.lock().await.age;
                 let old_effects = self.living_entity.active_effects.lock().await.clone();
                 if let Some(m) = new.mob() {
+                    m.from_spawner
+                        .store(self.from_spawner.load(Relaxed), Relaxed);
+                    m.living_entity
+                        .last_player_hit
+                        .store(self.living_entity.last_player_hit.load());
                     let ne = &m.living_entity.entity;
                     ne.yaw.store(e.yaw.load());
                     ne.head_yaw.store(e.head_yaw.load());
@@ -320,7 +321,31 @@ impl MobEntity {
                         m.animal.lock().await.age = old_age;
                     }
                 }
-                if w.spawn_entity(new.clone()).await {
+                // Replace in place so a full chunk need not admit a second entity.
+                // The new species must still satisfy its own configured limit.
+                let committed = {
+                    let mut animal = self.animal.lock().await;
+                    let mut entities = w.entities.write().await;
+                    let next = new.get_entity();
+                    if self.living_entity.health.load() > 0.
+                        && entities
+                            .get(&e.entity_uuid)
+                            .is_some_and(|v| v.get_entity().entity_id == e.entity_id)
+                        && !entities.contains_key(&next.entity_uuid)
+                        && e.chunk_pos.load() == next.chunk_pos.load()
+                        && World::can_admit(&entities, new.as_ref(), Some(e.entity_id))
+                    {
+                        entities.remove(&e.entity_uuid);
+                        entities.insert(next.entity_uuid, new.clone());
+                        Some(is_pig && std::mem::take(&mut animal.saddle))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(saddled) = committed {
+                    e.release_leash(None).await;
+                    e.forget_all().await;
+                    w.publish_spawn(new.as_ref()).await;
                     if is_pig
                         && old_age < 0
                         && let Some(m) = new.mob()
@@ -333,12 +358,7 @@ impl MobEntity {
                     if saddled {
                         drop_stack(w, &e.block_pos.load(), ItemStack::new(1, Item::SADDLE)).await;
                     }
-                    e.remove().await;
                     return true;
-                }
-                // Roll back conversion state if insertion failed (e.g. chunk mob limit).
-                if saddled {
-                    self.animal.lock().await.saddle = true;
                 }
                 self.special.variant.store(false, Relaxed);
             }
@@ -415,8 +435,10 @@ impl MobEntity {
                 .await
                 .into_values()
             {
-                if !matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
+                if !p.has_client_loaded()
+                    || !matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
                     || p.living_entity.health.load() <= 0.
+                    || p.abilities.lock().await.invulnerable
                 {
                     continue;
                 }

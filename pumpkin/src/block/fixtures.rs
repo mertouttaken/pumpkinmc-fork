@@ -383,9 +383,7 @@ impl Player {
             GameMode::Survival | GameMode::Creative
         ) {
             if b.name == "daylight_detector" {
-                if let Ok(id) = w.get_block_state_id(&pos).await {
-                    super::blocks::redstone::plates::daylight(w, b, pos, id, true).await;
-                }
+                super::blocks::redstone::daylight_detector::toggle_inverted(w, b, pos).await;
                 return true;
             }
             if b.name == "flower_pot"
@@ -544,7 +542,7 @@ impl Player {
 }
 
 impl Player {
-    async fn fertilize(
+    pub(crate) async fn fertilize(
         &self,
         w: &Arc<World>,
         b: &Block,
@@ -552,128 +550,15 @@ impl Player {
         slot: usize,
         s: &ItemStack,
     ) -> bool {
-        let Ok(id) = w.get_block_state_id(&p).await else {
+        let Some(plan) = super::blocks::crops::bone_meal(w, p, Some(b)).await else {
             return false;
         };
-        let mut changes = vec![];
-        let n = b.name;
-        let max = match n {
-            "wheat" | "potatoes" | "carrots" | "pumpkin_stem" | "melon_stem" => 7,
-            "beetroots" | "sweet_berry_bush" => 3,
-            "cocoa" => 2,
-            _ => 0,
-        };
-        if max > 0 {
-            let age = prop(b, id, "age").parse::<u8>().unwrap_or(0);
-            if age >= max {
-                return false;
-            }
-            let step = if max == 7 {
-                2 + rand::random::<u8>() % 4
-            } else {
-                1
-            };
-            changes.push((
-                p,
-                state(b, id, &[("age", &(age + step).min(max).to_string())]),
-            ));
-        } else if n == "grass_block" || n == "moss_block" {
-            for i in 0..36 {
-                let delta = || i32::from(rand::random::<u8>() % 9) - 4;
-                let base = if i == 0 {
-                    p
-                } else {
-                    BlockPos::new(p.0.x + delta(), p.0.y, p.0.z + delta())
-                };
-                if w.get_block(&base).await.is_ok_and(|v| v.id == b.id)
-                    && w.get_block_state(&base.up()).await.is_ok_and(|s| s.air)
-                {
-                    let plant = match rand::random::<u8>() % 10 {
-                        0 => Block::POPPY,
-                        1 => Block::DANDELION,
-                        _ => Block::SHORT_GRASS,
-                    };
-                    changes.push((base.up(), plant.default_state_id));
-                }
-            }
-        } else if matches!(n, "short_grass" | "fern")
-            && w.get_block_state(&p.up()).await.is_ok_and(|s| s.air)
-        {
-            let plant = if n == "fern" {
-                Block::LARGE_FERN
-            } else {
-                Block::TALL_GRASS
-            };
-            for (at, half) in [(p, "lower"), (p.up(), "upper")] {
-                changes.push((at, state(&plant, plant.default_state_id, &[("half", half)])));
-            }
-        } else if let Some(wood) = n.strip_suffix("_sapling") {
-            let Some(log) = Block::from_registry_key(&format!("{wood}_log")) else {
-                return false;
-            };
-            let Some(leaves) = Block::from_registry_key(&format!("{wood}_leaves")) else {
-                return false;
-            };
-            if prop(b, id, "stage") == "0" {
-                changes.push((p, state(b, id, &[("stage", "1")])));
-            } else {
-                let height = 4 + i32::from(rand::random::<u8>() % 3);
-                for y in 0..=height + 1 {
-                    let radius: i32 = if y < height - 2 {
-                        0
-                    } else if y < height {
-                        2
-                    } else {
-                        1
-                    };
-                    for x in -radius..=radius {
-                        for z in -radius..=radius {
-                            if radius > 0 && x.abs() == radius && z.abs() == radius {
-                                continue;
-                            }
-                            let pos = BlockPos::new(p.0.x + x, p.0.y + y, p.0.z + z);
-                            let trunk = x == 0 && z == 0 && y < height;
-                            if pos != p
-                                && !w.get_block_state(&pos).await.is_ok_and(|s| s.replaceable)
-                            {
-                                if trunk {
-                                    return false;
-                                }
-                                continue;
-                            }
-                            let leaf = state(
-                                &leaves,
-                                leaves.default_state_id,
-                                &[(
-                                    "distance",
-                                    &(x.abs() + z.abs() + (y - height + 1).max(0))
-                                        .clamp(1, 6)
-                                        .to_string(),
-                                )],
-                            );
-                            changes.push((pos, if trunk { log.default_state_id } else { leaf }));
-                        }
-                    }
-                }
-            }
-        } else if matches!(n, "sunflower" | "rose_bush" | "lilac" | "peony")
-            && let Some(item) = Item::from_registry_key(n)
-        {
-            if self.consume_one(slot, s, None).await {
-                super::drop_stack(w, &p, ItemStack::new(1, item)).await;
-            }
+        let Some(paid) = self.debit_one(slot, s, None).await else {
             return true;
+        };
+        if !plan.apply(w, p).await && paid {
+            self.refund_placement(slot, s).await;
         }
-        if changes.is_empty() || !self.consume_one(slot, s, None).await {
-            return false;
-        }
-        for (pos, value) in changes {
-            w.set_block_state(&pos, value, BlockFlags::NOTIFY_ALL).await;
-        }
-        w.broadcast_packet_all(&pumpkin_protocol::client::play::CWorldEvent::new(
-            1505, p, 0, false,
-        ))
-        .await;
         true
     }
 }

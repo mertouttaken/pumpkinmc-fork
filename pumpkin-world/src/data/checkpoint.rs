@@ -22,6 +22,7 @@ const SIDECARS: &[&str] = &[
     "pumpkin-furnaces-v1.json",
     "pumpkin-gamerules-v1.json",
     "pumpkin-interactive-v1.json",
+    "pumpkin-pending-outputs-v1.json",
     "pumpkin-maps-v1.json",
     "pumpkin-mobs-v1.json",
     "pumpkin-scoreboard-v1.json",

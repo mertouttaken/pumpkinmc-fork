@@ -46,8 +46,12 @@ impl Stack {
 struct Saved {
     id: String,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_traits: Option<Box<mob::spawn_data::SpawnTraits>>,
     #[serde(default)]
     variant: bool,
+    #[serde(default)]
+    from_spawner: bool,
     #[serde(default)]
     timer: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,17 +95,19 @@ impl World {
             };
             let e = target.get_entity();
             let kind = e.entity_type.resource_name;
-            if !matches!(
-                kind,
-                "shulker"
-                    | "creeper"
-                    | "allay"
-                    | "piglin"
-                    | "end_crystal"
-                    | "zombified_piglin"
-                    | "villager"
-                    | "witch"
-            ) && !super::animals::frame(kind)
+            if e.item_traits.get().is_none()
+                && !matches!(
+                    kind,
+                    "shulker"
+                        | "creeper"
+                        | "allay"
+                        | "piglin"
+                        | "end_crystal"
+                        | "zombified_piglin"
+                        | "villager"
+                        | "witch"
+                )
+                && !super::animals::frame(kind)
                 && !vehicle(kind)
                 && kind != "armor_stand"
                 && !super::animals::animal_kind(kind)
@@ -130,6 +136,11 @@ impl World {
             records.push(Saved {
                 id: e.entity_uuid.to_string(),
                 kind: kind.into(),
+                item_traits: e.item_traits.get().cloned().map(|mut data| {
+                    data.hunting_cooldown = a.hunting_cooldown;
+                    data
+                }),
+                from_spawner: m.from_spawner.load(std::sync::atomic::Ordering::Relaxed),
                 variant: m.special.variant.load(std::sync::atomic::Ordering::Relaxed),
                 timer: m.special.timer.load(std::sync::atomic::Ordering::Relaxed),
                 special_cooldown: matches!(kind, "sniffer" | "allay").then(|| {
@@ -182,17 +193,28 @@ impl World {
             let n = kind.resource_name;
             if !seen.insert(id)
                 || s.health <= 0.
-                || (!matches!(
-                    n,
-                    "shulker"
-                        | "creeper"
-                        | "allay"
-                        | "piglin"
-                        | "end_crystal"
-                        | "zombified_piglin"
-                        | "villager"
-                        | "witch"
-                ) && !super::animals::frame(n)
+                || s.item_traits.as_ref().is_some_and(|data| {
+                    !data.valid(n)
+                        || n == "phantom"
+                        || Item::from_registry_key(&format!("{n}_spawn_egg")).is_none()
+                            && !mob::spawn_data::aquatic(n)
+                        || s.age != 0
+                            && !super::animals::animal_kind(n)
+                            && !matches!(n, "villager" | "tadpole")
+                })
+                || (s.item_traits.is_none()
+                    && !matches!(
+                        n,
+                        "shulker"
+                            | "creeper"
+                            | "allay"
+                            | "piglin"
+                            | "end_crystal"
+                            | "zombified_piglin"
+                            | "villager"
+                            | "witch"
+                    )
+                    && !super::animals::frame(n)
                     && !vehicle(n)
                     && n != "armor_stand"
                     && !super::animals::animal_kind(n))
@@ -201,6 +223,15 @@ impl World {
             }
             let [x, y, z] = s.pos;
             let entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
+            if let Some(data) = s.item_traits {
+                entity
+                    .invulnerable
+                    .store(data.invulnerable, std::sync::atomic::Ordering::Relaxed);
+                entity
+                    .item_traits
+                    .set(data)
+                    .map_err(|_| ErrorKind::InvalidData)?;
+            }
             entity.set_rotation(s.yaw, s.pitch);
             entity
                 .spawn_data
@@ -215,6 +246,8 @@ impl World {
             let target = mob::from_entity(entity).await;
             let m = target.mob().ok_or(ErrorKind::InvalidData)?;
             m.living_entity.health.store(s.health);
+            m.from_spawner
+                .store(s.from_spawner, std::sync::atomic::Ordering::Relaxed);
             m.special
                 .variant
                 .store(s.variant, std::sync::atomic::Ordering::Relaxed);
@@ -238,6 +271,11 @@ impl World {
                 rotation: s.rotation,
                 sheared: s.sheared,
                 age: s.age,
+                hunting_cooldown: target
+                    .get_entity()
+                    .item_traits
+                    .get()
+                    .map_or(0, |d| d.hunting_cooldown),
                 bee_data: s.bee_data,
                 nectar: s.nectar,
                 hive: s.hive,
@@ -292,7 +330,44 @@ impl MobEntity {
             .iter()
             .map(|(slot, item)| (*slot, Slot::from(item)))
             .collect();
-        if a.age < 0 {
+        if let Some(data) = e.item_traits.get() {
+            use pumpkin_protocol::codec::var_int::VarInt;
+            if data.glowing {
+                let flags = 64i8 | i8::from(e.on_fire.load(std::sync::atomic::Ordering::Relaxed));
+                meta(&mut buf, 0, MetaDataType::Byte, flags);
+            }
+            if let Some(name) = &data.name {
+                // Optional text uses a presence byte followed by one unnamed NBT value.
+                buf.extend([2, MetaDataType::OptionalTextComponent as u8, 1]);
+                buf.extend(name.encode());
+            }
+            for (index, enabled) in [(3, data.visible), (4, data.silent), (5, data.no_gravity)] {
+                if enabled {
+                    meta(&mut buf, index, MetaDataType::Boolean, true);
+                }
+            }
+            meta(
+                &mut buf,
+                9,
+                MetaDataType::Float,
+                self.living_entity.health.load(),
+            );
+            if data.no_ai {
+                meta(&mut buf, 15, MetaDataType::Byte, 1i8);
+            }
+            if data.bucket {
+                meta(
+                    &mut buf,
+                    if n == "axolotl" { 19 } else { 16 },
+                    MetaDataType::Boolean,
+                    true,
+                );
+            }
+            if let Some(v) = data.variant {
+                meta(&mut buf, 17, MetaDataType::Integer, VarInt(v));
+            }
+        }
+        if a.age < 0 && n != "tadpole" {
             meta(&mut buf, 16, MetaDataType::Boolean, true);
         }
         let variant = self
@@ -401,8 +476,13 @@ impl MobEntity {
                     equipment.push((slot, Slot::from(stack)));
                 }
             }
-        } else if n == "sheep" && a.sheared > 0 {
-            meta(&mut buf, 17, MetaDataType::Byte, 16i8);
+        } else if n == "sheep" && (a.sheared > 0 || e.wool_color() != 0) {
+            meta(
+                &mut buf,
+                17,
+                MetaDataType::Byte,
+                e.wool_color() | if a.sheared > 0 { 16 } else { 0 },
+            );
         } else if matches!(n, "wolf" | "cat" | "parrot")
             && let Some(id) = a.owner
         {
@@ -425,6 +505,21 @@ impl MobEntity {
             equipment.push((EquipmentSlot::Body, Slot::from(stack)));
         }
         drop(a);
+        if n == "command_block_minecart"
+            && let Some((cmd, _)) = e
+                .world
+                .read()
+                .await
+                .admin
+                .read()
+                .await
+                .command_minecarts
+                .get(&e.entity_uuid)
+                .cloned()
+            && !cmd.is_empty()
+        {
+            meta(&mut buf, 14, MetaDataType::String, cmd.as_str());
+        }
         if !buf.is_empty() {
             buf.push(255);
             p.client

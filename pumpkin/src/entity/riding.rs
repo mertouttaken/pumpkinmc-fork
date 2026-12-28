@@ -179,10 +179,12 @@ impl Player {
         }) {
             return;
         }
-        if !self.consume_one(slot, s, None).await {
-            return;
+        if let Some(paid) = self.debit_one(slot, s, None).await
+            && !spawn_vehicle(&w, kind, pos, e.yaw.load()).await
+            && paid
+        {
+            self.refund_placement(slot, s).await;
         }
-        spawn_vehicle(&w, kind, pos, e.yaw.load()).await;
     }
     pub async fn dismount(&self) {
         let id = self.riding.swap(-1, Relaxed);
@@ -754,7 +756,7 @@ pub(crate) async fn spawn_vehicle(
     kind: EntityType,
     pos: pumpkin_util::math::vector3::Vector3<f64>,
     yaw: f32,
-) {
+) -> bool {
     let n = kind.resource_name;
     let v = mob::from_type(kind, pos, w).await;
     v.get_entity().set_rotation(yaw, 0.);
@@ -764,5 +766,5 @@ pub(crate) async fn spawn_vehicle(
             m.ride.lock().await.storage = Some(Arc::new(Mutex::new(Box::<Hopper>::default())));
         }
     }
-    w.spawn_entity(v).await;
+    w.spawn_entity(v).await
 }

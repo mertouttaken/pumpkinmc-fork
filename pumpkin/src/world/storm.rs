@@ -46,7 +46,7 @@ impl World {
         }
     }
 
-    async fn rains_at(&self, pos: BlockPos) -> bool {
+    pub(crate) async fn rains_at(&self, pos: BlockPos) -> bool {
         if !(-64..=320).contains(&pos.0.y) {
             return false;
         }

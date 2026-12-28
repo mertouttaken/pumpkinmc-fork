@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use pumpkin_data::block::{
     Block, BlockProperties, CactusLikeProperties, EnumVariants, Integer0To15,
 };
+use pumpkin_data::tag::Tagable;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_world::block::BlockDirection;
 use pumpkin_world::chunk::TickPriority;
@@ -19,13 +20,20 @@ pub struct SugarCaneBlock;
 #[async_trait]
 impl PumpkinBlock for SugarCaneBlock {
     async fn on_scheduled_tick(&self, world: &Arc<World>, _block: &Block, pos: &BlockPos) {
-        if !self.can_place_at(world, pos).await {
-            world.break_block(pos, None, BlockFlags::NOTIFY_ALL).await;
+        if let Ok((current, state)) = world.get_block_and_block_state(pos).await
+            && current == Block::SUGAR_CANE
+            && !self.can_place_at(world, pos).await
+        {
+            world
+                .break_if_unchanged(pos, None, BlockFlags::NOTIFY_ALL, Some(state.id))
+                .await;
         }
     }
 
     async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
-        if world.get_block_state(&pos.up()).await.is_ok_and(|s| s.air) {
+        if let Ok(above) = world.get_block_state(&pos.up()).await
+            && above.air
+        {
             let mut height = 1;
             while world
                 .get_block(&BlockPos::new(pos.0.x, pos.0.y - height, pos.0.z))
@@ -37,31 +45,36 @@ impl PumpkinBlock for SugarCaneBlock {
                     return;
                 }
             }
-            let Ok(current) = world.get_block_state(pos).await else {
+            let Ok((base, current)) = world.get_block_and_block_state(pos).await else {
                 return;
             };
+            if base != Block::SUGAR_CANE {
+                return;
+            }
             let state_id = current.id;
             let age = CactusLikeProperties::from_state_id(state_id, block).age;
             if age == Integer0To15::L15 {
                 world
-                    .set_block_state(
-                        &pos.up(),
-                        Block::SUGAR_CANE.default_state_id,
+                    .commit_block_group(
+                        &std::collections::HashMap::from([(*pos, state_id), (pos.up(), above.id)]),
+                        &[
+                            (*pos, Block::SUGAR_CANE.default_state_id),
+                            (pos.up(), Block::SUGAR_CANE.default_state_id),
+                        ],
                         BlockFlags::NOTIFY_ALL,
                     )
-                    .await;
-                let props = CactusLikeProperties {
-                    age: Integer0To15::L0,
-                };
-                world
-                    .set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS)
                     .await;
             } else {
                 let props = CactusLikeProperties {
                     age: Integer0To15::from_index(age.to_index() + 1),
                 };
                 world
-                    .set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS)
+                    .replace_block_state(
+                        pos,
+                        state_id,
+                        props.to_state_id(block),
+                        BlockFlags::NOTIFY_LISTENERS,
+                    )
                     .await;
             }
         }
@@ -94,13 +107,16 @@ impl PumpkinBlock for SugarCaneBlock {
             return true;
         }
 
-        // TODO: use tags
-        if block == Block::DIRT || block == Block::SAND {
+        if block.is_tagged_with("minecraft:dirt") == Some(true)
+            || block.is_tagged_with("minecraft:sand") == Some(true)
+        {
             for direction in BlockDirection::horizontal() {
                 if world
-                    .get_block(&pos.down().offset(direction.to_offset()))
+                    .get_block_and_block_state(&pos.down().offset(direction.to_offset()))
                     .await
-                    .is_ok_and(|b| b == Block::WATER)
+                    .is_ok_and(|(b, s)| {
+                        b == Block::FROSTED_ICE || crate::block::fixtures::contains_water(&b, s.id)
+                    })
                 {
                     return true;
                 }

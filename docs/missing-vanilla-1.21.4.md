@@ -31,6 +31,197 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 11 | Bees, archaeology and block drops | Implemented for Skyblock, independent review and gameplay verification pending |
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
+| 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
+
+### Phase 14 — Vanilla compatibility and stabilization
+
+These checks cover the Skyblock scope above. A completed implementation still requires owner gameplay verification.
+
+#### High priority
+
+- [x] 14.1 Review item duplication risks across inventory operations. Source review complete, gameplay verification pending.
+- [x] 14.2 Prevent item loss and reconcile inventory and cursor updates. Source review complete, gameplay verification pending.
+- [x] 14.3 Check hopper and container transfers, including packed storage. Source review complete, gameplay verification pending.
+- [x] 14.4 Check automatic pistons, sticky pistons and redstone timing. Source review complete, gameplay verification pending.
+- [x] 14.5 Review automatic farms, harvesting and item collection. Source review complete, gameplay verification pending.
+- [x] 14.6 Check data preservation across chunk loading and unloading. Source review complete, gameplay verification pending.
+
+#### Medium priority
+
+- [x] 14.7 Review mob spawn limits and AI. Source review complete, gameplay verification pending.
+- [x] 14.8 Review villager trading and personal discounts. Source review complete, gameplay verification pending.
+- [x] 14.9 Check bone meal and crop growth. Source review complete, gameplay verification pending.
+- [x] 14.10 Support custom entity NBT in dispenser spawn eggs and aquatic buckets. Source review complete, gameplay verification pending.
+- [x] 14.11 Check ice melting and lighting calculations. Source review complete, gameplay verification pending.
+- [x] 14.12 Cross-check enchantment and combat interactions. Source review complete, gameplay verification pending.
+
+#### Low priority
+
+- [x] 14.13 Persist command storage across restarts. Source review complete, gameplay verification pending.
+- [x] 14.14 Reconcile reports and document remaining limitations. Source review complete, gameplay verification pending.
+
+#### First pass on 14.1–14.3
+
+| Severity | Source finding and action | Owner verification pending |
+| --- | --- | --- |
+| High | Dispensers used to publish an empty shulker box before filling it. Packed slots now accompany the block write and the first inventory accessor claims them once. | Dispense a loaded box against a running hopper. Check total counts, slots and item components after breaking it. |
+| High | A rejected item ejection, primed TNT spawn or ordinary spawn egg/armor stand spawn could consume the reserved item. These paths now attempt to return it to the source and report failure. | Reach the applicable chunk cap, trigger once and compare source counts. Repeat below the cap. |
+| Medium | Hopper discovery omitted shulker boxes. Both transfer directions now work through the existing move event. Planning and commit skip nested boxes and recheck both locations. | Try a colored box, a nested box followed by a valid stack, and a cancelled move. Check both inventories. |
+
+#### Second pass on 14.1–14.3 and 14.6
+
+| Severity | Source finding and action | Owner verification pending |
+| --- | --- | --- |
+| High | Crafter output and container remainders could disappear after an incomplete insertion and a failed ejection. Only the uninserted quantity goes to the retry queue. | Leave room for part of a recipe output, hit the item cap, restart and free capacity. Count all output and recipe remainders. |
+| High | A refund could fail twice if the dispenser or dropper was removed or filled and no more item entities were allowed. The queue retains the failed ejection independently of the source. | Fill or remove the source, unload the chunk and reload it. Check quantity and components after the cap clears. |
+| High | Aquatic buckets could place water without a mob. The expected block state and entity limits now gate both changes. Contention on the entity registry also returns the full bucket. | At the mob cap check that no water appears and the bucket stays full. With room for a mob, check for one mob, water and one empty bucket. |
+| High | Failed dispenser projectile and vehicle spawns now refund the reserved item. Rejected golem and Wither construction restores removed parts and returns the head. A changed position receives a fallback item instead of being overwritten. | Exercise arrows, rockets, potions, boats, minecarts and each construction at the entity cap. Verify the inputs remain available exactly once. |
+
+**Persistence and limits.** Keep `pumpkin-pending-outputs-v1.json` with the world and its checkpoint. The world retries up to 16 records every 20 ticks, only with the origin and target chunks loaded. Blocked records rotate to the back. The source position pauses new dispenser, dropper and crafter actions until its backlog clears. An unreadable queue pauses those actions globally and prevents overwriting that file. Retries eject into the world, even if a container has since appeared. Ordinary ground items after ejection still follow existing world persistence rules.
+
+The broader inventory and chunk audits remain open. Direct player use of vehicles and projectiles, crash recovery and live checks were outside this dispenser pass. Section 14.10 covers supported spawn data.
+
+#### Third pass on 14.1–14.6
+
+| Severity | Source finding and change | Owner verification pending |
+| --- | --- | --- |
+| High | Held items, menu slots, cursor stacks and furnace results were debited even when a drop was rejected. Debit follows successful insertion or merging. A rejected furnace result leaves its XP ledger intact. | At the item cap try Q, Ctrl+Q, left/right outside clicks and furnace output drops. Count stacks and XP before and after freeing capacity. |
+| High | Returning a closing menu input could fail with both inventory and ground capacity exhausted. The profile now retains it in `PumpkinPendingInputs`. With no menu open, one queued stack can return to an empty slot every 20 ticks. | Close a menu with a full inventory and item cap. Free a slot, then repeat across a reconnect. Check item components and count. |
+| High | Chunk saves removed pending ticks from the live scheduler during disk I/O. A save now snapshots deadlines and keeps cancellations and deduplication active. Unload requires matching live and saved tick lists. | Schedule a harvest during a save, cancel it by removing the crop, reload and check for stale or duplicate operations. Also check a repeater crossing an unload boundary. |
+| High | Break listeners could change a piston or the planned push. The break path rechecks the base after the callback. Movement with fragile blocks rebuilds its plan before writing. Piston heads must match the base type and direction. Height limits prevent pushing beyond the build area. | Rotate or remove the piston during the break callback. Change a destination and check that the old plan is abandoned. Check pushes at both vertical limits. |
+| Medium | Shared viewers could receive stale slots after switching menus. Player, hopper and dispenser updates check the live menu and viewer before sending. Comparator updates include both halves of a double chest. | Open the same chest twice with two players, switch one viewer to another menu and transfer items via hopper. Check both comparator outputs. |
+
+**Limits.** Full farm timing, plugin behavior and recovery still need gameplay checks. A queued profile refund requires player data saving to survive a restart.
+
+#### Fourth pass on 14.1, 14.2 and 14.4–14.7
+
+| Severity | Source finding and change | Owner verification pending |
+| --- | --- | --- |
+| High | Sequential piston writes could move an outdated source or overwrite a replacement at the destination. The base, head, moved blocks, free space and inspected attachments are checked under ordered chunk locks before the first write. Sticky retraction publishes the pulled block directly at the former head. | Push and pull across x/z chunk boundaries, including negative coordinates, mixed slime and honey, an obstructed branch and competing pistons. Count blocks before and after. |
+| High | Multi-cell growth could overwrite a recently placed block or leave a partial plant. Cane, cactus, bamboo, kelp, fruit with its attached stem and sapling trees now check the observed states as a group. Aging and delayed survival checks also compare the original state. | Change the target during growth. Harvest the top in the same tick, then check the base, fruit stem and kelp tip. Repeat across a chunk edge. |
+| High | Ordinary placement and egg spawning could precede payment. Entity admission failures could consume stands, frames, boats and minecarts. Reserve in the selected hand first, then refund only a real debit on failure. A changed hand is never overwritten. | Test main and offhand, Creative, world limits, a filled original slot and rejected spawns. Include a named item and a packed box. |
+| High | Separate writes could leave an orphaned bed or door. Player placement now checks both destinations together. Block reads and writes enforce the overworld range of −64 through 319. | Occupy the second destination, place beds across chunk edges and try a door at Y=318 and Y=319. Check both cells and item count. |
+| Medium | Sugar cane only accepted plain sand or dirt and literal water. It now uses the block tags for dirt and sand, the existing water-content check and frosted ice. | Compare grass, red sand and waterlogged neighbors. Remove the water and check the survival tick. |
+
+**Boundaries.** `world/block_group.rs` locks loaded chunks in the same coordinate order as lighting. A changed observation or unavailable chunk aborts the grouped write. The server queues block updates before releasing the locks and runs neighbor callbacks afterward. Fragile blocks broken through cancellable events before a piston move are separate actions. A later cancellation cannot roll back an earlier break. This is an in-memory block change guarantee, not a crash recovery guarantee.
+
+#### Fifth pass on 14.1–14.5
+
+| Severity | Source finding and change | Owner verification pending |
+| --- | --- | --- |
+| High | Hand-launched tridents, bows, crossbows, firework rockets, thrown splash or lingering potions, experience bottles, ender pearls, wind charges, fire charges, snowballs and eggs were consumed even when the chunk entity cap rejected projectile admission. All four player projectile paths now reserve before spawning and refund real debits on rejection without wearing the launching weapon. | Reach the chunk entity cap and throw a Loyalty trident, ender pearl, splash potion, rocket, bow arrow and loaded crossbow. Verify every item and durability count remains intact. |
+| High | Redstone pistons broke fragile blocks with `FORCE_STATE` and without `NOTIFY_NEIGHBORS`, leaving `attached_pumpkin_stem` and `attached_melon_stem` stuck pointing at air after the first harvest, preventing `kelp_plant` from reverting to a growing `kelp` tip, and skipping `on_state_replaced` on pushed shulker boxes. Fragile piston breaks now use `BlockFlags::NOTIFY_ALL` before rebuilding the move plan, and `breaks_on_push` covers shulker boxes, dripstone, amethyst buds/clusters, cocoa, nether wart, berries, torchflowers, pitcher crops, chorus, vines, mushrooms, flowers, candles and lanterns. | Build an observer-piston melon, pumpkin, kelp, dripstone and shulker-unloader farm and verify the second and third automatic harvests and full shulker slot preservation. |
+| Medium | Hopper discovery and transfer planning omitted brewing stands, and brewing viewer updates bypassed `sync_shared_menu`. Hoppers now extract from bottle slots `0..=2` below, insert ingredients into slot `3` from above, and feed `blaze_powder` into slot `4` or single bottles (`potion`, `splash_potion`, `lingering_potion`, `glass_bottle`) into empty slots `0..=2` from the sides. | Run an automated hopper-fed brewing stand (top ingredient, side fuel and bottles, bottom output) with two open viewers. |
+
+#### Phase 14.7 — Mob limits and targeting
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| HIGH | Concurrent spawn attempts could use the same free slot. A spawner callback could also change the block or its configuration before insertion. | Recheck live nearby or category counts and chunk limits while holding the entity registry write lock. Revalidate the spawner, delay, species, activating players and placement after the callback. |
+| HIGH | Reloading a saved mob or converting it could lose its spawner origin and bypass the configured XP restriction. | Persist the flag for supported records and carry it through curing and lightning conversions. Older records without the flag default to false. |
+| MEDIUM | Wide mobs could intersect adjacent blocks or a fence below. A golem could appear inside a villager or above an empty island column. | Check the body volume, loaded terrain and occupied space. Try eight nearby golem columns and recheck living villagers and nearby golems before insertion. |
+| MEDIUM | Lightning conversions could fail at a full chunk cap even though the old entity would leave. | Replace the original under the registry lock, crediting only its slot and enforcing the destination species limit. Release the leash and handle the saddle only after success. |
+| MEDIUM | Repeated targeting cleared cached chase routes. A failed route search could retain stale waypoints. | Preserve a continuing chase, discard failed paths and clear movement when pursuit ends. Clear the creeper fuse on Peaceful. |
+| MEDIUM | A nearby bystander could be treated as the last attacker. Idle Warden anger decay was unreachable. | Track the player ID during the hit credit window, expire it with the timer and run anger decay before the targeting interval filter. Proximity, sound and stare responses still apply independently. |
+
+**Gameplay checks pending.** Compete for the final spawn slot, cancel or change a spawner during its event, then reload a spawner mob and check XP. Try a low ceiling, a fence and a small island with three villagers. Check conversions at both total and species caps. With two players, verify retaliation, obstacle pursuit, idle anger decay and a switch to Peaceful during a creeper fuse.
+
+**Scope.** Player and terrain observations can change independently of the entity registry. Historical spawner origin cannot be reconstructed from older records. Lighting, habitat rules, golem placement and Warden behavior remain approximations.
+
+#### Phase 14.8 — Villager trading and personal discounts
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| HIGH | With professions and leveling disabled, each new menu had fresh stock. Two viewers could each buy the last unit. | Store the fallback farmer stock separately on the villager. Both modes check and record use under the shared trade lock. |
+| HIGH | A result click could refresh a stale offer and charge the new price from a larger input stack without a second click. | Validate the displayed offer against the current player-specific quote before payment. If stock runs out or the quote changes, refresh without consuming inputs. |
+| MEDIUM | Curing granted XP but did not remember the player. The client always received a zero special price. | Persist the curing UUID and individual trading scores. Apply the same adjustment to the offer packet, payment preview and final transaction. Refuse a cure when saving its record fails. |
+| MEDIUM | Refresh could restore demand even when demand pricing was off, or keep stale offers after a profession change. | Use the same offer builder for opening, refreshing and committing. Compare item components, quantities, result, price and use limit. |
+| MEDIUM | Rewinding time could repeat a restock. A failed save could leave newly available stock in memory. | Ignore earlier windows, restore affected records on a failed write and delay the retry. Advertise the configured restock flag. |
+
+**Skyblock pricing.** Each player starts at zero with each villager. A cure grants the curing player 100 permanent points with that villager. Each successful trade adds two trading points up to 25. At restock, trading points fall by two per elapsed day with a known previous window. With restocking disabled, they do not decay. The first payment gets a reduction of `floor(points × multiplier)` after demand and before the stack clamp. The minimum payment is one. Secondary payments and results are unchanged. For example, a base price of 20 at multiplier 0.05 and zero demand costs 15 for the curing player and 20 for a new viewer.
+
+**Limits.** These direct discounts do not model gossip propagation, negative reputation or raid rewards. Existing saves cannot identify earlier cures. A villager record, the world entity file and player inventory are separate saves. A crash between writes can still leave them inconsistent.
+
+**Gameplay checks pending.** Compare two players before and after a cure, including after restart. Verify the first and second payments on a librarian book. Leave both menus open across a restock with excess payment in the slots. Race the last unit, reopen a sold-out fallback farmer and repeat with demand pricing disabled. Check that a failed save leaves the payment and output unchanged.
+
+#### Phase 14.9 — Bone meal and crop growth
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| HIGH | Hand fertilization charged the player before writing individual blocks. A competing edit could be overwritten or leave only part of a tree or tall plant. | Build a shared growth plan, verify observed cells under ordered chunk locks and write the whole group. Refund a paid use on rejection. Check the border before applying the plan. |
+| HIGH | A delayed farmland tick unconditionally wrote dirt, even if the obstruction had gone away or another block occupied the cell. | Check both the soil and obstruction again at commit. Tilling also verifies the clicked soil and required clearance. |
+| MEDIUM | Farmland never updated moisture. Natural growth ignored darkness, crop crowding and nearby farmland. Mature stems tried fruit placement every random tick. | Sample loaded water sources within four blocks at soil height and one block higher. Exposed rain also hydrates soil. Restore moisture to seven, dry one step at a time and preserve dry planted farmland. Use light and the surrounding 3×3 farmland for crop and stem rolls. |
+| MEDIUM | The dispenser recognized only a few crops. Sneaking bypassed hand fertilization and bamboo saplings could be treated as trees. | Share the hand and dispenser planner for supported crops, grass, moss, flowers, trees, bamboo and kelp. Keep the dropper on its item-transfer path. Return rejected dispenser uses through the existing storage recovery path. |
+| MEDIUM | Single dark or pale oak saplings could become trees. Natural leaves started with the default distance. Bamboo stopped at 14 and ignored its terminal stage. | Require a 2×2 base for dark and pale oak, check trunk clearance and set leaf distance. Respect the bamboo terminal stage and a height ceiling of 16. |
+| MEDIUM | Crop placement inherited a permissive default. Nether wart and torchflower lacked growth handlers. Cocoa placement ignored the clicked face. | Validate planting substrate, grow wart on soul sand without bone meal, advance torchflower to its flower block and face cocoa toward jungle wood. |
+| MEDIUM | Iron hoes were missing from the item registry. Tilling skipped tool wear and converted coarse or rooted dirt directly to farmland. | Register iron hoes, apply wear to the matching hand after successful tilling and convert coarse or rooted dirt to ordinary dirt first. Rooted dirt also attempts a hanging roots drop. |
+
+**Consumption.** A valid sapling use has a 45% chance to attempt advancement. Beetroot divides a random two-to-five increment by three using integer division. Both can consume one meal without a visible change. A rejected plan, a mature ordinary crop or a failed double-flower item spawn does not charge a paid use. Creative use does not debit a stack.
+
+**Gameplay checks pending.** Compare both hands, sneaking and dispensers at a chunk boundary. Obstruct a trunk or the upper half of grass during use. Compare dry and irrigated rows, dense plots, a dark enclosure and artificial light. Remove the obstruction before a scheduled farmland tick. Check stem harvest and reattachment, bamboo at its terminal stage, kelp with a blocked tip, cocoa support loss, wart on soul sand and iron hoe durability in both hands.
+
+**Scope.** Tree shapes and grass or moss scatter remain simplified. Unloaded neighboring chunks are excluded from irrigation and indirect skylight searches. Not every fertilizable block or biome-specific growth feature is implemented. Grouped writes protect in-memory block changes. Inventory, dropped entities and block saves do not form a single crash-safe transaction.
+
+#### Phase 14.10 — Spawn egg and aquatic bucket custom entity NBT
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| MEDIUM | Dispenser and hand-used spawn eggs and aquatic buckets dropped or ignored `custom_name` (component `5`), `entity_data` (component `47`) and `bucket_entity_data` (component `48`), and emptying an aquatic bucket into an existing water source failed to spawn the mob because the block state did not change. | Added `entity/mob/spawn_data.rs` (`SpawnTraits`, `SpawnName`, `from_item`, `bucket_stack`) and `World::place_aquatic_bucket` (gating water and mob admission together under chunk + `entities.try_write()` locks, including into existing water sources). Wired both dispenser and hand spawn eggs, hand aquatic/powder-snow buckets and live aquatic mob scooping with `water_bucket`. |
+| MEDIUM | Survival-captured vanilla `axolotl_bucket` (`HuntingCooldown`) and `tadpole_bucket` (`Age`) payloads failed strict tag validation, and persisted tadpoles with non-zero `Age` could be skipped on reload or collide with `FromBucket` metadata index `16`. | Validated and round-tripped `HuntingCooldown` for axolotls and `Age` for tadpoles, allowed `tadpole` non-zero `Age` in `pumpkin-mobs-v1.json`, and excluded `tadpole` from `AgeableMob` baby metadata `16`. Unsupported entity payloads keep the item intact in both dispensers (`BlockDispenserFail`) and player hands. |
+
+**Gameplay checks pending.** Rename and customize spawn eggs and aquatic buckets (`axolotl`, `tropical_fish`, `pufferfish`, `tadpole`, `cod`, `salmon`, colored/sheared `sheep`, powered `creeper`, `NoAI`/`Silent`/`Glowing`/`NoGravity`/`Invulnerable`), dispense and hand-place them into air and into an existing water source, scoop aquatic mobs back with a `water_bucket`, walk out of tracking range and back, restart the server, and test an unsupported payload (`Passengers` or mismatched `id`) at and below the chunk mob cap.
+
+#### Phase 14.11 — Ice melting and lighting calculations
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| HIGH | Breaking `minecraft:ice` in Survival without Silk Touch replaced the block with `air` instead of `water`, breaking starter Skyblock water generation. | `World::break_checked` now turns non-Silk-Touch, non-Creative player-broken `ice` into `water` whenever the loaded block below blocks motion or is liquid. |
+| MEDIUM | `STATE_LIGHT_PROPS` assigned `opacity = 0` to `tinted_glass` (instead of `15`) and to `ice` and `frosted_ice` (instead of `1`), `minecraft:ice` and `minecraft:snow` lacked random-tick block-light melting, and `light_at_least` omitted target-cell attenuation, rain/thunder darkening and indirect horizontal skylight under overhangs. | Updated `STATE_LIGHT_PROPS` (`tinted_glass = 15`, translucent `ice`/`frosted_ice`/`bubble_column`/`powder_snow`/`cobweb`/`slime_block`/`honey_block` = `1`), registered `IceBlock` (melts to `water` at block light `>= 11`, never daylight) and `SnowLayerBlock` (melts to `air` at block light `>= 12`, never daylight), added `FrostedIce` random-tick fallback, upgraded `frosted_ice.rs` with weather darkening and bounded 3D indirect skylight, switched `daylight_detector.rs` to attenuated sky light + `replace_block_state`, gated `spawner.rs` hostile spawners and natural spawns on block light `0` and sky light `<= 7` (passive `>= 9`), and enabled random ticks on non-air homogeneous subchunks. |
+
+**Gameplay checks pending.** Break starter `ice` over stone and over air with normal and Silk Touch pickaxes. Place torches at distances 2, 3 and 4 from `ice` and `snow` in daytime and nighttime. Test `tinted_glass` vs clear `glass` roofs over spawners, daylight detectors and multi-layer Skyblock crop platforms during clear, rain and thunder weather.
+
+#### Phase 14.12 — Enchantment and combat cross-check
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| HIGH | Piercing arrows dropped as recoverable items even when terminating inside their `(piercing + 1)`-th entity target, duplicating tipped arrows indefinitely. | Removed the terminal-hit Piercing drop exemption in `shots.rs`; arrows drop only when stopping on a block (`!hit`), while tridents remain recoverable after entity hits. |
+| MEDIUM | Mace `Breach` multiplied raw damage against unarmored targets instead of reducing effective armor fraction; Critical hits triggered on upward jumps, mounted attacks or under Blindness; sprint-knockback did not clear sprinting; Axe shield-break skipped shield and axe durability wear; Riptide mob kills lacked player/Looting credit; Frost Walker could freeze occupied water cells or force-load neighbor chunks; Riptide/Channeling ignored biome rain rules. | Routed `Breach` through `mitigate_damage_with_breach` (`-0.15 * level` armor fraction), required `fall_distance > 0`, unmounted and no Blindness for Critical hits, cleared sprinting on `AttackType::Knockback`, applied shield and axe wear on shield disable, enforced `pvp.enabled` and Creative/Spectator invulnerability in `take_hit_with_breach`, recorded player/Looting credit on Riptide mob hits, gated Riptide/Channeling on non-loading `loaded_top_block` + `rains_at`, and skipped occupied or unloaded cells in Frost Walker. |
+
+**Gameplay checks pending.** Compare Mace `Breach IV` against armored players and unarmored mobs, upward vs falling jumps, W-tap sprint-knockback, Axe shield breaks, Piercing crossbow tipped arrows across 1 and 2 mobs, Riptide kills on Breeze/Guardians, Riptide/Channeling in dry vs rainy biomes, and Frost Walker next to boats and swimming mobs.
+
+#### Phase 14.13 — Command storage persistence
+
+| Severity | Failure | Change |
+| --- | --- | --- |
+| MEDIUM | `WorldAdminState` (`pumpkin-admin-v1.json`) overwrote or deleted unreadable files on load failure, lacked `namespace:path` NBT command storage persistence, leaked `command_block_minecart` UUIDs on entity removal and did not replay command minecart metadata `14` after restart or viewer re-entry. | Made `WorldAdminState` fail-closed (`WorldAdminState::failed()`), added bounded `command_storage` (`namespace:path -> NbtCompound`, up to 4,096 entries / 64 KiB unnamed NBT each) inside checkpointed `pumpkin-admin-v1.json` with one-time read-only import of existing `<world>/data/command_storage_<namespace>.dat` files, replayed minecart command metadata `14` in `MobEntity::send_state`, and removed destroyed minecart entries in `World::remove_entity`. The `/data` command remains intentionally excluded. |
+
+**Gameplay checks pending.** Configure a command block, structure block and command block minecart, restart the server, walk out of and back into entity tracking range, destroy the command minecart, verify `pumpkin-admin-v1.json` retention, and test startup with a vanilla `data/command_storage_minecraft.dat` file and with a deliberately corrupted `pumpkin-admin-v1.json`.
+
+#### Phase 14.14 — Report reconciliation and remaining limitations
+
+##### Phase 14 follow-up review
+
+| Severity | Finding and correction |
+| --- | --- |
+| HIGH | The ice-break path referenced an unqualified `GameMode`, preventing compilation. Restrict water creation to eligible player modes and retain the Silk Touch check. |
+| HIGH | An incomplete vanilla storage import could mark all namespaces as imported. Stage the full import before merging. Reject truncated compounds, duplicate normalized IDs, invalid lengths, excessive nesting and malformed biome records. Keep existing files on a failed load. |
+| HIGH | A second daylight detector implementation could replace a block after it changed. Route placement, inversion and scheduled updates through the registered detector and compare the expected state before writing. |
+| MEDIUM | Capturing an aquatic mob could lose name visibility, persistence and spawner XP provenance. Preserve those fields, capture current health and timers, and check registry identity before removal. Keep unsupported custom eggs out of species-only spawners. |
+| MEDIUM | Tadpole age counted down and could clear the bucket flag. Count up independently of baby metadata. Decrease axolotl hunting cooldown on active ticks and save the remaining duration. |
+| MEDIUM | Light probes repeatedly locked the same chunk and scanned the same sky column. Cache each visited column for one query, bound the reachable volume and charge empty-section attenuation only once. Skip unreachable sky thresholds. Check player distance before lighting and continue below unsuitable upper platforms. |
+| MEDIUM | Frost Walker scanned world registries once per candidate. Collect nearby living and vehicle bounds once per movement update, then compare both water and headroom before freezing. Coalesce scheduled frost updates. |
+| MEDIUM | Airborne or mounted sword swings could sweep. Restrict sweeping to unmounted grounded attacks. Exclude water and common climbable blocks from critical hits, and riding or gliding from mace smashes. |
+| MEDIUM | Command minecart edits and replay used metadata slot 23. Use slot 14 for 1.21.4, replay on initial tracking and revalidate identity before storing edits. |
+| LOW | The projectile release path kept an unnecessary mutable binding. Removed it and aligned the scope notes with the implementation. |
+
+**Limits and checks.** The NBT reader accepts up to 64 levels and 262,144 tags per compound. Vanilla files are limited to 4 MiB compressed and 16 MiB inflated. Failed imports retry on a later load. The storage API does not add a player command. Supported entity payloads are restricted to validated fields and simple styled names. Tadpole age tracking does not implement metamorphosis. Lighting is a bounded local approximation. Entity bounds represent a snapshot during the movement update. Source and compilation checks do not measure TPS or replace gameplay and restart verification.
+
+- Reconciled Phase 10's earlier note on spawn-egg and bucket NBT with Phase 14.10: supported entity traits and names now apply on both dispenser and hand paths, while unsupported entity payloads keep the egg or bucket intact instead of stripping data or ejecting custom eggs onto hazards.
+- Synchronized `docs/missing-vanilla-1.21.4.md`, `memory.md`, `README.md` and `docs/settings-1.21.4.md` through Phase 14.
+- **Remaining architectural approximations and pending verification:**
+  - All Phases 1–5 and 7–14 changes have had static source review, `cargo check --offline -p pumpkin -j 3`, `rustfmt` and whitespace checks only; live in-game, crash-recovery and concurrency verification by the server owner and independent `GPT-6.2-sol` (`xhigh`) review remain pending.
+  - Intentional Skyblock exclusions remain unchanged (Nether/End dimensions, natural world/structure generation, Phase 6 Trial Chambers, Village Raids, Phantoms, full Advancements catalog, and the 20 excluded commands including `/data`).
+  - Non-player mobs do not simulate worn armor/toughness points during `MobEntity::damage` (status effects `Resistance` and `FireResistance` apply); tree shapes, grass/moss scatter, inter-villager gossip propagation, negative villager reputation and unloaded-chunk lighting/irrigation remain bounded approximations.
 
 ### Remaining work after the first review
 
@@ -83,7 +274,7 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 - Natural gear is selected from the mob UUID and world difficulty. Each eligible piece rolls separately for a credited kill. Player-supplied gear stays on its existing return path. This approximates armor frequency without simulating regional difficulty. Fire damage, burning status and fire at the death position select cooked drops.
 - Fishing weights use Luck of the Sea and active luck effects. Closed water removes treasure before the draw. Jungle variants add bamboo to junk. Only treasure equipment and books use the level 30 enchantment roll.
 - Each of 13 professions has five tiers. A UUID selects up to two offers per tier. Prices use demand from restocks and the configured use cap. Shared stock, XP, demand and the last restock window persist. Older records start with zero demand. Offer indices from the old pools can point to different items until restock.
-- Skyblock omits explorer maps with no destination and uses oak for boat purchases. Personal reputation discounts and biome-specific variants are outside this implementation.
+- Skyblock omits explorer maps with no destination and uses oak for boat purchases. Phase 14.8 adds direct player discounts. Biome-specific variants and reputation sharing between villagers remain outside this implementation.
 
 | Severity | Source review finding and fix | Pending gameplay check |
 | --- | --- | --- |
@@ -102,13 +293,13 @@ The importer does not write vanilla block entities back into chunks. Unknown com
 
 **Implementation and review**
 
-- Frosted ice advances through ages 0–3. Scheduled ticks consider adjacent ice, daylight through the column and nearby light sources. This local calculation does not simulate all weather or indirect skylight. Bane applies Slowness IV to eligible targets using the active effect map.
+- Frosted ice advances through ages 0–3. Scheduled and random ticks consider adjacent ice, weather-adjusted daylight (including bounded indirect horizontal skylight across loaded chunks) and nearby block-light sources (refined in Phase 14.11). Bane applies Slowness IV to eligible targets using the active effect map.
 - Riptide adds launch momentum, checks overhead clearance and tracks the first living target along the movement segment for up to 20 ticks. The spin ends on collision and rejects long position jumps. Ground lift uses velocity and depends on client movement updates.
 - Firework stars control blast strength. Rockets without stars do no blast damage. Damage falls with distance within five blocks and checks cover, player eligibility and PvP. An attached rider takes the direct hit. Rockets do not destroy blocks.
 - Dispensers use different spread for ordinary shots, bottles and fire charges. Added player and armor stand equipment, tame horse equipment, sheep and hive shearing, bottle filling, mud, powder snow, aquatic buckets, spawn eggs, armor stands, shulker boxes, boats and minecarts. Flint and steel can relight dry campfires and candles. Failed bone meal attempts keep the item. Droppers bypass these actions.
 - Inline instruments support a sound reference or an embedded sound event, duration, range and an NBT description. Runtime limits are 72,000 ticks and 4,096 blocks. The component layout follows the [1.21.4 protocol schema](https://github.com/PrismarineJS/minecraft-data/blob/master/data/pc/1.21.4/protocol.json).
 - A dispenser can supply the final carved pumpkin or Wither skeleton skull for a snow golem, iron golem or Wither. The server checks the shape and difficulty before consuming blocks. Each removal compares the original state. If a concurrent edit prevents completion, the server attempts to restore removed blocks.
-- Limits include equipment for arbitrary hostile mobs and custom entity data in spawn eggs and buckets. Unsupported entity payloads and decorated boxes are ejected intact. Phantom remains excluded.
+- Limits include equipment for arbitrary hostile mobs. Phase 14.10 adds validated custom entity data for spawn eggs and aquatic buckets while keeping unsupported payloads intact; decorated boxes with extra non-container patches are ejected intact. Phantom remains excluded.
 
 | Severity | Source review and mitigation | Pending gameplay check |
 | --- | --- | --- |

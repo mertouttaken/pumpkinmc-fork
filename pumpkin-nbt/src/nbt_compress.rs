@@ -44,6 +44,113 @@ pub fn read_gzip_compound_tag(input: impl Read) -> Result<NbtCompound, Error> {
     Ok(nbt.root_tag)
 }
 
+/// Read a command-storage compound. Bound both the inflated data and the number
+/// of tags before allocating collections. Unlike the legacy reader, an EOF is
+/// never a substitute for TAG_End and duplicate keys are not silently dropped.
+pub fn read_storage_compound(input: &[u8], compressed: bool) -> std::io::Result<NbtCompound> {
+    use crate::tag::NbtTag as Tag;
+    use std::io::{Error as IoError, ErrorKind, Result};
+
+    fn invalid() -> IoError {
+        IoError::new(ErrorKind::InvalidData, "Invalid or oversized storage NBT")
+    }
+    fn byte(bytes: &mut &[u8]) -> Result<u8> {
+        let (n, rest) = bytes.split_first().ok_or_else(invalid)?;
+        *bytes = rest;
+        Ok(*n)
+    }
+    fn string(bytes: &mut &[u8]) -> Result<String> {
+        crate::get_nbt_string(&mut NbtReadHelper::new(bytes)).map_err(|_| invalid())
+    }
+    fn count(bytes: &[u8]) -> Result<usize> {
+        let n = i32::from_be_bytes(bytes.get(..4).ok_or_else(invalid)?.try_into().unwrap());
+        usize::try_from(n).map_err(|_| invalid())
+    }
+    fn payload(bytes: &mut &[u8], kind: u8, depth: u8, budget: &mut usize) -> Result<Tag> {
+        if depth > 64 || *budget == 0 {
+            return Err(invalid());
+        }
+        *budget -= 1;
+        match kind {
+            10 => {
+                let mut fields = NbtCompound::new();
+                let mut keys = std::collections::HashSet::new();
+                loop {
+                    let k = byte(bytes)?;
+                    if k == 0 {
+                        break;
+                    }
+                    let name = string(bytes)?;
+                    if !keys.insert(name.clone()) {
+                        return Err(invalid());
+                    }
+                    fields
+                        .child_tags
+                        .push((name, payload(bytes, k, depth + 1, budget)?));
+                }
+                Ok(Tag::Compound(fields))
+            }
+            9 => {
+                let k = byte(bytes)?;
+                let n = count(bytes)?;
+                *bytes = &bytes[4..];
+                if n > *budget || n > bytes.len() || k > 12 || (k == 0 && n != 0) {
+                    return Err(invalid());
+                }
+                let mut values = Vec::new();
+                for _ in 0..n {
+                    values.push(payload(bytes, k, depth + 1, budget)?);
+                }
+                Ok(Tag::List(values.into_boxed_slice()))
+            }
+            1..=8 | 11 | 12 => {
+                if matches!(kind, 7 | 11 | 12) {
+                    let width = match kind {
+                        7 => 1,
+                        11 => 4,
+                        _ => 8,
+                    };
+                    if count(bytes)? > (bytes.len() - 4) / width {
+                        return Err(invalid());
+                    }
+                }
+                Tag::deserialize_data(&mut NbtReadHelper::new(bytes), kind).map_err(|_| invalid())
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    let mut inflated = Vec::new();
+    let mut bytes = if compressed {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut decoder = flate2::bufread::GzDecoder::new(input);
+        decoder
+            .by_ref()
+            .take(LIMIT + 1)
+            .read_to_end(&mut inflated)?;
+        if inflated.len() as u64 > LIMIT || !decoder.into_inner().is_empty() {
+            return Err(invalid());
+        }
+        inflated.as_slice()
+    } else {
+        input
+    };
+    if byte(&mut bytes)? != 10 {
+        return Err(invalid());
+    }
+    if compressed {
+        string(&mut bytes)?;
+    }
+    let mut budget = 262144;
+    let Tag::Compound(tag) = payload(&mut bytes, 10, 0, &mut budget)? else {
+        return Err(invalid());
+    };
+    if !bytes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(tag)
+}
+
 /// Writes an NBT compound tag with GZip compression.
 ///
 /// This function takes an NbtCompound and writes it as a GZipped byte vector.

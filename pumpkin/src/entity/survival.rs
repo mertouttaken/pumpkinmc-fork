@@ -603,6 +603,7 @@ impl Player {
                 .await
                 && let Some(living) = attacker.get_living_entity()
             {
+                living.last_player_hit.store(Some(self.entity_id()));
                 living.player_hit_ticks.store(100, Relaxed);
                 living.looting.store(self.held_looting().await, Relaxed);
             }
@@ -613,9 +614,21 @@ impl Player {
     /// Returns `None` if the damage was completely negated (blocked or immune).
     pub async fn mitigate_damage(
         &self,
+        amount: f32,
+        damage_type: DamageType,
+        piercing: bool,
+        source: Option<pumpkin_util::math::vector3::Vector3<f64>>,
+    ) -> Option<f32> {
+        self.mitigate_damage_with_breach(amount, damage_type, piercing, 0, source)
+            .await
+    }
+
+    pub(crate) async fn mitigate_damage_with_breach(
+        &self,
         mut amount: f32,
         damage_type: DamageType,
         piercing: bool,
+        breach: u8,
         source: Option<pumpkin_util::math::vector3::Vector3<f64>>,
     ) -> Option<f32> {
         let cfg = &pumpkin_config::advanced_config().survival;
@@ -704,7 +717,8 @@ impl Player {
             self.damage_armor(amount).await;
             let effective_def =
                 (defense - (4.0 * amount) / (toughness + 8.0)).clamp(defense / 5.0, 20.0);
-            amount *= 1.0 - effective_def / 25.0;
+            let armor_fraction = (effective_def / 25.0 - 0.15 * f32::from(breach)).clamp(0.0, 1.0);
+            amount *= 1.0 - armor_fraction;
         }
 
         if epf > 0 {
@@ -904,7 +918,7 @@ impl Player {
         false
     }
 
-    async fn damage_held_shield(&self, blocked_damage: f32) {
+    pub(super) async fn damage_held_shield(&self, blocked_damage: f32) {
         if blocked_damage < 3.0 {
             return;
         }
@@ -1198,7 +1212,13 @@ impl Player {
                         target.get_entity().entity_type.resource_name,
                         impaling,
                     );
-                    target.damage(8. + bonus, DamageType::PLAYER_ATTACK).await;
+                    if target.damage(8. + bonus, DamageType::PLAYER_ATTACK).await
+                        && let Some(living) = target.get_living_entity()
+                    {
+                        living.last_player_hit.store(Some(self.entity_id()));
+                        living.player_hit_ticks.store(100, Relaxed);
+                        living.looting.store(self.held_looting().await, Relaxed);
+                    }
                 }
             } else {
                 // A client stops at the wall, so the last received position does not
@@ -1232,22 +1252,65 @@ impl Player {
             return;
         }
         let r = 2 + i32::from(frost);
+        // Only collect nearby bounds once and only if a freeze candidate exists.
+        let region = pumpkin_util::math::boundingbox::BoundingBox::from_block_raw(&at).expand(
+            f64::from(r),
+            0.,
+            f64::from(r),
+        );
+        let mut nearby = None;
         for x in -r..=r {
             for z in -r..=r {
                 if x * x + z * z > r * r {
                     continue;
                 }
                 let p = BlockPos::new(at.0.x + x, at.0.y, at.0.z + z);
-                if world
-                    .get_block_state(&p)
-                    .await
-                    .is_ok_and(|s| s.id == Block::WATER.default_state_id)
-                    && world.get_block_state(&p.up()).await.is_ok_and(|s| s.air)
+                if super::ai::path::loaded_state(&world, p).await
+                    != Some(Block::WATER.default_state_id)
+                    || super::ai::path::loaded_state(&world, p.up()).await != Some(0)
+                {
+                    continue;
+                }
+                let cell_box = pumpkin_util::math::boundingbox::BoundingBox::from_block_raw(&p);
+                if nearby.is_none() {
+                    let mut bounds = world
+                        .entities
+                        .read()
+                        .await
+                        .values()
+                        .filter(|e| {
+                            crate::entity::riding::vehicle(e.get_entity().entity_type.resource_name)
+                                || e.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+                        })
+                        .map(|e| e.get_entity().bounding_box.load())
+                        .filter(|b| b.intersects(&region))
+                        .collect::<Vec<_>>();
+                    bounds.extend(
+                        world
+                            .players
+                            .read()
+                            .await
+                            .values()
+                            .filter(|pl| {
+                                pl.gamemode.load() != GameMode::Spectator
+                                    && pl.living_entity.health.load() > 0.
+                            })
+                            .map(|pl| pl.get_entity().bounding_box.load())
+                            .filter(|b| b.intersects(&region)),
+                    );
+                    nearby = Some(bounds);
+                }
+                let occupied = nearby
+                    .as_ref()
+                    .is_some_and(|bounds| bounds.iter().any(|b| b.intersects(&cell_box)));
+                if !occupied
                     && world
-                        .replace_block_state(
-                            &p,
-                            Block::WATER.default_state_id,
-                            Block::FROSTED_ICE.default_state_id,
+                        .commit_block_group(
+                            &std::collections::HashMap::from([
+                                (p, Block::WATER.default_state_id),
+                                (p.up(), 0),
+                            ]),
+                            &[(p, Block::FROSTED_ICE.default_state_id)],
                             crate::world::BlockFlags::NOTIFY_ALL,
                         )
                         .await

@@ -17,7 +17,7 @@ Defaults verified from the Java 1.21.4 JAR `BaseSpawner` constructor and Mojang 
 | `RequiredPlayerRange` | 16 | Distance to a live non-spectator player, in blocks |
 | `SpawnRange` | 4 | Horizontal spread, in blocks |
 
-New spawners start with a 20-tick delay. A new delay is rolled on success or when hitting the nearby-entity cap. Failed placements keep the timer at zero. `performance.mob_spawner_tick_rate` defaults to `1` (`0` disables it). Light and collision checks are approximate. Trial spawners and external chunk NBT spawner data are not supported.
+New spawners start with a 20-tick delay. A new delay is rolled on success or when hitting the nearby-entity cap. Failed placements keep the timer at zero. `performance.mob_spawner_tick_rate` defaults to `1` (`0` disables it). Activation requires a living, loaded, non-spectator player. Placement checks the mob body against loaded blocks and nearby living mobs and players. Light and collision checks remain approximate. Supported mob saves retain spawner origin for XP rules. Older records without that field default to natural origin. Trial spawners and external chunk NBT spawner data are not supported.
 
 In `[chunk_mob_limits]`, `ZOMBIE = 100` is evaluated per 16×16 chunk. Removing a mob type removes its limit; `0` blocks new spawns. Natural spawning, spawners, spawn eggs, breeding and `/summon` all share this check. Mobs walking in from another chunk or loaded from disk are not deleted; if a chunk exceeds its cap, new spawns pause until the count drops.
 
@@ -32,7 +32,7 @@ In `[chunk_mob_limits]`, `ZOMBIE = 100` is evaluated per 16×16 chunk. Removing 
 | `purpur.yml` | `piston_push_limit` block count; `breeding_delay_ticks` cooldown after breeding. |
 | `server.properties` | `spawn_animals` and `spawn_monsters` toggle natural spawning separately. Network, world and authentication settings are not imported. |
 
-Natural spawning in this build is limited to loaded surfaces for cow, sheep, pig, chicken, zombie, skeleton and creeper. Full biome distribution, block-light checks and cave spawns are not yet implemented. `allow_end` checks the dimension list; this fork only creates the Overworld.
+Natural spawning in this build is limited to loaded surfaces for cow, sheep, pig, chicken, zombie, skeleton and creeper, gated on passive light (`>= 9`) and hostile darkness (`block light == 0` and `sky light <= 7`). Full biome distribution and cave spawns are not yet implemented. `allow_end` checks the dimension list; this fork only creates the Overworld.
 
 `entity_tracking_range` limits non-player entity tracking by horizontal block distance and watched chunks. `hysteresis` adds exit margin to reduce boundary flicker. `update_interval_ticks` sets tracker refresh cadence. `entity_activation_range` sets active distance for ground animals and pursuing mobs (`0` keeps them always active). `wake_up_inactive` (`every` / `for`) controls how often and for how many ticks distant mobs wake.
 
@@ -62,7 +62,9 @@ Reviewed against the [Spigot API GitHub repository](https://github.com/SpigotMC/
 
 [Gameplay events](../pumpkin/src/plugin/api/events/gameplay.rs) hook into interaction, inventory, movement, command, plugin-channel, vehicle, TNT and spawner paths. [Network events](../pumpkin/src/plugin/api/events/network.rs) expose incoming and outgoing Play packets to Rust plugins. Java plugins do not run natively. In online mode, signed chat and signed command arguments are verified using Mojang `playerCertificateKeys` and RSA-SHA256; unverified or offline chat is sent as `disguised_chat`. See [protocol-1.21.4.md](protocol-1.21.4.md) for the full 234-entry packet audit.
 
-3D A* pathfinding, flying/aquatic 3D movement, boss AI and villager professions are configured under `[mob_ai]` above. Phases 1–5 and 7–13 (including Guardian/Elder Guardian, End Crystal, Allay, Sniffer, Piglin bartering, Charged Creeper heads and Skyblock engine polish) are tracked in [missing-vanilla-1.21.4.md](missing-vanilla-1.21.4.md).
+Villager stock is shared between viewers. Turning off `mob_ai.villager_professions_and_leveling` uses separate saved stock for the fixed farmer offers. Turning off `gameplay.villager_demand_pricing` removes the demand surcharge while keeping personal cure and trading discounts. Turning off `gameplay.villager_restock_enabled` also pauses trading score decay. See [Phase 14.8](missing-vanilla-1.21.4.md#phase-148--villager-trading-and-personal-discounts) for the pricing rules.
+
+3D A* pathfinding, flying/aquatic 3D movement, boss AI and villager professions are configured under `[mob_ai]` above. Phases 1–5 and 7–14 (including Guardian/Elder Guardian, End Crystal, Allay, Sniffer, Piglin bartering, Charged Creeper heads, Skyblock engine polish and Phase 14 stabilization) are tracked in [missing-vanilla-1.21.4.md](missing-vanilla-1.21.4.md).
 
 ## Out of Scope (Intentionally Excluded)
 

@@ -35,12 +35,26 @@ impl ItemRegistry {
         block: &Block,
         server: &Server,
     ) {
+        self.try_use_on_block(item, player, location, face, block, server)
+            .await;
+    }
+
+    pub(crate) async fn try_use_on_block(
+        &self,
+        item: &Item,
+        player: &Player,
+        location: BlockPos,
+        face: &BlockDirection,
+        block: &Block,
+        server: &Server,
+    ) -> bool {
         let pumpkin_item = self.get_pumpkin_item(item.id);
         if let Some(pumpkin_item) = pumpkin_item {
             return pumpkin_item
-                .use_on_block(item, player, location, face, block, server)
+                .try_use_on_block(item, player, location, face, block, server)
                 .await;
         }
+        false
     }
 
     pub fn can_mine(&self, item: &Item, player: &Player) -> bool {

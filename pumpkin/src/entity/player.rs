@@ -452,6 +452,12 @@ impl Player {
         let world = self.world().await;
         let victim_entity = victim.get_entity();
         let attacker_entity = &self.living_entity.entity;
+        if victim_entity.entity_id == attacker_entity.entity_id
+            || self.gamemode.load() == GameMode::Spectator
+            || self.living_entity.health.load() <= 0.0
+        {
+            return;
+        }
         let config = &advanced_config().pvp;
 
         let inventory = self.inventory().lock().await;
@@ -562,7 +568,11 @@ impl Player {
         // Vanilla 1.21.4 Mace smash attack when falling > 1.5 blocks.
         let mut mace_smash = false;
         let mut mace_fall = 0.0f32;
-        if holding_mace && !attacker_entity.on_ground.load(Ordering::Relaxed) {
+        if holding_mace
+            && !attacker_entity.on_ground.load(Ordering::Relaxed)
+            && !attacker_entity.fall_flying.load(Ordering::Relaxed)
+            && self.riding.load(Ordering::Relaxed) == 0
+        {
             let fall = self.living_entity.fall_distance.load();
             if fall > 1.5 {
                 mace_smash = true;
@@ -575,22 +585,24 @@ impl Player {
                     22.0 + (fall - 8.0)
                 } + f32::from(mace_density) * 0.5 * fall;
                 damage += f64::from(bonus);
-                if mace_breach > 0 {
-                    damage *= 1.0 + 0.15 * f64::from(mace_breach);
-                }
             }
         }
 
         // Vanilla axe shield break: disables a blocking player's shield for 5 seconds (100 ticks).
-        let pvp_enabled = world
-            .gamerules
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .pvp;
+        let pvp_enabled = config.enabled
+            && world
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .pvp;
         if holding_axe
             && advanced_config().survival.shield_blocking_enabled
             && let Some(victim_player) = world.get_player_by_id(victim_entity.entity_id).await
             && pvp_enabled
+            && matches!(
+                victim_player.gamemode.load(),
+                GameMode::Survival | GameMode::Adventure
+            )
             && victim_player.shield_faces(self.position())
             && victim_player.has_active_shield().await
             && victim_player
@@ -599,19 +611,29 @@ impl Player {
                 .load(Ordering::Relaxed)
                 == 0
         {
+            victim_player.damage_held_shield(damage as f32).await;
             let disable_ticks = advanced_config().combat.shield_disable_ticks;
             if disable_ticks > 0 {
                 victim_player.disable_shield(disable_ticks).await;
             }
+            if weapon_wear > 0 {
+                self.damage_matching_slot(main_slot, weapon_wear, false, weapon.as_ref())
+                    .await;
+            }
+            if matches!(attack_type, AttackType::Knockback) {
+                attacker_entity.set_sprinting(false).await;
+            }
             return;
         }
 
+        let armor_breach = if holding_mace { mace_breach } else { 0 };
         let hit = if let Some(player) = world.get_player_by_id(victim_entity.entity_id).await {
             player
-                .take_hit(
+                .take_hit_with_breach(
                     damage as f32,
                     DamageType::PLAYER_ATTACK,
                     false,
+                    armor_breach,
                     Some(self.position()),
                 )
                 .await
@@ -632,6 +654,7 @@ impl Player {
         }
 
         if let Some(living) = victim.get_living_entity() {
+            living.last_player_hit.store(Some(self.entity_id()));
             living.looting.store(enchant("looting"), Ordering::Relaxed);
             if bane > 0 {
                 let duration = 20 + i32::from(rand::random::<u16>() % (10 * u16::from(bane) + 1));
@@ -665,7 +688,10 @@ impl Player {
             let mut knockback_strength = 1.0 + f64::from(enchant("knockback"));
             player_attack_sound(&pos, &world, attack_type).await;
             match attack_type {
-                AttackType::Knockback => knockback_strength += 1.0,
+                AttackType::Knockback => {
+                    knockback_strength += 1.0;
+                    attacker_entity.set_sprinting(false).await;
+                }
                 AttackType::Sweeping => {
                     combat::spawn_sweep_particle(attacker_entity, &world, &pos).await;
                     let level = f64::from(enchant("sweeping_edge"));
@@ -677,17 +703,19 @@ impl Player {
                         .await
                         .values()
                         .filter(|t| {
-                            t.get_living_entity().is_some()
+                            t.get_living_entity().is_some_and(|l| l.health.load() > 0.)
                                 && t.get_entity().pos.load().squared_distance_to_vec(pos) < 4.
                         })
                         .cloned()
                         .collect();
-                    if pvp_enabled && config.enabled {
+                    if pvp_enabled {
                         for player in world.get_nearby_players(pos, 2.).await.into_values() {
-                            if matches!(
-                                player.gamemode.load(),
-                                GameMode::Survival | GameMode::Adventure
-                            ) {
+                            if player.living_entity.health.load() > 0.
+                                && matches!(
+                                    player.gamemode.load(),
+                                    GameMode::Survival | GameMode::Adventure
+                                )
+                            {
                                 nearby.push(player);
                             }
                         }
@@ -716,6 +744,7 @@ impl Player {
                         };
                         if hit {
                             if let Some(l) = other.get_living_entity() {
+                                l.last_player_hit.store(Some(self.entity_id()));
                                 l.looting.store(enchant("looting"), Ordering::Relaxed);
                             }
                             if let Some(player) = world.get_player_by_id(ent.entity_id).await {
@@ -749,7 +778,7 @@ impl Player {
                     .play_sound(smash_sound, SoundCategory::Players, &pos)
                     .await;
                 // AoE smash knockback to nearby entities within 3.5 blocks.
-                let nearby: Vec<_> = world
+                let mut nearby: Vec<Arc<dyn EntityBase>> = world
                     .entities
                     .read()
                     .await
@@ -758,11 +787,22 @@ impl Player {
                         let ent = e.get_entity();
                         ent.entity_id != attacker_entity.entity_id
                             && ent.entity_id != victim_entity.entity_id
-                            && e.get_living_entity().is_some()
+                            && e.get_living_entity().is_some_and(|l| l.health.load() > 0.)
                             && ent.pos.load().squared_distance_to_vec(pos) <= 12.25
                     })
                     .cloned()
                     .collect();
+                if pvp_enabled {
+                    for p in world.get_nearby_players(pos, 3.5).await.into_values() {
+                        if p.entity_id() != attacker_entity.entity_id
+                            && p.entity_id() != victim_entity.entity_id
+                            && p.living_entity.health.load() > 0.
+                            && matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
+                        {
+                            nearby.push(p);
+                        }
+                    }
+                }
                 for other in nearby {
                     let oe = other.get_entity();
                     let delta = oe.pos.load().sub(&pos);
@@ -896,6 +936,17 @@ impl Player {
 
         let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed) + 1;
         if tick % 20 == 0 {
+            // Do not retry a ground drop or change another open menu's state ID.
+            if self.open_container.load().is_none()
+                && let Ok(mut pending) = self.recovered_inputs.try_lock()
+                && !pending.is_empty()
+                && let Ok(mut inventory) = self.inventory.try_lock()
+                && let Some(slot) = inventory.get_empty_slot_no_order()
+                && let Some(stack) = pending.pop()
+            {
+                drop(pending);
+                self.update_single_slot(&mut inventory, slot, stack).await;
+            }
             self.increment_stat(
                 crate::net::progression::STAT_CUSTOM,
                 crate::net::progression::CUSTOM_STAT_PLAY_TIME,
@@ -1695,12 +1746,39 @@ impl Player {
             .await;
     }
 
-    pub async fn drop_inventory_stack(&self, stack: ItemStack) {
+    pub async fn drop_inventory_stack(&self, stack: ItemStack) -> bool {
+        if stack.item_count == 0 {
+            return false;
+        }
         let world = self.world().await;
         let entity = world.create_entity(self.living_entity.entity.pos.load(), EntityType::ITEM);
         let item = Arc::new(ItemEntity::from_stack(entity, stack).await);
-        world.spawn_entity(item.clone()).await;
+        if !world.spawn_entity(item.clone()).await {
+            return false;
+        }
         item.send_meta_packet().await;
+        true
+    }
+
+    /// Commit the debit only after the world accepted the drop or merged it.
+    pub(crate) async fn drop_from_slot(&self, slot: &mut Option<ItemStack>, whole: bool) {
+        let Some(stack) = slot.as_mut() else { return };
+        if stack.item_count == 0 {
+            return;
+        }
+        let count = if whole { stack.item_count } else { 1 };
+        if self
+            .drop_inventory_stack(ItemStack {
+                item_count: count,
+                ..stack.clone()
+            })
+            .await
+        {
+            stack.item_count -= count;
+            if stack.item_count == 0 {
+                *slot = None;
+            }
+        }
     }
 
     pub async fn drop_item(&self, item_id: u16, count: u32) {
@@ -1719,12 +1797,18 @@ impl Player {
         let mut inv = self.inventory.lock().await;
         if let Some(item_stack) = inv.held_item_mut() {
             let drop_amount = if drop_stack { item_stack.item_count } else { 1 };
-            self.drop_inventory_stack(ItemStack {
-                item_count: drop_amount,
-                ..item_stack.clone()
-            })
-            .await;
-            inv.decrease_current_stack(drop_amount);
+            if self
+                .drop_inventory_stack(ItemStack {
+                    item_count: drop_amount,
+                    ..item_stack.clone()
+                })
+                .await
+            {
+                inv.decrease_current_stack(drop_amount);
+            } else {
+                drop(inv);
+                self.send_inventory().await;
+            }
         }
     }
 
@@ -2161,6 +2245,27 @@ impl Player {
         piercing: bool,
         source: Option<Vector3<f64>>,
     ) -> bool {
+        self.take_hit_with_breach(amount, damage_type, piercing, 0, source)
+            .await
+    }
+
+    pub(crate) async fn take_hit_with_breach(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        piercing: bool,
+        breach: u8,
+        source: Option<Vector3<f64>>,
+    ) -> bool {
+        if matches!(
+            self.gamemode.load(),
+            GameMode::Creative | GameMode::Spectator
+        ) && !matches!(
+            damage_type,
+            DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL
+        ) {
+            return false;
+        }
         let world = self.world().await;
         {
             let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
@@ -2176,7 +2281,8 @@ impl Player {
                 ) && !rules.fire_damage)
                 || (damage_type == DamageType::DROWN && !rules.drowning_damage)
                 || (damage_type == DamageType::FREEZE && !rules.freeze_damage)
-                || (damage_type == DamageType::PLAYER_ATTACK && !rules.pvp)
+                || (damage_type == DamageType::PLAYER_ATTACK
+                    && (!rules.pvp || !advanced_config().pvp.enabled))
             {
                 return false;
             }
@@ -2189,7 +2295,7 @@ impl Player {
             return false;
         }
         let Some(mitigated) = self
-            .mitigate_damage(amount, damage_type, piercing, source)
+            .mitigate_damage_with_breach(amount, damage_type, piercing, breach, source)
             .await
         else {
             return false;

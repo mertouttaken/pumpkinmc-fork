@@ -243,11 +243,13 @@ pub(crate) fn merge_imported_devices(
     }
     Ok(added)
 }
+mod pending;
 const FILE: &str = "pumpkin-interactive-v1.json";
 type Records = HashMap<BlockPos, (String, Contents)>;
 #[derive(Default)]
 pub(crate) struct Devices {
     entries: Mutex<Records>,
+    pub(crate) pending: pending::Pending,
     saving: Mutex<()>,
     lecterns: tokio::sync::Mutex<()>,
     transfer: tokio::sync::Mutex<()>,
@@ -256,6 +258,11 @@ pub(crate) struct Devices {
 }
 impl Devices {
     pub(crate) fn load(path: &Path) -> Self {
+        let mut devices = Self::load_entries(path);
+        devices.pending = pending::Pending::load(path);
+        devices
+    }
+    fn load_entries(path: &Path) -> Self {
         let bytes = match fs::read(path.join(FILE)) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Self::default(),
@@ -293,6 +300,7 @@ impl Devices {
             ));
         }
         let _writer = self.saving.lock().unwrap();
+        self.pending.save(path)?;
         let entries = self.entries.lock().unwrap();
         let bytes = serde_json::to_vec(&entries.iter().collect::<Vec<_>>())?;
         drop(entries);
@@ -578,6 +586,9 @@ impl World {
     }
     pub(crate) async fn tick_devices(self: &Arc<Self>) {
         let tick = self.devices.clock.fetch_add(1, Relaxed);
+        if tick % 20 == 0 {
+            self.devices.pending.retry(self).await;
+        }
         let entries: Vec<_> = self
             .devices
             .entries

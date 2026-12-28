@@ -16,6 +16,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Default)]
 pub struct Animal {
+    pub(crate) hunting_cooldown: i64,
     pub(crate) angry_at: Option<(i32, u16)>,
     pub(crate) nectar: bool,
     pub(crate) bee_data: Vec<u8>,
@@ -168,6 +169,11 @@ impl Player {
             let pos = e.pos.load();
             let cured = super::mob::from_type(EntityType::VILLAGER, pos, &world).await;
             let cured_uuid = cured.get_entity().entity_uuid;
+            if let Some(villager) = cured.mob() {
+                villager
+                    .from_spawner
+                    .store(m.from_spawner.load(Relaxed), Relaxed);
+            }
             // Commit payment and replacement together. No await while both locks are held.
             let mut inv = self.inventory.lock().await;
             if slot != pumpkin_inventory::player::SLOT_OFFHAND && slot != inv.get_selected_slot() {
@@ -182,6 +188,7 @@ impl Player {
             }
             let creative = self.gamemode.load() == GameMode::Creative;
             {
+                let mut trades = world.villager_trades.lock().await;
                 let mut entities = world.entities.write().await;
                 if m.living_entity.health.load() <= 0.
                     || !entities
@@ -190,6 +197,7 @@ impl Player {
                     || entities.contains_key(&cured_uuid)
                     || e.chunk_pos.load() != cured.get_entity().chunk_pos.load()
                     || !crate::world::World::can_admit(&entities, cured.as_ref(), Some(id))
+                    || !trades.register_cure(cured_uuid, self.gameprofile.id)
                 {
                     return;
                 }
@@ -217,11 +225,6 @@ impl Player {
                     &pos,
                 )
                 .await;
-            // Grant initial cured villager bonus XP so it starts at Apprentice tier.
-            let mut villager_trades = world.villager_trades.lock().await;
-            villager_trades
-                .get_or_init_villager(cured_uuid, super::mob::villager::Profession::Farmer);
-            villager_trades.record_trade(cured_uuid, None, 15);
             return;
         }
         if matches!(e.entity_type.resource_name, "villager" | "wandering_trader")
@@ -250,6 +253,91 @@ impl Player {
         let name = e.entity_type.resource_name;
         let owner = self.gameprofile.id;
         if hand == 0 && held.is_none() && self.hand_stack(1).await.is_some() {
+            return;
+        }
+        if mob::spawn_data::aquatic(name)
+            && key == "water_bucket"
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+            && let Some((slot, ref stack)) = held
+        {
+            animal.last = Some((self.entity_id(), tick));
+            drop(animal);
+            let mut inv = self.inventory.lock().await;
+            if slot != pumpkin_inventory::player::SLOT_OFFHAND && slot != inv.get_selected_slot() {
+                return;
+            }
+            let Ok(current) = inv.get_slot(slot) else {
+                return;
+            };
+            let Some(in_hand) = current.as_mut() else {
+                return;
+            };
+            if in_hand != stack || in_hand.item_count == 0 {
+                return;
+            }
+            let mode = self.gamemode.load();
+            if !matches!(mode, GameMode::Survival | GameMode::Creative)
+                || e.bounding_box.load().squared_magnitude(self.position()) > 25.
+            {
+                return;
+            }
+            let creative = mode == GameMode::Creative;
+            let filled;
+            {
+                let mut entities = world.entities.write().await;
+                // Never wait for an animal lock while holding inventory or registry locks.
+                let Ok(current_animal) = m.animal.try_lock() else {
+                    return;
+                };
+                if m.living_entity.health.load() <= 0.
+                    || !entities
+                        .get(&e.entity_uuid)
+                        .is_some_and(|entry| entry.get_entity().entity_id == id)
+                {
+                    return;
+                }
+                let Some(stack) = mob::spawn_data::bucket_stack(m, &current_animal) else {
+                    return;
+                };
+                filled = stack;
+                entities.remove(&e.entity_uuid);
+            }
+            let mut overflow = None;
+            if !creative {
+                in_hand.item_count -= 1;
+                if in_hand.item_count == 0 {
+                    *current = Some(filled);
+                } else {
+                    overflow = Some(filled);
+                }
+                inv.increment_state_id();
+                self.sync_inventory_slot(&mut inv, slot).await;
+            } else {
+                let already_has = (pumpkin_inventory::player::SLOT_INV_START
+                    ..=pumpkin_inventory::player::SLOT_OFFHAND)
+                    .any(|i| inv.get_slot(i).is_ok_and(|s| s.as_ref() == Some(&filled)));
+                if !already_has {
+                    overflow = Some(filled);
+                }
+            }
+            drop(inv);
+            if let Some(extra) = overflow {
+                self.return_stack(extra).await;
+            }
+            e.release_leash(None).await;
+            e.forget_all().await;
+            let sound = match name {
+                "axolotl" => Sound::ItemBucketFillAxolotl,
+                "tadpole" => Sound::ItemBucketFillTadpole,
+                _ => Sound::ItemBucketFillFish,
+            };
+            let pos = e.pos.load();
+            world
+                .play_sound(sound, pumpkin_data::sound::SoundCategory::Neutral, &pos)
+                .await;
             return;
         }
         if animal_kind(name)
@@ -434,11 +522,11 @@ impl Player {
         if let Some((slot, stack)) = held.as_ref() {
             if name == "sheep" && key == "shears" && animal.sheared == 0 && animal.age >= 0 {
                 animal.sheared = 400;
-                e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 16i8)])
+                e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 16i8 | e.wool_color())])
                     .await;
                 e.play_sound(Sound::EntitySheepShear).await;
                 let count = u32::from(rand::random::<u8>() % 3) + 1;
-                self.drop_item(Item::WHITE_WOOL.id, count).await;
+                self.drop_item(e.wool().id, count).await;
                 self.wear(*slot, stack).await;
                 return;
             }
@@ -487,7 +575,7 @@ impl Player {
                     return;
                 }
                 if animal.age < 0 {
-                    animal.age = (animal.age + (-animal.age / 10).max(1)).min(0);
+                    animal.age = (animal.age + (animal.age.saturating_neg() / 10).max(1)).min(0);
                     if animal.age == 0 {
                         e.send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, false)])
                             .await;
@@ -537,19 +625,28 @@ impl MobEntity {
                     .await
                     .is_ok_and(|b| b.name == "grass_block")
                 {
-                    e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 0i8)])
+                    e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, e.wool_color())])
                         .await;
                 } else {
                     a.sheared = 100;
                 }
             }
         }
-        if a.age != 0 {
+        if a.hunting_cooldown > 0 {
+            a.hunting_cooldown -= 1;
+        }
+        if e.entity_type.resource_name == "tadpole" {
+            // Tadpole Age counts up. Metadata 16 is FromBucket, never a baby flag.
+            a.age = a.age.saturating_add(1);
+        } else if a.age != 0 {
             a.age -= a.age.signum();
             if a.age == 0 {
                 e.send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, false)])
                     .await;
             }
+        }
+        if e.item_traits.get().is_some_and(|d| d.no_ai) {
+            return;
         }
         let pos = e.pos.load();
         let name = e.entity_type.resource_name;
@@ -866,12 +963,14 @@ impl Player {
         let Some(kind) = pumpkin_data::entity::EntityType::from_name(s.item.registry_key) else {
             return;
         };
-        if !self.consume_one(slot, s, None).await {
+        let Some(paid) = self.debit_one(slot, s, None).await else {
             return;
-        }
+        };
         let t = mob::from_type(kind, pos, &w).await;
         t.get_entity().spawn_data.store(face as i32, Relaxed);
-        w.spawn_entity(t).await;
+        if !w.spawn_entity(t).await && paid {
+            self.refund_placement(slot, s).await;
+        }
     }
 }
 

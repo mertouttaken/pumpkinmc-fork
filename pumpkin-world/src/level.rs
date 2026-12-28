@@ -1,4 +1,9 @@
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::PathBuf,
+    sync::Arc,
+};
 
 use dashmap::{DashMap, Entry};
 use num_traits::Zero;
@@ -417,24 +422,28 @@ impl Level {
         if chunks.is_empty() {
             return true;
         }
-        let mut ticks = self.block_ticks.lock().await;
+        // Keep deadlines visible to cancellation and deduplication during disk I/O.
+        // Partition once per batch instead of scanning every tick for every chunk.
+        let mut snapshot = HashMap::new();
+        {
+            let ticks = self.block_ticks.lock().await;
+            for tick in ticks.iter() {
+                let coord = tick.block_pos.chunk_and_chunk_relative_position().0;
+                snapshot
+                    .entry(coord)
+                    .or_insert_with(Vec::new)
+                    .push(tick.clone());
+            }
+        }
         for (coord, chunk) in &chunks {
             let mut data = chunk.write().await;
-            let had_ticks = !data.block_ticks.is_empty();
-            data.block_ticks.clear();
-            ticks.retain(|tick| {
-                if tick.block_pos.chunk_and_chunk_relative_position().0 == *coord {
-                    data.block_ticks.push(tick.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            if had_ticks || !data.block_ticks.is_empty() {
+            let pending = snapshot.remove(coord).unwrap_or_default();
+            if data.block_ticks != pending {
+                data.block_ticks = pending;
                 data.dirty = true;
             }
         }
-        drop(ticks);
+        drop(snapshot);
 
         let result = self
             .chunk_saver
@@ -443,11 +452,28 @@ impl Level {
         if let Err(error) = &result {
             log::error!("Chunk save failed, retaining batch for retry: {error}");
         }
+        if result.is_ok() && !unload {
+            return true;
+        }
         let mut ticks = self.block_ticks.lock().await;
+        let mut evicted = HashSet::new();
+        let mut current_ticks = HashMap::new();
+        if unload && result.is_ok() {
+            for tick in ticks.iter() {
+                let coord = tick.block_pos.chunk_and_chunk_relative_position().0;
+                current_ticks
+                    .entry(coord)
+                    .or_insert_with(Vec::new)
+                    .push(tick);
+            }
+        }
         for (pos, chunk) in chunks {
             let mut data = chunk.write().await;
-            if result.is_err() {
+            // New, cancelled, or advanced ticks require a fresh save before eviction.
+            let pending = current_ticks.get(&pos).into_iter().flatten().copied();
+            if result.is_err() || !pending.eq(data.block_ticks.iter()) {
                 data.dirty = true;
+                continue;
             }
             if unload
                 && !data.dirty
@@ -458,11 +484,14 @@ impl Level {
                     })
                     .is_some()
             {
-                continue;
+                evicted.insert(pos);
             }
-            // A failed save or a new watcher leaves the chunk live. Its ticks
-            // must return to the scheduler instead of disappearing on retry.
-            ticks.extend(data.block_ticks.iter().cloned());
+        }
+        drop(current_ticks);
+        if !evicted.is_empty() {
+            ticks.retain(|tick| {
+                !evicted.contains(&tick.block_pos.chunk_and_chunk_relative_position().0)
+            });
         }
         result.is_ok()
     }

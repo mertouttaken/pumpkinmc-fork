@@ -6,7 +6,7 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 - **Target:** `master` branch of the Pumpkin fork, targeting **Minecraft Java Edition 1.21.4 (protocol 769)**.
 - **Protocol coverage:** **234 wired, 0 partial, 0 missing** across all 7 protocol phases (122/122 baseline rows coded). Reference docs: [protocol audit](docs/protocol-1.21.4.md), [packet phases](docs/packet-phases.md), [runtime settings](docs/settings-1.21.4.md).
-- **Vanilla delivery status:** Vanilla Phases 1–5 and 7–13 (Skyblock scope) are implemented (Phase 6 Trial Chambers skipped), along with Paper/Purpur-style TOML settings, TPS hot-path optimizations and the Spark-style `/timings` profiler; see [missing-vanilla-1.21.4.md](docs/missing-vanilla-1.21.4.md).
+- **Vanilla delivery status:** Vanilla Phases 1–5 and 7–14 (Skyblock scope) are implemented (Phase 6 Trial Chambers skipped), along with Paper/Purpur-style TOML settings, TPS hot-path optimizations and the Spark-style `/timings` profiler; see [missing-vanilla-1.21.4.md](docs/missing-vanilla-1.21.4.md).
 - **Build hygiene:** `cargo check --offline -p pumpkin -j 3` passes with 0 errors and 0 code warnings; the dev profile emits only the pre-existing unused-dependency manifest warning for `tauri-winres` (`pumpkin/Cargo.toml:96`), which the [Windows release build](pumpkin/build.rs) uses to embed the application icon. Report warnings for the build profile actually checked.
 - **Testing boundary:** The owner handles all live gameplay and connection testing. Use compilation, formatting and source review only; keep tests, the server and the game stopped unless explicitly requested.
 - **Version control hygiene:** Keep runtime worlds, server configuration, build output and local test data outside git.
@@ -22,15 +22,16 @@ Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, 
 | Player NBT | `walkSpeed` (repairs zero written by older builds), recipe book settings + seen/hidden display IDs (`assets/recipes.json` order), `PlayerProgression`, `PumpkinPendingInputs` (cursor & returnable workstation/merchant inputs) | Synced atomic write; fail-closed on unreadable profiles; failed writes retry from memory. |
 | `pumpkin-furnaces-v1.json` | Block inventories sidecar: furnaces, smokers, blast furnaces (slots, timers, per-recipe XP counts), chests (including chest pairs), barrels, hoppers, brewing stands, dispensers, droppers, crafters (slots 0–8 + disabled-slot flags), shulker boxes (component 62) | Synced atomic write & checkpointed; one-time Java 1.21.4 Anvil import via `PUMPKIN_IMPORT_VANILLA=1`. |
 | `pumpkin-interactive-v1.json` | Interactive devices: hives/bees (full occupant NBT), campfires, conduits, lecterns, decorated pots, brushable blocks, copied block components | Synced atomic write & checkpointed; player-leave checkpoints offloaded via `spawn_blocking`. |
+| `pumpkin-pending-outputs-v1.json` | Deferred crafter outputs and dispenser/dropper refunds rejected by item limits | Synced atomic write & checkpointed; fail-closed on unreadable records; retries up to 16 records per 20 ticks in loaded chunks. |
 | `pumpkin-signs.json` | Sign text | World sidecar, checkpointed. |
-| `pumpkin-mobs-v1.json` | Supported animals, armor stands, vehicles | Synced atomic write & checkpointed. |
+| `pumpkin-mobs-v1.json` | Supported animals, armor stands, vehicles, `from_spawner` origin and validated spawn-egg/bucket `item_traits` | Synced atomic write & checkpointed. |
 | `pumpkin-maps-v1.json` | Map scale, lock state, approximate loaded-chunk colors | World sidecar, checkpointed. |
 | `pumpkin-spawners-v1.json` | `BaseSpawner` state (Java 1.21.4 defaults, initial delay 20 ticks) | Synced atomic write & checkpointed. |
 | `pumpkin-scoreboard-v1.json` | Scoreboard objectives, display slots, scores, teams | Synced atomic write & checkpointed; replayed on join. |
 | `pumpkin-bossbars-v1.json` | Custom bossbars | Synced atomic write & checkpointed. |
-| `pumpkin-admin-v1.json` | World admin blocks and biomes | Synced atomic write & checkpointed. |
+| `pumpkin-admin-v1.json` | World admin blocks, command minecarts, chunk biomes and `namespace:path` NBT `command_storage` (with one-time `<world>/data/command_storage_<ns>.dat` import) | Synced atomic write & checkpointed; fail-closed on unreadable records. |
 | `pumpkin-beacons-v1.json` | [Beacon positions and primary and optional secondary effects](pumpkin/src/world/beacons.rs) | Synced atomic write when configured beacons change or are removed. |
-| `pumpkin-villagers-v1.json` | [Profession, XP, demand and per-offer use counts](pumpkin/src/entity/mob/villager.rs) by villager UUID | Synced atomic write on trade updates/restocks; fail-closed on unreadable records. Active raids are excluded. |
+| `pumpkin-villagers-v1.json` | [Profession, XP, demand, per-offer use counts, fallback farmer stock and personal cure/trading discounts](pumpkin/src/entity/mob/villager.rs) by villager UUID | Synced atomic write on trade updates/restocks; fail-closed on unreadable records. Active raids are excluded. |
 | `pumpkin-gamerules-v1.json` | [22 boolean and 5 integer rules](pumpkin/src/world/gamerules.rs), including `mobExplosionDropDecay` and `tntExplosionDropDecay` | Synced atomic write & checkpointed. |
 
 ## Current architecture & key invariants
@@ -69,10 +70,10 @@ Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, 
 
 ## Open work & unverified items
 
-- **Live verification backlog:** Protocol phases 2–7, gameplay phases 1–4, vanilla phases 1–5 & 7–13, cross-chunk 3D BFS lighting, crash recovery (`.pumpkin-checkpoints-v1/`), Java 1.21.4 inventory import (`PUMPKIN_IMPORT_VANILLA=1`), Paper/Purpur TOML sections, TPS optimizations and `/timings` have had compilation, formatting and source review only; runtime gameplay, recovery and connection testing remain with the owner.
-- **Independent review backlog:** Independent `GPT-6.2-sol` (`xhigh`) reviews remain pending for Phases 11–13, the cross-phase optimization audit, the TOML expansion and `/timings`.
-- **Remaining minor technical gaps:**
-  - Command storage persistence; full Spigot Java plugin compatibility; exact vanilla bone meal and indirect skylight/weather Frosted Ice math; villager personal gossip discounts; custom entity NBT in dispensed spawn eggs/aquatic buckets.
+- **Live verification backlog:** Protocol phases 2–7, gameplay phases 1–4, vanilla phases 1–5 & 7–14, cross-chunk 3D BFS lighting, crash recovery (`.pumpkin-checkpoints-v1/`), Java 1.21.4 inventory import (`PUMPKIN_IMPORT_VANILLA=1`), Paper/Purpur TOML sections, TPS optimizations and `/timings` have had compilation, formatting and source review only; runtime gameplay, recovery and connection testing remain with the owner.
+- **Independent review backlog:** Independent `GPT-6.2-sol` (`xhigh`) reviews remain pending for Phases 11–14, the cross-phase optimization audit, the TOML expansion and `/timings`.
+- **Remaining technical gaps:**
+  - Full Spigot Java plugin compatibility; remaining bone meal targets and simplified tree/scatter shapes (shared group fertilization, farmland moisture, weather darkening and bounded 3D indirect skylight added in Phase 14); inter-villager gossip propagation and negative reputation (direct cure and trading discounts implemented in Phase 14.8); non-player mob worn-armor mitigation; unloaded-chunk light/irrigation boundaries, unsupported entity tags and tadpole metamorphosis. See [the 14.10–14.14 review](docs/missing-vanilla-1.21.4.md#phase-14-follow-up-review).
 - **Upstream issue tracking:** Reviewed through page 5 (ended at `#4076`); resume at page 6 and check for pagination changes.
 
 ## Verified implementation details

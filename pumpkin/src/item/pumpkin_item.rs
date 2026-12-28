@@ -24,6 +24,21 @@ pub trait PumpkinItem: Send + Sync {
     ) {
     }
 
+    /// Existing item handlers retain their normal block interaction fallback.
+    async fn try_use_on_block(
+        &self,
+        item: &Item,
+        player: &Player,
+        location: BlockPos,
+        face: &BlockDirection,
+        block: &Block,
+        server: &Server,
+    ) -> bool {
+        self.use_on_block(item, player, location, face, block, server)
+            .await;
+        false
+    }
+
     fn can_mine(&self, _player: &Player) -> bool {
         true
     }

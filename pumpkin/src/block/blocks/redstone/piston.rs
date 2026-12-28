@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::block::pumpkin_block::BlockMetadata;
 use async_trait::async_trait;
@@ -36,11 +36,26 @@ fn breaks_on_push(block: &Block) -> bool {
         n,
         "sugar_cane"
             | "bamboo"
+            | "bamboo_sapling"
             | "cactus"
             | "melon"
             | "pumpkin"
             | "carved_pumpkin"
             | "jack_o_lantern"
+            | "cocoa"
+            | "nether_wart"
+            | "sweet_berry_bush"
+            | "torchflower"
+            | "torchflower_crop"
+            | "pitcher_crop"
+            | "pitcher_plant"
+            | "pointed_dripstone"
+            | "amethyst_cluster"
+            | "large_amethyst_bud"
+            | "medium_amethyst_bud"
+            | "small_amethyst_bud"
+            | "chorus_flower"
+            | "chorus_plant"
             | "torch"
             | "wall_torch"
             | "soul_torch"
@@ -51,6 +66,7 @@ fn breaks_on_push(block: &Block) -> bool {
             | "repeater"
             | "comparator"
             | "lever"
+            | "tripwire"
             | "tripwire_hook"
             | "cobweb"
             | "flower_pot"
@@ -58,8 +74,58 @@ fn breaks_on_push(block: &Block) -> bool {
             | "tall_grass"
             | "fern"
             | "large_fern"
+            | "dead_bush"
+            | "lily_pad"
+            | "vine"
+            | "glow_lichen"
+            | "cave_vines"
+            | "cave_vines_plant"
+            | "weeping_vines"
+            | "weeping_vines_plant"
+            | "twisting_vines"
+            | "twisting_vines_plant"
+            | "brown_mushroom"
+            | "red_mushroom"
+            | "crimson_fungus"
+            | "warped_fungus"
+            | "moss_carpet"
+            | "pale_moss_carpet"
+            | "hanging_roots"
+            | "pale_hanging_moss"
+            | "pink_petals"
+            | "spore_blossom"
+            | "big_dripleaf"
+            | "big_dripleaf_stem"
+            | "small_dripleaf"
+            | "azalea"
+            | "flowering_azalea"
+            | "sea_pickle"
+            | "seagrass"
+            | "tall_seagrass"
+            | "ladder"
+            | "scaffolding"
+            | "turtle_egg"
+            | "sniffer_egg"
+            | "frogspawn"
+            | "lantern"
+            | "soul_lantern"
+            | "candle"
+            | "bell"
             | "poppy"
             | "dandelion"
+            | "blue_orchid"
+            | "allium"
+            | "azure_bluet"
+            | "oxeye_daisy"
+            | "cornflower"
+            | "wither_rose"
+            | "lily_of_the_valley"
+            | "sunflower"
+            | "lilac"
+            | "rose_bush"
+            | "peony"
+            | "open_eyeblossom"
+            | "closed_eyeblossom"
             | "wheat"
             | "carrots"
             | "potatoes"
@@ -67,7 +133,10 @@ fn breaks_on_push(block: &Block) -> bool {
             | "snow"
             | "kelp"
             | "kelp_plant"
-    ) || n.ends_with("_button")
+    ) || n.ends_with("shulker_box")
+        || n.ends_with("_tulip")
+        || n.ends_with("_candle")
+        || n.ends_with("_button")
         || n.ends_with("_pressure_plate")
         || n.ends_with("_sapling")
         || n.ends_with("_bed")
@@ -119,11 +188,23 @@ fn head_state(dir: BlockDirection, sticky: bool) -> u16 {
     head.from_properties(props).unwrap().to_state_id(&head)
 }
 
+fn matching_head(id: u16, facing: BlockDirection, sticky: bool) -> bool {
+    if !Block::from_state_id(id).is_some_and(|b| b.id == Block::PISTON_HEAD.id) {
+        return false;
+    }
+    let expected = head_state(facing, sticky);
+    ["type", "facing"].iter().all(|key| {
+        crate::block::fixtures::prop(&Block::PISTON_HEAD, id, key)
+            == crate::block::fixtures::prop(&Block::PISTON_HEAD, expected, key)
+    })
+}
+
 const MOVE: BlockFlags = BlockFlags::NOTIFY_LISTENERS
     .union(BlockFlags::FORCE_STATE)
     .union(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK);
 
 struct PistonPlan {
+    observed: HashMap<BlockPos, u16>,
     changes: Vec<(BlockPos, u16)>,
     to_break: Vec<BlockPos>,
 }
@@ -146,8 +227,15 @@ async fn movement(
     let mut group: Vec<(BlockPos, u16)> = Vec::with_capacity(push_limit.min(32));
     let mut seen: Vec<BlockPos> = Vec::with_capacity(push_limit.min(32));
     let mut to_break: Vec<BlockPos> = Vec::new();
+    let mut observed = HashMap::new();
 
     while let Some((pos, required, adhesive)) = todo.pop() {
+        if !(-64..320).contains(&pos.0.y) {
+            if required {
+                return None;
+            }
+            continue;
+        }
         if pull && pos == head {
             continue;
         }
@@ -161,6 +249,9 @@ async fn movement(
             continue;
         }
         let (b, s) = w.get_block_and_block_state(&pos).await.ok()?;
+        if observed.insert(pos, s.id).is_some_and(|old| old != s.id) {
+            return None;
+        }
         if s.air || (s.replaceable && !breaks_on_push(&b)) {
             continue;
         }
@@ -215,19 +306,14 @@ async fn movement(
     for (p, id) in group {
         changes.push((p.offset(travel.to_offset()), id));
     }
-    Some(PistonPlan { changes, to_break })
+    Some(PistonPlan {
+        observed,
+        changes,
+        to_break,
+    })
 }
 
-async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
-    let Ok((base, state)) = world.get_block_and_block_state(pos).await else {
-        return;
-    };
-    if base.id != block.id {
-        return;
-    }
-    let mut props = PistonProps::from_state_id(state.id, block);
-    let dir = props.facing.to_block_direction();
-    let sticky = block.id == Block::STICKY_PISTON.id;
+async fn powered_at(world: &World, pos: &BlockPos, dir: BlockDirection) -> bool {
     let mut powered = false;
     for side in BlockDirection::all() {
         if side == dir {
@@ -250,24 +336,42 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     {
         powered = true;
     }
+    powered
+}
+
+async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
+    let Ok((base, state)) = world.get_block_and_block_state(pos).await else {
+        return;
+    };
+    if base.id != block.id {
+        return;
+    }
+    let mut props = PistonProps::from_state_id(state.id, block);
+    let dir = props.facing.to_block_direction();
+    let sticky = block.id == Block::STICKY_PISTON.id;
+    let powered = powered_at(world, pos, dir).await;
     if props.extended.to_bool() == powered {
         return;
     }
     let front = pos.offset(dir.to_offset());
+    if powered && !(-64..320).contains(&front.0.y) {
+        return;
+    }
+    let mut observed = HashMap::new();
     let mut changes = Vec::new();
     let mut to_break = Vec::new();
     if powered {
         let Some(plan) = movement(world, *pos, front, dir, false).await else {
             return;
         };
+        observed = plan.observed;
         changes.extend(plan.changes);
         to_break.extend(plan.to_break);
         changes.push((front, head_state(dir, sticky)));
-    } else if world
-        .get_block(&front)
-        .await
-        .is_ok_and(|b| b.id == Block::PISTON_HEAD.id)
+    } else if let Ok(head) = world.get_block_state_id(&front).await
+        && matching_head(head, dir, sticky)
     {
+        observed.insert(front, head);
         changes.push((front, Block::AIR.default_state_id));
         if sticky
             && let Some(plan) = movement(
@@ -279,33 +383,70 @@ async fn update(world: &Arc<World>, block: &Block, pos: &BlockPos) {
             )
             .await
         {
+            observed.extend(plan.observed);
             changes.extend(plan.changes);
             to_break.extend(plan.to_break);
         }
     }
+    let had_breaks = !to_break.is_empty();
     for break_pos in to_break {
         let Ok((fragile, snapshot)) = world.get_block_and_block_state(&break_pos).await else {
             return;
         };
-        if !breaks_on_push(&fragile)
+        if observed.get(&break_pos) != Some(&snapshot.id)
+            || !breaks_on_push(&fragile)
             || !world
-                .break_if_unchanged(&break_pos, None, MOVE, Some(snapshot.id))
+                .break_for_piston(
+                    &break_pos,
+                    BlockFlags::NOTIFY_ALL,
+                    snapshot.id,
+                    *pos,
+                    state.id,
+                )
                 .await
         {
             return;
         }
     }
-    props.extended = Boolean::from_bool(powered);
-    // Notify neighbors after the entire plan, so breaking a crop cannot re-enter this piston.
-    if !world
-        .replace_block_state(pos, state.id, props.to_state_id(block), MOVE)
-        .await
+    // A break listener can also replace a source or obstruct a destination.
+    // Rebuild the plan before writing any moved blocks from the old snapshot.
+    if had_breaks {
+        let (start, travel) = if powered {
+            (front, dir)
+        } else {
+            (front.offset(dir.to_offset()), dir.opposite())
+        };
+        let Some(plan) = movement(world, *pos, start, travel, !powered).await else {
+            return;
+        };
+        let moved = if powered {
+            &changes[..changes.len() - 1]
+        } else {
+            &changes[1..]
+        };
+        if !plan.to_break.is_empty()
+            || plan.changes != moved
+            || powered_at(world, pos, dir).await != powered
+        {
+            return;
+        }
+        observed.extend(plan.observed);
+    }
+    // On extension the head fills the vacated front. On sticky retraction
+    // the pulled block fills the old head. Only publish the final state.
+    if changes
+        .iter()
+        .any(|&(at, id)| at == front && id != Block::AIR.default_state_id)
     {
+        changes.retain(|&(at, id)| at != front || id != Block::AIR.default_state_id);
+    }
+    props.extended = Boolean::from_bool(powered);
+    observed.insert(*pos, state.id);
+    changes.push((*pos, props.to_state_id(block)));
+    if !world.commit_block_group(&observed, &changes, MOVE).await {
         return;
     }
-    for (at, id) in &changes {
-        world.set_block_state(at, *id, MOVE).await;
-    }
+    changes.pop(); // The base itself was not a displaced block.
     world
         .play_block_sound(
             if powered {
@@ -472,7 +613,7 @@ impl PumpkinBlock for PistonBlock {
                 .await
                 .is_ok_and(|id| id == state.id)
             && world
-                .break_if_unchanged(&front, None, BlockFlags::NOTIFY_ALL, Some(snapshot.id))
+                .break_for_piston(&front, BlockFlags::NOTIFY_ALL, snapshot.id, *pos, state.id)
                 .await
         {
             world
@@ -495,13 +636,20 @@ impl PumpkinBlock for PistonBlock {
         let props = PistonProps::from_state_id(old, block);
         if props.extended.to_bool() {
             let front = pos.offset(props.facing.to_block_direction().to_offset());
-            if world
-                .get_block(&front)
-                .await
-                .is_ok_and(|b| b.id == Block::PISTON_HEAD.id)
+            if let Ok(id) = world.get_block_state_id(&front).await
+                && matching_head(
+                    id,
+                    props.facing.to_block_direction(),
+                    block.id == Block::STICKY_PISTON.id,
+                )
             {
                 world
-                    .set_block_state(&front, Block::AIR.default_state_id, MOVE)
+                    .replace_block_state(
+                        &front,
+                        id,
+                        Block::AIR.default_state_id,
+                        BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
+                    )
                     .await;
             }
         }

@@ -457,6 +457,7 @@ pub(super) async fn spawn(
     burning: bool,
     gear: &[(EquipmentSlot, ItemStack)],
     from_spawner: bool,
+    sheared: bool,
 ) {
     if entity.entity_type.max_health.is_none() {
         return;
@@ -488,7 +489,16 @@ pub(super) async fn spawn(
         crate::block::drop_stack(&world, &entity.block_pos.load(), stack).await;
     }
     for (id, count) in items {
-        let id = if burning { cooked(id) } else { id };
+        let id = if id == Item::WHITE_WOOL.id && entity.entity_type.resource_name == "sheep" {
+            if sheared {
+                continue;
+            }
+            entity.wool().id
+        } else if burning {
+            cooked(id)
+        } else {
+            id
+        };
         let item =
             Arc::new(ItemEntity::new(world.create_entity(pos, EntityType::ITEM), id, count).await);
         world.spawn_entity(item.clone()).await;

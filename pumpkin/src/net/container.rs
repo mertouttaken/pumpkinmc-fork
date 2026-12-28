@@ -103,13 +103,27 @@ impl Player {
         }
     }
 
-    pub async fn set_container_content(&self, mut container: Option<&mut Box<dyn Container>>) {
+    pub async fn set_container_content(&self, container: Option<&mut Box<dyn Container>>) {
+        self.set_container_content_for(container, None).await;
+    }
+
+    async fn set_container_content_for(
+        &self,
+        mut container: Option<&mut Box<dyn Container>>,
+        expected: Option<u64>,
+    ) {
+        if expected.is_some_and(|id| self.open_container.load() != Some(id)) {
+            return;
+        }
         if let Some(menu) = container.as_deref_mut()
             && *menu.window_type() == WindowType::Crafter3x3
         {
             self.refresh_special(menu).await;
         }
         let mut inventory = self.inventory().lock().await;
+        if expected.is_some_and(|id| self.open_container.load() != Some(id)) {
+            return;
+        }
 
         let total_opened_containers = inventory.total_opened_containers;
         let id = if container.is_some() {
@@ -174,7 +188,7 @@ impl Player {
         // A block can be removed while waiting for its menu. Revalidate the
         // exact storage before changing slots. Never wait for a registry writer
         // with the menu locked, since removal locks them in the other order.
-        let (block_name, position, mut opened_container) =
+        let (block_name, position, second, mut opened_container) =
             if let Some(id) = self.open_container.load() {
                 loop {
                     let Some(storage) = server.try_get_container(self.entity_id(), id).await else {
@@ -198,11 +212,12 @@ impl Player {
                     break (
                         view.get_block().map(|b| b.name),
                         view.get_location(),
+                        view.second,
                         Some(menu),
                     );
                 }
             } else {
-                (None, None, None)
+                (None, None, None, None)
             };
         let furnace_kind = block_name.and_then(crate::block::blocks::furnace::recipe_kind);
         let shulker = block_name.is_some_and(|name| name.ends_with("shulker_box"));
@@ -539,28 +554,24 @@ impl Player {
                 .await;
             self.sync_cursor().await;
         }
-        if let Some(mut opened_container) = opened_container {
-            if update_whole_container {
-                drop(opened_container);
-                self.send_whole_container_change(server).await?;
-            } else if let container_click::Slot::Normal(slot_index) = click_slot {
-                let mut inventory = self.inventory().lock().await;
-                let combined_container =
-                    OptionallyCombinedContainer::new(&mut inventory, Some(&mut opened_container));
-                if let Some(slot) = combined_container.get_slot_excluding_inventory(slot_index) {
-                    let slot = Slot::from(slot);
-                    drop(inventory);
-                    drop(opened_container);
-                    self.send_container_changes(server, slot_index, slot)
-                        .await?;
+        let shared_change = !skip_sync
+            && opened_container.as_ref().is_some_and(|menu| {
+                update_whole_container
+                    || matches!(click_slot, container_click::Slot::Normal(index)
+                if index < menu.all_slots_ref().len())
+            });
+        // Redstone may enter the same inventory again. Release the menu first.
+        drop(opened_container);
+        if shared_change {
+            self.send_whole_container_change(server).await?;
+            if let Some(name) = block_name
+                && crate::block::storage::container_slot_limit(name).is_some()
+            {
+                let world = self.world().await;
+                for pos in position.into_iter().chain(second) {
+                    world.update_comparators(&pos).await;
                 }
             }
-        }
-        if let Some(pos) = position
-            && furnace_kind.is_some()
-            && !skip_sync
-        {
-            self.world().await.update_comparators(&pos).await;
         }
         Ok(())
     }
@@ -644,25 +655,8 @@ impl Player {
                         OptionallyCombinedContainer::new(&mut inventory, opened_container);
                     let slots = container.all_slots();
 
-                    if let Some(item_stack) = slots[slot].as_mut() {
-                        match drop_type {
-                            DropType::FullStack => {
-                                self.drop_inventory_stack(item_stack.clone()).await;
-                                *slots[slot] = None;
-                            }
-                            DropType::SingleItem => {
-                                self.drop_inventory_stack(ItemStack {
-                                    item_count: 1,
-                                    ..item_stack.clone()
-                                })
-                                .await;
-                                item_stack.item_count -= 1;
-                                if item_stack.item_count == 0 {
-                                    *slots[slot] = None;
-                                }
-                            }
-                        }
-                    }
+                    self.drop_from_slot(slots[slot], matches!(drop_type, DropType::FullStack))
+                        .await;
                 }
                 Ok(())
             }
@@ -692,25 +686,8 @@ impl Player {
                 container.handle_item_change(&mut carried_item, slot, mouse_click, taking_crafted)
             }
             container_click::Slot::OutsideInventory => {
-                if let Some(item_stack) = carried_item.as_mut() {
-                    match mouse_click {
-                        MouseClick::Left => {
-                            self.drop_inventory_stack(item_stack.clone()).await;
-                            *carried_item = None;
-                        }
-                        MouseClick::Right => {
-                            self.drop_inventory_stack(ItemStack {
-                                item_count: 1,
-                                ..item_stack.clone()
-                            })
-                            .await;
-                            item_stack.item_count -= 1;
-                            if item_stack.item_count == 0 {
-                                *carried_item = None;
-                            }
-                        }
-                    };
-                }
+                self.drop_from_slot(&mut carried_item, mouse_click == MouseClick::Left)
+                    .await;
                 Ok(())
             }
         }
@@ -994,83 +971,63 @@ impl Player {
         }
     }
 
-    async fn get_current_players_in_container(&self, server: &Server) -> Vec<Arc<Self>> {
-        let player_ids: Vec<i32> = {
-            let open_containers = server.open_containers.read().await;
-            let Some(view) = self
-                .open_container
-                .load()
-                .and_then(|id| open_containers.get(&id))
-            else {
-                return vec![];
-            };
-            view.all_player_ids()
-                .into_iter()
-                .filter(|player_id| *player_id != self.entity_id())
-                .collect()
-        };
-        let player_token = self.gameprofile.id;
-
-        // TODO: Figure out better way to get only the players from player_ids
-        // Also refactor out a better method to get individual advanced state ids
-
-        let players = self
-            .living_entity
-            .entity
-            .world
-            .read()
-            .await
-            .players
-            .read()
-            .await
-            .iter()
-            .filter_map(|(token, player)| {
-                if *token == player_token {
-                    None
-                } else {
-                    let entity_id = player.entity_id();
-                    player_ids.contains(&entity_id).then(|| player.clone())
-                }
-            })
-            .collect();
-        players
-    }
-
-    pub async fn send_container_changes(
-        &self,
-        server: &Server,
-        slot_index: usize,
-        slot: Slot,
-    ) -> Result<(), InventoryError> {
-        for player in self.get_current_players_in_container(server).await {
-            let mut inventory = player.inventory().lock().await;
-            let total_opened_containers = inventory.total_opened_containers;
-
-            // Returns previous value
-            inventory.increment_state_id();
-            let packet = CSetContainerSlot::new(
-                total_opened_containers as i8,
-                (inventory.state_id) as i32,
-                slot_index as i16,
-                &slot,
-            );
-            player.client.enqueue_packet(&packet).await;
-        }
-        Ok(())
-    }
-
     pub async fn send_whole_container_change(&self, server: &Server) -> Result<(), InventoryError> {
-        let players = self.get_current_players_in_container(server).await;
-
-        for player in players {
-            let container = player.get_open_container(server).await;
-            let mut container = match container.as_ref() {
-                Some(container) => Some(container.lock().await),
-                None => None,
+        let Some(id) = self.open_container.load() else {
+            return Ok(());
+        };
+        let (storage, viewers) = {
+            let views = server.open_containers.read().await;
+            let Some(view) = views.get(&id) else {
+                return Ok(());
             };
-            player.set_container_content(container.as_deref_mut()).await;
+            let Some(storage) = view.try_open(self.entity_id()) else {
+                return Ok(());
+            };
+            (storage.clone(), view.all_player_ids())
+        };
+        if viewers.len() <= 1 {
+            return Ok(());
+        }
+        let world = self.world().await;
+        for viewer in viewers {
+            if viewer == self.entity_id() {
+                continue;
+            }
+            let Some(player) = world.get_player_by_id(viewer).await else {
+                continue;
+            };
+            player.sync_shared_menu(&world, id, &storage).await;
         }
         Ok(())
+    }
+
+    pub(crate) async fn sync_shared_menu(
+        &self,
+        world: &crate::world::World,
+        id: u64,
+        storage: &Arc<tokio::sync::Mutex<Box<dyn Container>>>,
+    ) {
+        // Keep the source menu locked through the snapshot. Never wait on a
+        // registry writer with that lock held: removal takes the locks in reverse.
+        while self.open_container.load() == Some(id) {
+            let mut menu = storage.lock().await;
+            let Ok(views) = world.open_containers.try_read() else {
+                drop(menu);
+                drop(world.open_containers.read().await);
+                continue;
+            };
+            if !views
+                .get(&id)
+                .and_then(|v| v.try_open(self.entity_id()))
+                .is_some_and(|active| Arc::ptr_eq(active, storage))
+            {
+                return;
+            }
+            drop(views);
+            self.set_container_content_for(Some(&mut menu), Some(id))
+                .await;
+            return;
+        }
     }
 
     pub async fn get_open_container(

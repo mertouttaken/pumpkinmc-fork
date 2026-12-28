@@ -145,7 +145,10 @@ impl Player {
             self.update_single_slot(&mut inv, slot, stack).await;
         } else {
             drop(inv);
-            self.drop_inventory_stack(stack).await;
+            if !self.drop_inventory_stack(stack.clone()).await {
+                // A closing menu no longer owns the stack. Keep it with the player.
+                self.recovered_inputs.lock().await.push(stack);
+            }
         }
     }
 
@@ -155,18 +158,29 @@ impl Player {
         stack: &ItemStack,
         remainder: Option<Item>,
     ) -> bool {
+        self.debit_one(slot, stack, remainder).await.is_some()
+    }
+
+    // None rejects a changed hand. Some(false) means creative placement with
+    // nothing to refund, even when the game mode changes during placement.
+    pub(crate) async fn debit_one(
+        &self,
+        slot: usize,
+        stack: &ItemStack,
+        remainder: Option<Item>,
+    ) -> Option<bool> {
         let mut inv = self.inventory.lock().await;
         if slot != SLOT_OFFHAND && slot != inv.get_selected_slot() {
-            return false;
+            return None;
         }
         let Ok(current) = inv.get_slot(slot) else {
-            return false;
+            return None;
         };
-        if current.as_ref() != Some(stack) {
-            return false;
+        if current.as_ref() != Some(stack) || current.as_ref().is_none_or(|s| s.item_count == 0) {
+            return None;
         }
         if self.gamemode.load() == GameMode::Creative {
-            return true;
+            return Some(false);
         }
         let mut leftover = remainder.map(|item| ItemStack::new(1, item));
         if let Some(held) = current {
@@ -190,7 +204,42 @@ impl Player {
         if let Some(other) = leftover {
             self.return_stack(other).await;
         }
-        true
+        Some(true)
+    }
+
+    pub(crate) async fn refund_placement(&self, slot: usize, stack: &ItemStack) {
+        let mut inv = self.inventory.lock().await;
+        let mut unit = stack.clone();
+        unit.item_count = 1;
+        if let Ok(current) = inv.get_slot(slot) {
+            match current {
+                Some(existing)
+                    if existing == &unit
+                        && existing.item_count < existing.item.components.max_stack_size =>
+                {
+                    existing.item_count += 1;
+                }
+                None => *current = Some(unit),
+                _ => {
+                    drop(inv);
+                    self.return_stack(unit).await;
+                    return;
+                }
+            }
+            let data = Slot::from(current.as_ref());
+            inv.increment_state_id();
+            self.client
+                .enqueue_packet(&CSetContainerSlot::new(
+                    0,
+                    inv.state_id as i32,
+                    slot as i16,
+                    &data,
+                ))
+                .await;
+        } else {
+            drop(inv);
+            self.return_stack(unit).await;
+        }
     }
 
     pub async fn start_eating(&self, slot: usize, stack: &ItemStack) -> bool {
@@ -380,22 +429,29 @@ impl Player {
         if attached && !self.living_entity.entity.fall_flying.load(Relaxed) {
             return false;
         }
-        if !self.consume_one(slot, &stack, None).await {
+        let Some(paid) = self.debit_one(slot, &stack, None).await else {
             return false;
-        }
+        };
+        let orig = stack.clone();
         stack.item_count = 1;
         let world = self.world().await;
         let pos = ground.unwrap_or_else(|| self.position());
         let entity = world.create_entity(pos, EntityType::FIREWORK_ROCKET);
         entity.spawn_data.store(self.entity_id() + 1, Relaxed);
-        spawn_rocket(
+        if !spawn_rocket(
             &world,
             entity,
             &stack,
             attached.then(|| self.entity_id()),
             false,
         )
-        .await;
+        .await
+        {
+            if paid {
+                self.refund_placement(slot, &orig).await;
+            }
+            return false;
+        }
         true
     }
 }
@@ -405,7 +461,7 @@ pub(super) async fn spawn_rocket(
     stack: &ItemStack,
     owner: Option<i32>,
     directed: bool,
-) {
+) -> bool {
     let mut data = stack
         .patch
         .added
@@ -428,7 +484,9 @@ pub(super) async fn spawn_rocket(
         owner,
         directed,
     });
-    world.spawn_entity(rocket.clone()).await;
+    if !world.spawn_entity(rocket.clone()).await {
+        return false;
+    }
     rocket
         .entity
         .send_meta_data(&[Metadata::new(8, MetaDataType::ItemStack, Slot::from(stack))])
@@ -453,6 +511,7 @@ pub(super) async fn spawn_rocket(
         .entity
         .play_sound(Sound::EntityFireworkRocketLaunch)
         .await;
+    true
 }
 
 struct Rocket {

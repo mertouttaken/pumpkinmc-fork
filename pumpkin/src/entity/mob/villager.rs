@@ -116,6 +116,12 @@ pub struct VillagerRecord {
     pub demand: Vec<i32>,
     #[serde(default)]
     pub restock_window: Option<i64>,
+    #[serde(default)]
+    cured_by: Option<Uuid>,
+    #[serde(default)]
+    trading: HashMap<Uuid, u8>,
+    #[serde(default)]
+    simple_uses: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -123,6 +129,7 @@ pub struct VillagerManager {
     load_failed: bool,
     pub villagers: HashMap<Uuid, VillagerRecord>,
     pub last_restock_window: i64,
+    retry_ticks: u8,
 }
 
 impl VillagerManager {
@@ -159,6 +166,7 @@ impl VillagerManager {
             villagers,
             last_restock_window: -1,
             load_failed: false,
+            retry_ticks: 0,
         })
     }
 
@@ -184,86 +192,112 @@ impl VillagerManager {
         }
     }
 
-    fn snapshot(rec: &mut VillagerRecord, uuid: Uuid) -> (Vec<Trade>, u8, u32, Vec<i32>) {
-        let level = Self::level_for_xp(rec.xp);
-        let n = rec.profession.offer_count(level);
-        rec.uses.resize(n, 0);
-        rec.demand.resize(n, 0);
-        let zero = vec![0; n];
-        let demand = if pumpkin_config::advanced_config()
-            .gameplay
-            .villager_demand_pricing
-        {
-            &rec.demand
+    fn fresh(&self, profession: Profession) -> VillagerRecord {
+        VillagerRecord {
+            profession,
+            xp: 0,
+            uses: vec![],
+            demand: vec![],
+            restock_window: Some(self.last_restock_window),
+            cured_by: None,
+            trading: HashMap::new(),
+            simple_uses: vec![],
+        }
+    }
+
+    pub(crate) fn register_cure(&mut self, uuid: Uuid, player: Uuid) -> bool {
+        if !self.available() || self.villagers.contains_key(&uuid) {
+            return false;
+        }
+        let mut rec = self.fresh(Profession::Farmer);
+        rec.xp = 15;
+        rec.cured_by = Some(player);
+        self.villagers.insert(uuid, rec);
+        if let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
+            self.villagers.remove(&uuid);
+            log::error!("Failed to save cured villager: {err}");
+            return false;
+        }
+        true
+    }
+
+    fn snapshot(rec: &VillagerRecord, uuid: Uuid, player: Uuid) -> (Vec<Trade>, u8, u32, Vec<i32>) {
+        let config = pumpkin_config::advanced_config();
+        let full = config.mob_ai.villager_professions_and_leveling;
+        let (profession, xp, mut uses) = if full {
+            (rec.profession, rec.xp, rec.uses.clone())
         } else {
-            &zero
+            (Profession::Farmer, 0, rec.simple_uses.clone())
         };
-        (
-            rec.profession.offers(level, uuid, demand),
-            level,
-            rec.xp,
-            rec.uses.clone(),
-        )
+        let level = Self::level_for_xp(xp);
+        let demand = if full && config.gameplay.villager_demand_pricing {
+            rec.demand.as_slice()
+        } else {
+            &[]
+        };
+        let mut offers = profession.offers(level, uuid, demand);
+        uses.resize(offers.len(), 0);
+        let reputation = if rec.cured_by == Some(player) { 100 } else { 0 }
+            + u16::from(rec.trading.get(&player).copied().unwrap_or(0).min(25));
+        for offer in &mut offers {
+            offer.price_for(reputation);
+        }
+        (offers, level, xp, uses)
+    }
+
+    pub(crate) fn view(&self, uuid: Uuid, player: Uuid) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
+        Some(Self::snapshot(self.villagers.get(&uuid)?, uuid, player))
     }
 
     pub(crate) fn get_or_init_villager(
         &mut self,
         uuid: Uuid,
         detected_profession: Profession,
+        player: Uuid,
     ) -> (Vec<Trade>, u8, u32, Vec<i32>) {
-        let window = self.last_restock_window;
-        let rec = self
-            .villagers
-            .entry(uuid)
-            .or_insert_with(|| VillagerRecord {
-                profession: detected_profession,
-                xp: 0,
-                uses: vec![],
-                demand: vec![],
-                restock_window: Some(window),
-            });
-        if rec.xp == 0 && rec.profession != detected_profession {
+        let fresh = self.fresh(detected_profession);
+        let rec = self.villagers.entry(uuid).or_insert(fresh);
+        if rec.xp == 0
+            && rec.profession != detected_profession
+            && pumpkin_config::advanced_config()
+                .mob_ai
+                .villager_professions_and_leveling
+        {
             rec.profession = detected_profession;
             rec.uses.clear();
             rec.demand.clear();
         }
-        Self::snapshot(rec, uuid)
+        Self::snapshot(rec, uuid, player)
     }
 
     pub(crate) fn record_trade(
         &mut self,
         uuid: Uuid,
-        trade: Option<(usize, &Trade)>,
-        xp_gain: u32,
+        player: Uuid,
+        index: usize,
+        quoted: &Trade,
     ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
         let rec = self.villagers.get_mut(&uuid)?;
+        let (offers, _, _, mut uses) = Self::snapshot(rec, uuid, player);
+        let actual = offers.get(index)?;
+        let used = uses.get_mut(index)?;
+        if *used >= actual.limit || !actual.same_as(quoted) {
+            return None;
+        }
         let before = rec.clone();
-        let gain = if let Some((index, snapshot)) = trade {
-            // A different viewer may have consumed the last use or changed the price.
-            let level = Self::level_for_xp(rec.xp);
-            let n = rec.profession.offer_count(level);
-            let zero = vec![0; n];
-            let demand = if pumpkin_config::advanced_config()
-                .gameplay
-                .villager_demand_pricing
-            {
-                &rec.demand
-            } else {
-                &zero
-            };
-            let offers = rec.profession.offers(level, uuid, demand);
-            let actual = offers.get(index)?;
-            let used = rec.uses.get_mut(index)?;
-            if *used >= actual.limit || !actual.same_as(snapshot) {
-                return None;
-            }
-            *used += 1;
-            actual.xp
+        *used += 1;
+        if pumpkin_config::advanced_config()
+            .mob_ai
+            .villager_professions_and_leveling
+        {
+            rec.uses = uses;
+            rec.xp = rec.xp.saturating_add(actual.xp);
         } else {
-            xp_gain
-        };
-        rec.xp = rec.xp.saturating_add(gain);
-        let out = Self::snapshot(rec, uuid);
+            rec.simple_uses = uses;
+        }
+        let score = rec.trading.entry(player).or_default();
+        *score = score.saturating_add(2).min(25);
+        let out = Self::snapshot(rec, uuid, player);
         if let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
             self.villagers.insert(uuid, before);
             log::error!("Failed to save villager state: {err}");
@@ -278,6 +312,10 @@ impl VillagerManager {
         if !gameplay.villager_restock_enabled {
             return;
         }
+        if self.retry_ticks > 0 {
+            self.retry_ticks -= 1;
+            return;
+        }
         let day = day_time.div_euclid(24_000);
         let time_of_day = day_time.rem_euclid(24_000);
         let slot = if time_of_day >= 9_000 {
@@ -287,20 +325,38 @@ impl VillagerManager {
         } else {
             return;
         };
-        if slot == self.last_restock_window {
+        if slot <= self.last_restock_window {
             return;
         }
+        let previous = self.last_restock_window;
         self.last_restock_window = slot;
-        let mut changed = false;
+        let mut rollback = Vec::new();
         for (&uuid, rec) in &mut self.villagers {
-            if rec.restock_window == Some(slot) {
+            if rec.restock_window.is_some_and(|old| old >= slot) {
                 continue;
             }
+            let days = rec.restock_window.filter(|&old| old >= 0).map_or(0, |old| {
+                day.saturating_sub(old.div_euclid(2)).clamp(0, 13) as u8
+            });
+            let stock = rec.uses.iter().any(|&u| u > 0) || rec.demand.iter().any(|&d| d > 0);
+            if !stock && rec.simple_uses.iter().all(|&u| u == 0) && rec.trading.is_empty() {
+                rec.restock_window = Some(slot);
+                continue;
+            }
+            rollback.push((uuid, rec.clone()));
             rec.restock_window = Some(slot);
-            if rec.uses.iter().all(|&u| u == 0) && rec.demand.iter().all(|&d| d <= 0) {
+            rec.simple_uses.fill(0);
+            rec.trading.retain(|_, score| {
+                *score = score.saturating_sub(2 * days);
+                *score > 0
+            });
+            if !stock {
                 continue;
             }
-            let (offers, _, _, _) = Self::snapshot(rec, uuid);
+            let level = Self::level_for_xp(rec.xp);
+            let offers = rec.profession.offers(level, uuid, &[]);
+            rec.uses.resize(offers.len(), 0);
+            rec.demand.resize(offers.len(), 0);
             for (i, offer) in offers.iter().enumerate() {
                 let limit = offer.limit.max(0);
                 let used = rec.uses[i].clamp(0, limit);
@@ -311,13 +367,14 @@ impl VillagerManager {
                 }
                 rec.uses[i] = 0;
             }
-            changed = true;
         }
-        if changed {
-            let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
-            if let Err(err) = self.save(&world_path) {
-                log::error!("Failed to save restocked villagers: {err}");
-            }
+        if !rollback.is_empty()
+            && let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path())
+        {
+            self.villagers.extend(rollback);
+            self.last_restock_window = previous;
+            self.retry_ticks = 100;
+            log::error!("Failed to save restocked villagers: {err}");
         }
     }
 }
@@ -336,7 +393,14 @@ impl World {
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .do_mob_spawning;
-        if spawn_enabled && !players.is_empty() && rand::random::<u8>() % 15 == 0 {
+        if spawn_enabled
+            && players.iter().any(|p| {
+                p.has_client_loaded()
+                    && p.living_entity.health.load() > 0.
+                    && p.gamemode.load() != pumpkin_util::GameMode::Spectator
+            })
+            && rand::random::<u8>() % 15 == 0
+        {
             let (villager_positions, golem_positions): (Vec<Vector3<f64>>, Vec<Vector3<f64>>) = {
                 let entities = self.entities.read().await;
                 let mut v = Vec::new();
@@ -367,28 +431,64 @@ impl World {
                         .iter()
                         .any(|gp| gp.squared_distance_to_vec(vp) <= 576.0);
                     if cluster >= 3 && !has_golem {
-                        let gx = vp.x.floor() as i32;
-                        let gz = vp.z.floor() as i32;
-                        let chunk = pumpkin_util::math::vector2::Vector2::new(
-                            gx.div_euclid(16),
-                            gz.div_euclid(16),
-                        );
-                        if !self.level.is_chunk_watched(&chunk) {
-                            continue;
+                        // The villager already occupies the center. Search a bounded
+                        // ring of nearby loaded columns rather than spawning inside it.
+                        let offsets = [
+                            (2, 0),
+                            (-2, 0),
+                            (0, 2),
+                            (0, -2),
+                            (2, 2),
+                            (-2, 2),
+                            (2, -2),
+                            (-2, -2),
+                        ];
+                        let start = usize::from(rand::random::<u8>()) % offsets.len();
+                        for i in 0..offsets.len() {
+                            let (dx, dz) = offsets[(start + i) % offsets.len()];
+                            let gx = vp.x.floor() as i32 + dx;
+                            let gz = vp.z.floor() as i32 + dz;
+                            let chunk = pumpkin_util::math::vector2::Vector2::new(
+                                gx.div_euclid(16),
+                                gz.div_euclid(16),
+                            );
+                            if !self.level.is_chunk_watched(&chunk) {
+                                continue;
+                            }
+                            let Some(top) = self
+                                .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(gx, gz))
+                                .await
+                            else {
+                                continue;
+                            };
+                            let gy = top + 1;
+                            if (f64::from(gy) - vp.y).abs() > 6. {
+                                continue;
+                            }
+                            let ground = pumpkin_util::math::position::BlockPos::new(gx, top, gz);
+                            if !crate::entity::ai::path::loaded_state(self, ground)
+                                .await
+                                .and_then(pumpkin_world::block::registry::get_state_by_state_id)
+                                .is_some_and(|s| s.is_solid && !s.is_liquid)
+                            {
+                                continue;
+                            }
+                            let spawn_pos = Vector3::new(
+                                f64::from(gx) + 0.5,
+                                f64::from(gy),
+                                f64::from(gz) + 0.5,
+                            );
+                            if self
+                                .spawn_checked_mob(
+                                    EntityType::IRON_GOLEM,
+                                    spawn_pos,
+                                    crate::block::spawner::MobSource::Village(vp),
+                                )
+                                .await
+                            {
+                                break;
+                            }
                         }
-                        let Some(top) = self
-                            .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(gx, gz))
-                            .await
-                        else {
-                            continue;
-                        };
-                        let gy = top + 1;
-                        let spawn_pos =
-                            Vector3::new(f64::from(gx) + 0.5, f64::from(gy), f64::from(gz) + 0.5);
-                        let golem =
-                            crate::entity::mob::from_type(EntityType::IRON_GOLEM, spawn_pos, self)
-                                .await;
-                        self.spawn_entity(golem).await;
                         break;
                     }
                 }

@@ -54,6 +54,7 @@ impl Navigator {
         self.waypoints.clear();
         self.waypoint_idx = 0;
         self.cached_dest = None;
+        self.repath_cooldown = 0;
     }
 
     pub async fn tick(&mut self, living: &LivingEntity) {
@@ -140,6 +141,10 @@ impl Navigator {
                         self.waypoints = path;
                         self.waypoint_idx = 0;
                         self.cached_dest = Some(dest_block);
+                    } else {
+                        self.waypoints.clear();
+                        self.waypoint_idx = 0;
+                        self.cached_dest = None;
                     }
                     self.repath_cooldown = ai_cfg.astar_repath_interval_ticks;
                 }
@@ -230,6 +235,10 @@ impl Navigator {
                         self.waypoints = path;
                         self.waypoint_idx = 0;
                         self.cached_dest = Some(dest_block);
+                    } else {
+                        self.waypoints.clear();
+                        self.waypoint_idx = 0;
+                        self.cached_dest = None;
                     }
                     self.repath_cooldown = ai_cfg.astar_repath_interval_ticks;
                 }
@@ -290,6 +299,11 @@ impl Navigator {
         motion.y = if motion.y > 0. {
             motion.y.min(1.)
         } else {
+            let gravity = if entity.item_traits.get().is_some_and(|d| d.no_gravity) {
+                0.
+            } else {
+                gravity
+            };
             ((self.vertical_speed + motion.y - gravity) * 0.98).max(-3.92)
         };
         let world = entity.world.read().await.clone();

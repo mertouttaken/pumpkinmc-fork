@@ -15,6 +15,7 @@ use super::{
 };
 
 mod drops;
+pub(crate) mod spawn_data;
 pub(crate) mod trades;
 pub mod villager;
 pub mod zombie;
@@ -186,6 +187,7 @@ impl EntityBase for MobEntity {
                     }
                 }
                 let baby = a.age < 0;
+                let sheared = a.sheared > 0;
                 drop(a);
                 if baby {
                     return;
@@ -209,6 +211,7 @@ impl EntityBase for MobEntity {
                     living.burning.load(Relaxed) > 0,
                     &self.natural_gear,
                     self.from_spawner.load(Relaxed),
+                    sheared,
                 )
                 .await;
             }
@@ -250,7 +253,19 @@ impl EntityBase for MobEntity {
             .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
             == Ok(1)
         {
+            living.last_player_hit.store(None);
             living.looting.store(0, Relaxed);
+        }
+        if living.entity.item_traits.get().is_some_and(|d| d.no_ai) {
+            self.animal_tick().await;
+            if walks(living.entity.entity_type) {
+                self.navigator
+                    .lock()
+                    .await
+                    .move_body(&living.entity, 0.08, false)
+                    .await;
+            }
+            return;
         }
         if living.entity.entity_type == EntityType::SHULKER {
             self.shulker_tick().await;

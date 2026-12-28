@@ -160,8 +160,7 @@ impl World {
                 {
                     let window = p.inventory.lock().await.total_opened_containers;
                     if changed {
-                        p.set_container_content(Some(&mut *storage.lock().await))
-                            .await;
+                        p.sync_shared_menu(self, key, &storage).await;
                     }
                     for (k, v) in [(0, ticks), (1, fuel)] {
                         p.client
@@ -433,9 +432,9 @@ struct Bottle {
 }
 impl Player {
     pub async fn throw_potion(&self, slot: usize, stack: ItemStack) {
-        if !self.consume_one(slot, &stack, None).await {
+        let Some(paid) = self.debit_one(slot, &stack, None).await else {
             return;
-        }
+        };
         let world = self.world().await;
         let e = &self.living_entity.entity;
         let pitch = f64::from(e.pitch.load() - 20.).to_radians();
@@ -456,7 +455,9 @@ impl Player {
             -pitch.sin() * speed,
             yaw.cos() * pitch.cos() * speed,
         ));
-        launch_bottle(&world, bottle, self.entity_id(), stack).await;
+        if !launch_bottle(&world, bottle, self.entity_id(), stack.clone()).await && paid {
+            self.refund_placement(slot, &stack).await;
+        }
     }
 }
 pub(super) async fn launch_bottle(
@@ -464,7 +465,7 @@ pub(super) async fn launch_bottle(
     bottle: Entity,
     owner: i32,
     stack: ItemStack,
-) {
+) -> bool {
     let mut stack = stack;
     stack.item_count = 1;
     let projectile = Arc::new(Bottle {
@@ -474,7 +475,9 @@ pub(super) async fn launch_bottle(
         stack,
         cloud: false,
     });
-    world.spawn_entity(projectile.clone()).await;
+    if !world.spawn_entity(projectile.clone()).await {
+        return false;
+    }
     projectile
         .entity
         .send_meta_data(&[Metadata::new(
@@ -491,6 +494,7 @@ pub(super) async fn launch_bottle(
             Sound::EntitySplashPotionThrow
         })
         .await;
+    true
 }
 #[async_trait::async_trait]
 impl EntityBase for Bottle {
