@@ -323,8 +323,17 @@ impl MobEntity {
     pub async fn send_state(&self, p: &Player) {
         let e = &self.living_entity.entity;
         let n = e.entity_type.resource_name;
-        let a = self.animal.lock().await;
         let mut buf = vec![];
+        if n == "villager" {
+            let world = e.world.read().await.clone();
+            meta(
+                &mut buf,
+                18,
+                MetaDataType::VillagerData,
+                world.villager_appearance(e).await,
+            );
+        }
+        let a = self.animal.lock().await;
         let mut equipment: Vec<_> = self
             .natural_gear
             .iter()

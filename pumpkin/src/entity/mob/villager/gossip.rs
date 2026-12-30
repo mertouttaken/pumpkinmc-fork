@@ -8,9 +8,13 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub(super) struct Gossip {
+    #[serde(alias = "minor_positive")]
     pub(super) positive: u8,
+    #[serde(alias = "minor_negative")]
     hurt: u8,
+    #[serde(alias = "major_negative")]
     killed: u8,
 }
 impl Gossip {
@@ -74,6 +78,12 @@ impl VillagerRecord {
 }
 
 impl VillagerManager {
+    pub(crate) fn forget_villager(&mut self, id: Uuid) {
+        if self.villagers.remove(&id).is_some() {
+            self.gossip_dirty = true;
+        }
+    }
+
     fn social_record(&mut self, id: Uuid) -> &mut VillagerRecord {
         let fresh = self.fresh(Profession::Farmer);
         self.villagers.entry(id).or_insert(fresh)
@@ -114,6 +124,12 @@ impl VillagerManager {
     }
 }
 
+type Villager = std::sync::Arc<dyn crate::entity::EntityBase>;
+fn alive(mob: &Villager) -> bool {
+    mob.get_living_entity()
+        .is_some_and(|living| living.health.load() > 0.)
+}
+
 impl LivingEntity {
     pub(crate) async fn villager_hurt_by(&self, player: Uuid) {
         if self.entity.entity_type != EntityType::VILLAGER {
@@ -127,7 +143,7 @@ impl LivingEntity {
             let origin = self.entity.pos.load().add_raw(0., 1.5, 0.);
             for (other, pos) in world.social_villagers().await {
                 let d = pos.sub(&origin);
-                if other != id
+                if other.get_entity().entity_uuid != id
                     && d.x.abs() <= 16.
                     && d.z.abs() <= 16.
                     && d.y.abs() <= 10.
@@ -136,31 +152,36 @@ impl LivingEntity {
                     recipients.push(other);
                 }
             }
-        } else {
-            recipients.push(id);
         }
         let mut state = world.villager_trades.lock().await;
         if !state.available() {
             return;
         }
-        for target in recipients {
+        if !killed && self.health.load() > 0. {
+            let g = state.social_record(id).gossip.entry(player).or_default();
+            let next = g.hurt.saturating_add(25).min(200);
+            if next != g.hurt {
+                g.hurt = next;
+                state.gossip_dirty = true;
+            }
+        }
+        for target in recipients.iter().filter(|v| alive(v)) {
             let g = state
-                .social_record(target)
+                .social_record(target.get_entity().entity_uuid)
                 .gossip
                 .entry(player)
                 .or_default();
-            if killed {
-                g.killed = g.killed.saturating_add(25).min(100);
-            } else {
-                g.hurt = g.hurt.saturating_add(25).min(200);
+            let next = g.killed.saturating_add(25).min(100);
+            if next != g.killed {
+                g.killed = next;
+                state.gossip_dirty = true;
             }
-            state.gossip_dirty = true;
         }
     }
 }
 
 impl World {
-    async fn social_villagers(&self) -> Vec<(Uuid, Vector3<f64>)> {
+    async fn social_villagers(&self) -> Vec<(Villager, Vector3<f64>)> {
         self.entities
             .read()
             .await
@@ -169,7 +190,7 @@ impl World {
                 let e = mob.get_entity();
                 (e.entity_type == EntityType::VILLAGER
                     && mob.get_living_entity()?.health.load() > 0.)
-                    .then(|| (e.entity_uuid, e.pos.load().add_raw(0., 1.5, 0.)))
+                    .then(|| (mob.clone(), e.pos.load().add_raw(0., 1.5, 0.)))
             })
             .collect()
     }
@@ -180,7 +201,7 @@ impl World {
             let mut villagers = self.social_villagers().await;
             villagers.shuffle(&mut rand::thread_rng());
             // One waiting candidate per cell bounds work even in dense trading halls.
-            let mut waiting: HashMap<[i32; 3], (Uuid, Vector3<f64>)> = HashMap::new();
+            let mut waiting: HashMap<[i32; 3], (Villager, Vector3<f64>)> = HashMap::new();
             for (id, pos) in villagers {
                 let [x, y, z] = [pos.x, pos.y, pos.z].map(|p| (p / 2.).floor() as i32);
                 let mut partner = None;
@@ -188,8 +209,8 @@ impl World {
                     for dy in [0, -1, 1] {
                         for dz in [0, -1, 1] {
                             let key = [x + dx, y + dy, z + dz];
-                            if let Some(&(_, p)) = waiting.get(&key)
-                                && pos.squared_distance_to_vec(p) <= 4.
+                            if let Some((_, p)) = waiting.get(&key)
+                                && pos.squared_distance_to_vec(*p) <= 4.
                             {
                                 partner = waiting.remove(&key);
                                 break 'cells;
@@ -214,14 +235,16 @@ impl World {
             state.age_gossip();
         }
         for (a, b) in pairs {
-            state.share(a, b);
+            if alive(&a) && alive(&b) {
+                state.share(a.get_entity().entity_uuid, b.get_entity().entity_uuid);
+            }
         }
         if let Err(err) = state.flush_gossip() {
             log::error!("Failed to save villager reputation: {err}");
         }
     }
 
-    pub(crate) async fn villager_boat(&self, pos: BlockPos) -> &'static str {
+    pub(crate) async fn villager_biome_at(&self, pos: BlockPos) -> super::VillagerBiome {
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = (pos.0.y.div_euclid(16) + 4) as usize;
         let admin = self.admin.read().await;
@@ -231,26 +254,6 @@ impl World {
             .and_then(|ids| ids.get(section))
             .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
             .unwrap_or("plains");
-        match name.trim_start_matches("minecraft:") {
-            "snowy_plains"
-            | "ice_spikes"
-            | "snowy_taiga"
-            | "taiga"
-            | "old_growth_pine_taiga"
-            | "old_growth_spruce_taiga"
-            | "snowy_beach"
-            | "grove"
-            | "snowy_slopes"
-            | "frozen_peaks"
-            | "jagged_peaks"
-            | "frozen_river"
-            | "frozen_ocean"
-            | "deep_frozen_ocean" => "spruce_boat",
-            "desert" | "badlands" | "wooded_badlands" | "eroded_badlands" | "jungle"
-            | "sparse_jungle" | "bamboo_jungle" => "jungle_boat",
-            "savanna" | "savanna_plateau" | "windswept_savanna" => "acacia_boat",
-            "swamp" | "mangrove_swamp" => "dark_oak_boat",
-            _ => "oak_boat",
-        }
+        super::VillagerBiome::from_biome_name(name)
     }
 }

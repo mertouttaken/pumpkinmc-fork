@@ -189,6 +189,16 @@ impl EntityBase for MobEntity {
                 let baby = a.age < 0;
                 let sheared = a.sheared > 0;
                 drop(a);
+                if matches!(
+                    living.entity.entity_type.resource_name,
+                    "villager" | "wandering_trader"
+                ) {
+                    world
+                        .villager_trades
+                        .lock()
+                        .await
+                        .forget_villager(living.entity.entity_uuid);
+                }
                 if baby {
                     return;
                 }

@@ -8,6 +8,10 @@ mod gossip;
 use super::trades::Trade;
 use gossip::Gossip;
 use pumpkin_data::entity::EntityType;
+use pumpkin_protocol::{
+    client::play::{MetaDataType, Metadata},
+    codec::var_int::VarInt,
+};
 use pumpkin_util::math::vector3::Vector3;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -15,6 +19,57 @@ use uuid::Uuid;
 const VILLAGERS_FILE: &str = "pumpkin-villagers-v1.json";
 
 use crate::{entity::player::Player, world::World};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VillagerBiome {
+    Desert,
+    Jungle,
+    #[default]
+    Plains,
+    Savanna,
+    Snow,
+    Swamp,
+    Taiga,
+}
+
+impl VillagerBiome {
+    pub const fn protocol_id(self) -> i32 {
+        match self {
+            Self::Desert => 0,
+            Self::Jungle => 1,
+            Self::Plains => 2,
+            Self::Savanna => 3,
+            Self::Snow => 4,
+            Self::Swamp => 5,
+            Self::Taiga => 6,
+        }
+    }
+
+    pub const fn boat_item(self) -> &'static str {
+        match self {
+            Self::Plains => "oak_boat",
+            Self::Taiga | Self::Snow => "spruce_boat",
+            Self::Savanna => "acacia_boat",
+            Self::Desert => "jungle_boat",
+            Self::Jungle => "jungle_boat",
+            Self::Swamp => "dark_oak_boat",
+        }
+    }
+
+    pub fn from_biome_name(name: &str) -> Self {
+        match name.trim_start_matches("minecraft:") {
+            "desert" | "badlands" | "eroded_badlands" | "wooded_badlands" => Self::Desert,
+            "jungle" | "bamboo_jungle" | "sparse_jungle" => Self::Jungle,
+            "savanna" | "savanna_plateau" | "windswept_savanna" => Self::Savanna,
+            "snowy_plains" | "snowy_taiga" | "snowy_beach" | "snowy_slopes" | "ice_spikes"
+            | "frozen_peaks" | "jagged_peaks" | "grove" | "frozen_river" | "frozen_ocean"
+            | "deep_frozen_ocean" => Self::Snow,
+            "swamp" | "mangrove_swamp" => Self::Swamp,
+            "taiga" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" => Self::Taiga,
+            _ => Self::Plains,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Profession {
@@ -53,6 +108,24 @@ impl Profession {
             }
             _ => return None,
         })
+    }
+
+    pub const fn protocol_id(self) -> i32 {
+        match self {
+            Self::Armorer => 1,
+            Self::Butcher => 2,
+            Self::Cartographer => 3,
+            Self::Cleric => 4,
+            Self::Farmer => 5,
+            Self::Fisherman => 6,
+            Self::Fletcher => 7,
+            Self::Leatherworker => 8,
+            Self::Librarian => 9,
+            Self::Mason => 10,
+            Self::Shepherd => 12,
+            Self::Toolsmith => 13,
+            Self::Weaponsmith => 14,
+        }
     }
 
     pub fn from_entity_id(id: i32) -> Self {
@@ -128,6 +201,8 @@ pub struct VillagerRecord {
     gossip: HashMap<Uuid, Gossip>,
     #[serde(default)]
     boat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    biome: Option<VillagerBiome>,
 }
 
 #[derive(Default)]
@@ -212,15 +287,18 @@ impl VillagerManager {
             simple_uses: vec![],
             gossip: HashMap::new(),
             boat: None,
+            biome: None,
         }
     }
 
-    pub(crate) fn register_cure(&mut self, uuid: Uuid, player: Uuid) -> bool {
+    pub(crate) fn register_cure(&mut self, uuid: Uuid, player: Uuid, biome: VillagerBiome) -> bool {
         if !self.available() || self.villagers.contains_key(&uuid) {
             return false;
         }
         let mut rec = self.fresh(Profession::Farmer);
         rec.xp = 15;
+        rec.biome = Some(biome);
+        rec.boat = Some(biome.boat_item().into());
         rec.cured_by = Some(player);
         rec.gossip.entry(player).or_default().positive = 25;
         self.villagers.insert(uuid, rec);
@@ -281,13 +359,17 @@ impl VillagerManager {
         &mut self,
         uuid: Uuid,
         detected_profession: Profession,
-        boat: &'static str,
+        biome: VillagerBiome,
         player: Uuid,
     ) -> (Vec<Trade>, u8, u32, Vec<i32>) {
         let fresh = self.fresh(detected_profession);
         let rec = self.villagers.entry(uuid).or_insert(fresh);
+        if rec.biome.is_none() {
+            self.gossip_dirty = true;
+        }
+        let origin = *rec.biome.get_or_insert(biome);
         if rec.boat.is_none() {
-            rec.boat = Some(boat.to_owned());
+            rec.boat = Some(origin.boat_item().into());
             self.gossip_dirty = true;
         }
         if rec.xp == 0
@@ -297,6 +379,7 @@ impl VillagerManager {
                 .villager_professions_and_leveling
         {
             rec.profession = detected_profession;
+            self.gossip_dirty = true;
             rec.uses.clear();
             rec.demand.clear();
         }
@@ -530,6 +613,59 @@ impl World {
                     }
                 }
             }
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct VillagerData {
+    biome: VarInt,
+    profession: VarInt,
+    level: VarInt,
+}
+
+impl World {
+    pub(crate) async fn villager_appearance(&self, entity: &crate::entity::Entity) -> VillagerData {
+        let (biome, profession, level) = {
+            let manager = self.villager_trades.lock().await;
+            let rec = manager.villagers.get(&entity.entity_uuid);
+            let (profession, level) = if !pumpkin_config::advanced_config()
+                .mob_ai
+                .villager_professions_and_leveling
+            {
+                (Profession::Farmer.protocol_id(), 1)
+            } else if let Some(rec) =
+                rec.filter(|r| r.biome.is_some() || r.boat.is_some() || r.xp > 0)
+            {
+                (
+                    rec.profession.protocol_id(),
+                    VillagerManager::level_for_xp(rec.xp),
+                )
+            } else {
+                (0, 1)
+            };
+            (rec.and_then(|r| r.biome), profession, level)
+        };
+        let origin = match biome {
+            Some(b) => b,
+            None => self.villager_biome_at(entity.block_pos.load()).await,
+        };
+        VillagerData {
+            biome: VarInt(origin.protocol_id()),
+            profession: VarInt(profession),
+            level: VarInt(i32::from(level)),
+        }
+    }
+
+    pub(crate) async fn sync_villager_appearance(&self, entity: &crate::entity::Entity) {
+        if entity.entity_type == EntityType::VILLAGER {
+            entity
+                .send_meta_data(&[Metadata::new(
+                    18,
+                    MetaDataType::VillagerData,
+                    self.villager_appearance(entity).await,
+                )])
+                .await;
         }
     }
 }

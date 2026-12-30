@@ -390,9 +390,28 @@ impl Player {
             return;
         };
         let uid = target.get_entity().entity_uuid;
-        if !world.villager_trades.lock().await.available() {
-            return;
-        }
+        let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
+        let trader_uuid = Some(uid);
+        let detected = if ai_cfg.villager_professions_and_leveling {
+            crate::entity::mob::villager::detect_villager_profession(&world, entity).await
+        } else {
+            crate::entity::mob::villager::Profession::Farmer
+        };
+        let biome = world
+            .villager_biome_at(target.get_entity().block_pos.load())
+            .await;
+        let (offers, level, xp, uses) = {
+            let mut trades = world.villager_trades.lock().await;
+            if !trades.available()
+                || !target
+                    .get_living_entity()
+                    .is_some_and(|l| l.health.load() > 0.)
+            {
+                return;
+            }
+            trades.get_or_init_villager(uid, detected, biome, self.gameprofile.id)
+        };
+        world.sync_villager_appearance(target.get_entity()).await;
         let key = u64::from(server.new_container_id());
         let view = OpenContainer::new_empty_container::<pumpkin_inventory::Merchant>(
             self.entity_id(),
@@ -401,22 +420,6 @@ impl Player {
         );
         server.open_containers.write().await.insert(key, view);
         self.open_container.store(Some(key));
-        let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
-        let trader_uuid = Some(uid);
-        let detected = if ai_cfg.villager_professions_and_leveling {
-            crate::entity::mob::villager::detect_villager_profession(&world, entity).await
-        } else {
-            crate::entity::mob::villager::Profession::Farmer
-        };
-        let boat = world
-            .villager_boat(target.get_entity().block_pos.load())
-            .await;
-        let (offers, level, xp, uses) = world.villager_trades.lock().await.get_or_init_villager(
-            uid,
-            detected,
-            boat,
-            self.gameprofile.id,
-        );
         {
             let mut local = self.menus.local.lock().await;
             local.trader = Some(entity);
@@ -927,6 +930,7 @@ impl Player {
         let Some(mut result) = slots[result_index].clone() else {
             return true;
         };
+        let mut promoted = None;
         if kind == W::Merchant {
             let (Some(id), Some(uuid)) = ({
                 let local = self.menus.local.lock().await;
@@ -1082,6 +1086,9 @@ impl Player {
                 self.refresh_special(menu).await;
                 return true;
             };
+            if state.level != level {
+                promoted = state.trader.map(|id| (id, uid));
+            }
             state.offers = offers;
             state.level = level;
             state.xp = xp;
@@ -1131,6 +1138,14 @@ impl Player {
                 amount,
             )
             .await;
+            if let Some((id, uid)) = promoted {
+                let world = self.world().await;
+                if let Some(target) = world.get_entity_by_id(id).await
+                    && target.get_entity().entity_uuid == uid
+                {
+                    world.sync_villager_appearance(target.get_entity()).await;
+                }
+            }
             self.send_offers().await;
         }
         self.refresh_special(menu).await;

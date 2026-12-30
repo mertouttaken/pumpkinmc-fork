@@ -657,12 +657,26 @@ impl EntityBase for Bottle {
                 };
                 if matches!(kind, E::InstantHealth | E::InstantDamage) {
                     if (kind == E::InstantDamage) != undead {
-                        mob.damage((6u32 << amp) as f32 * scale, DamageType::MAGIC)
-                            .await;
+                        if scale > 0.
+                            && mob
+                                .damage(
+                                    6. * 2f32.powi(i32::from(amp.min(30))) * scale,
+                                    DamageType::MAGIC,
+                                )
+                                .await
+                            && self.owner >= 0
+                            && let Some(owner) = w.get_player_by_id(self.owner).await
+                        {
+                            living.last_player_hit.store(Some(self.owner));
+                            living.player_hit_ticks.store(100, Relaxed);
+                            living.villager_hurt_by(owner.gameprofile.id).await;
+                            living.looting.store(owner.held_looting().await, Relaxed);
+                        }
                     } else if scale > 0. {
                         living
                             .set_health(
-                                (living.health.load() + (4u32 << amp) as f32 * scale)
+                                (living.health.load()
+                                    + 4. * 2f32.powi(i32::from(amp.min(30))) * scale)
                                     .min(living.entity.entity_type.max_health.unwrap_or(20.)),
                             )
                             .await;

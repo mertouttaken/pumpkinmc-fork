@@ -2300,7 +2300,10 @@ impl World {
                 entity,
                 &p,
                 entity.get_entity().item_traits.get().is_some()
-                    || entity.get_entity().entity_type.resource_name == "command_block_minecart",
+                    || matches!(
+                        entity.get_entity().entity_type.resource_name,
+                        "command_block_minecart" | "villager"
+                    ),
             )
             .await;
         }
