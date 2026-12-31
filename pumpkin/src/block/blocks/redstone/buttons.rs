@@ -138,6 +138,10 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
                 Self::update_neighbors(world, block_pos, &props).await;
             }
 
+            fn can_emit_redstone_power(&self) -> bool {
+                true
+            }
+
             async fn emits_redstone_power(
                 &self,
                 _block: &Block,

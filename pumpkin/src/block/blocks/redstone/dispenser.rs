@@ -340,11 +340,12 @@ async fn lock_storage(
 ) -> Option<tokio::sync::OwnedMutexGuard<Box<dyn Container>>> {
     let all = world.open_containers.read().await;
     let current = world.get_block(&pos).await.ok()?;
-    if !all.values().any(|v| {
-        v.is_location(pos)
-            && v.get_block().is_some_and(|b| b.id == current.id)
-            && Arc::ptr_eq(&v.contents(), storage)
-    }) {
+    if all
+        .by_pos_matching(pos, |v| {
+            v.get_block().is_some_and(|b| b.id == current.id) && Arc::ptr_eq(&v.contents(), storage)
+        })
+        .is_none()
+    {
         return None;
     }
     Some(storage.clone().lock_owned().await)
@@ -355,11 +356,10 @@ async fn sync_storage(world: &Arc<World>, pos: BlockPos) {
         .open_containers
         .read()
         .await
-        .iter()
-        .find(|(_, v)| v.is_location(pos))
+        .by_pos(pos)
         .map(|(id, v)| {
             (
-                *id,
+                id,
                 v.all_player_ids(),
                 v.contents(),
                 v.get_location(),

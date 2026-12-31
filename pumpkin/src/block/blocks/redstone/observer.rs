@@ -98,6 +98,10 @@ impl PumpkinBlock for ObserverBlock {
         state
     }
 
+    fn can_emit_redstone_power(&self) -> bool {
+        true
+    }
+
     async fn emits_redstone_power(
         &self,
         block: &Block,

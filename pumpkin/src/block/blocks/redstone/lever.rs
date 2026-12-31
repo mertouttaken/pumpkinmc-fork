@@ -92,6 +92,10 @@ impl PumpkinBlock for LeverBlock {
         toggle_lever(world, &location).await;
     }
 
+    fn can_emit_redstone_power(&self) -> bool {
+        true
+    }
+
     async fn emits_redstone_power(
         &self,
         _block: &Block,

@@ -91,6 +91,7 @@ pub struct Level {
     // TODO: Make this a trait
     _locker: Arc<AnvilLevelLocker>,
     block_ticks: Arc<Mutex<Vec<ScheduledTick>>>,
+    has_block_ticks: Arc<std::sync::atomic::AtomicBool>,
     chunk_save: Mutex<()>,
     /// Tracks tasks associated with this world instance
     tasks: TaskTracker,
@@ -175,6 +176,7 @@ impl Level {
             tasks: TaskTracker::new(),
             shutdown_notifier: Notify::new(),
             block_ticks: Arc::new(Mutex::new(Vec::new())),
+            has_block_ticks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             chunk_save: Mutex::new(()),
         }
     }
@@ -503,6 +505,8 @@ impl Level {
             ticks.retain(|tick| {
                 !evicted.contains(&tick.block_pos.chunk_and_chunk_relative_position().0)
             });
+            self.has_block_ticks
+                .store(!ticks.is_empty(), std::sync::atomic::Ordering::Release);
         }
         result.is_ok()
     }
@@ -577,6 +581,7 @@ impl Level {
         let load_channel = channel.clone();
         let loaded_chunks = self.loaded_chunks.clone();
         let level_block_ticks = self.block_ticks.clone();
+        let level_has_block_ticks = self.has_block_ticks.clone();
         let changes = self.light_changes.clone();
         let handle_load = async move {
             while let Some(data) = load_bridge_recv.recv().await {
@@ -597,6 +602,10 @@ impl Level {
                                     .unwrap_or_else(|e| e.into_inner())
                                     .insert(position);
                                 ticks.extend(block_ticks);
+                                if !ticks.is_empty() {
+                                    level_has_block_ticks
+                                        .store(true, std::sync::atomic::Ordering::Release);
+                                }
                                 entry.insert(chunk).value().clone()
                             }
                         };
@@ -676,24 +685,45 @@ impl Level {
     }
 
     pub async fn get_and_tick_block_ticks(&self) -> Vec<ScheduledTick> {
+        if !self
+            .has_block_ticks
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Vec::new();
+        }
         let mut block_ticks = self.block_ticks.lock().await;
+        if block_ticks.is_empty() {
+            self.has_block_ticks
+                .store(false, std::sync::atomic::Ordering::Release);
+            return Vec::new();
+        }
         let mut ticks = Vec::new();
-        let mut remaining_ticks = Vec::new();
-        for mut tick in block_ticks.drain(..) {
+        block_ticks.retain_mut(|tick| {
             tick.delay = tick.delay.saturating_sub(1);
             if tick.delay == 0 {
-                ticks.push(tick);
+                ticks.push(tick.clone());
+                false
             } else {
-                remaining_ticks.push(tick);
+                true
             }
+        });
+        if block_ticks.is_empty() {
+            self.has_block_ticks
+                .store(false, std::sync::atomic::Ordering::Release);
         }
-
-        *block_ticks = remaining_ticks;
-        ticks.sort_by_key(|tick| tick.priority);
+        if ticks.len() > 1 {
+            ticks.sort_by_key(|tick| tick.priority);
+        }
         ticks
     }
 
     pub async fn is_block_tick_scheduled(&self, block_pos: &BlockPos, block_id: u16) -> bool {
+        if !self
+            .has_block_ticks
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return false;
+        }
         let block_ticks = self.block_ticks.lock().await;
         block_ticks
             .iter()
@@ -708,6 +738,13 @@ impl Level {
         delay: Option<u16>,
         priority: TickPriority,
     ) {
+        if delay.is_none()
+            && !self
+                .has_block_ticks
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         let mut ticks = self.block_ticks.lock().await;
         let mut kept = false;
         ticks.retain(|tick| {
@@ -728,6 +765,8 @@ impl Level {
                 target_block_id: block_id,
             });
         }
+        self.has_block_ticks
+            .store(!ticks.is_empty(), std::sync::atomic::Ordering::Release);
     }
 
     pub async fn schedule_block_tick(
@@ -744,5 +783,7 @@ impl Level {
             priority,
             target_block_id: block_id,
         });
+        self.has_block_ticks
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }

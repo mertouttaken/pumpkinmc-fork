@@ -24,7 +24,7 @@ pub struct ItemEntity {
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_count: Mutex<u32>,
-    pickup_delay: Mutex<u8>,
+    pickup_delay: std::sync::atomic::AtomicU8,
 }
 
 impl ItemEntity {
@@ -58,7 +58,7 @@ impl ItemEntity {
         self.item.id == s.item.id && self.patch == s.patch
     }
     pub(super) async fn take_for_mob(&self, limit: u8) -> Option<ItemStack> {
-        if *self.pickup_delay.lock().await != 0 {
+        if self.pickup_delay.load(std::sync::atomic::Ordering::Relaxed) != 0 {
             return None;
         }
         // Share the counter with player pickup, merges and hopper extraction.
@@ -120,7 +120,7 @@ impl ItemEntity {
             item_age: AtomicU32::new(0),
             health: std::sync::atomic::AtomicU8::new(5),
             item_count: Mutex::new(count),
-            pickup_delay: Mutex::new(10), // Vanilla pickup delay is 10 ticks
+            pickup_delay: std::sync::atomic::AtomicU8::new(10), // Vanilla pickup delay is 10 ticks
         }
     }
     pub async fn from_stack(entity: Entity, stack: ItemStack) -> Self {
@@ -179,10 +179,11 @@ impl EntityBase for ItemEntity {
             .await
             .move_body(&self.entity, 0.04, false)
             .await;
-        {
-            let mut delay = self.pickup_delay.lock().await;
-            *delay = delay.saturating_sub(1);
-        };
+        let _ = self.pickup_delay.try_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |d| (d > 0).then(|| d - 1),
+        );
 
         let age = self
             .item_age
@@ -237,8 +238,9 @@ impl EntityBase for ItemEntity {
                 } else {
                     if !super::ai::path::loaded_state(&world, p)
                         .await
-                        .and_then(pumpkin_data::block::Block::from_state_id)
-                        .is_some_and(|b| b.name == "hopper")
+                        .filter(|&id| id != 0)
+                        .and_then(pumpkin_world::block::registry::get_block_id_by_state_id)
+                        .is_some_and(|id| id == pumpkin_data::block::Block::HOPPER.id)
                     {
                         continue;
                     }
@@ -257,11 +259,8 @@ impl EntityBase for ItemEntity {
                         .open_containers
                         .read()
                         .await
-                        .iter()
-                        .find(|(_, v)| {
-                            v.is_location(p) && v.get_block().is_some_and(|b| b.name == "hopper")
-                        })
-                        .map(|(&id, v)| (v.contents(), None, Some(id)))
+                        .by_pos_named(p, "hopper")
+                        .map(|(id, v)| (v.contents(), None, Some(id)))
                 };
                 if let Some((storage, cart, view_id)) = menu {
                     let mut menu = storage.lock().await;
@@ -373,10 +372,7 @@ impl EntityBase for ItemEntity {
         {
             return;
         }
-        let can_pickup = {
-            let delay = self.pickup_delay.lock().await;
-            *delay == 0
-        };
+        let can_pickup = self.pickup_delay.load(std::sync::atomic::Ordering::Relaxed) == 0;
 
         if can_pickup {
             let mut inv = player.inventory.lock().await;

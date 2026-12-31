@@ -3,8 +3,9 @@ use std::{
     collections::{BinaryHeap, HashMap},
 };
 
+use pumpkin_data::block::Block;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use pumpkin_world::block::registry::{get_block_by_state_id, get_block_collision_shapes};
+use pumpkin_world::block::registry::{collision_shapes, get_block_id_by_state_id};
 
 use crate::world::World;
 
@@ -26,38 +27,46 @@ fn heuristic(a: BlockPos, b: BlockPos) -> i32 {
 }
 
 fn is_hazard(state_id: u16) -> bool {
-    get_block_by_state_id(state_id).is_some_and(|b| {
-        matches!(
-            b.name,
-            "lava"
-                | "fire"
-                | "soul_fire"
-                | "cactus"
-                | "magma_block"
-                | "sweet_berry_bush"
-                | "campfire"
-                | "soul_campfire"
-        )
-    })
+    if state_id == 0 {
+        return false;
+    }
+    let Some(block_id) = get_block_id_by_state_id(state_id) else {
+        return false;
+    };
+    block_id == Block::LAVA.id
+        || block_id == Block::FIRE.id
+        || block_id == Block::SOUL_FIRE.id
+        || block_id == Block::CACTUS.id
+        || block_id == Block::MAGMA_BLOCK.id
+        || block_id == Block::SWEET_BERRY_BUSH.id
+        || block_id == Block::CAMPFIRE.id
+        || block_id == Block::SOUL_CAMPFIRE.id
 }
 
 fn is_passable_state(state_id: u16) -> bool {
-    state_id == 0
-        || get_block_collision_shapes(state_id)
-            .unwrap_or_default()
-            .is_empty()
+    state_id == 0 || collision_shapes(state_id).unwrap_or_default().is_empty()
 }
 
 async fn is_standable(world: &World, pos: BlockPos, can_climb: bool) -> Option<i32> {
-    let feet = loaded_state(world, pos).await?;
-    let head = loaded_state(world, pos.up()).await?;
+    // All three samples share one X/Z column. Release the read guard before
+    // probing adjacent chunks for climbable walls.
+    let (key, relative) = pos.chunk_and_chunk_relative_position();
+    let chunk = world.level.try_get_chunk(key)?.value().clone();
+    let guard = chunk.read().await;
+    let feet = guard.blocks.get_block(relative.into())?;
+    let head = guard
+        .blocks
+        .get_block(pos.up().chunk_and_chunk_relative_position().1.into())?;
     if !is_passable_state(feet) || !is_passable_state(head) {
         return None;
     }
     if is_hazard(feet) || is_hazard(head) {
         return None;
     }
-    let below = loaded_state(world, pos.down()).await?;
+    let below = guard
+        .blocks
+        .get_block(pos.down().chunk_and_chunk_relative_position().1.into())?;
+    drop(guard);
     if is_hazard(below) {
         return None;
     }
@@ -231,7 +240,7 @@ async fn is_3d_passable(world: &World, pos: BlockPos, aquatic: bool) -> bool {
         return false;
     };
     if aquatic {
-        return get_block_by_state_id(state).is_some_and(|b| b.name == "water");
+        return get_block_id_by_state_id(state) == Some(Block::WATER.id);
     }
     is_passable_state(state) && !is_hazard(state)
 }

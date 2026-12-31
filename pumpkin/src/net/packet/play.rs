@@ -52,7 +52,7 @@ use pumpkin_util::{
     text::TextComponent,
 };
 
-use pumpkin_world::block::registry::get_block_collision_shapes;
+use pumpkin_world::block::registry::collision_shapes;
 use pumpkin_world::block::{BlockDirection, registry::get_block_by_item};
 use pumpkin_world::item::ItemStack;
 
@@ -2631,11 +2631,11 @@ impl Player {
             return Ok(());
         };
         // At this point, we must have the new block state.
-        let shapes = get_block_collision_shapes(new_state).unwrap_or_default();
+        let shapes = collision_shapes(new_state).unwrap_or_default();
         let mut intersects = false;
         for player in world.get_nearby_players(location.0.to_f64(), 3.0).await {
             let player_box = player.1.living_entity.entity.bounding_box.load();
-            for shape in &shapes {
+            for shape in shapes.iter() {
                 let block_box = BoundingBox::from_block_raw(&final_block_pos)
                     .offset(BoundingBox::new_array(shape.min, shape.max));
                 if player_box.intersects(&block_box) {

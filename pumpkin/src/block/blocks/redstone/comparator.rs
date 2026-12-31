@@ -179,6 +179,10 @@ impl PumpkinBlock for ComparatorBlock {
         }
     }
 
+    fn can_emit_redstone_power(&self) -> bool {
+        true
+    }
+
     async fn get_weak_redstone_power(
         &self,
         block: &Block,
@@ -434,9 +438,7 @@ async fn read_analog_signal(
 async fn container_signal(world: &World, pos: &BlockPos, is_crafter: bool) -> u8 {
     let container = {
         let all = world.open_containers.read().await;
-        all.values()
-            .find(|c| c.is_location(*pos))
-            .map(pumpkin_inventory::OpenContainer::contents)
+        all.by_pos(*pos).map(|(_, c)| c.contents())
     };
     let Some(container) = container else {
         return 0;

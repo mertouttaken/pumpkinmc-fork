@@ -9,7 +9,35 @@ use async_trait::async_trait;
 use pumpkin_data::block::{Block, BlockState};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{block::BlockDirection, chunk::TickPriority};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+static UNPOWERED_PLATE_STATES: LazyLock<Box<[bool]>> = LazyLock::new(|| {
+    let mut table = Vec::new();
+    for block_id in 0..=u16::MAX {
+        let Some(block) = Block::from_id(block_id) else {
+            continue;
+        };
+        if !block.name.ends_with("_pressure_plate") {
+            continue;
+        }
+        for state in block.states {
+            let idx = usize::from(state.id);
+            if idx >= table.len() {
+                table.resize(idx + 1, false);
+            }
+            table[idx] = power(&block, state.id) == 0;
+        }
+    }
+    table.into_boxed_slice()
+});
+
+#[inline]
+pub fn is_unpowered_plate(state_id: u16) -> bool {
+    UNPOWERED_PLATE_STATES
+        .get(usize::from(state_id))
+        .copied()
+        .unwrap_or(false)
+}
 struct Plate(&'static str);
 pub fn register(registry: &mut BlockRegistry) {
     for id in [
@@ -69,13 +97,10 @@ fn changed(b: &Block, s: u16, n: u8) -> Option<u16> {
     Some(b.from_properties(props)?.to_state_id(b))
 }
 pub async fn touch_state(world: &Arc<World>, pos: BlockPos, id: u16) {
-    if id == 0 {
+    if !is_unpowered_plate(id) {
         return;
     }
-    if let Some(b) = Block::from_state_id(id)
-        && b.name.ends_with("_pressure_plate")
-        && power(&b, id) == 0
-    {
+    if let Some(b) = Block::from_state_id(id) {
         refresh(world, &b, pos, id).await;
     }
 }
@@ -152,6 +177,9 @@ impl PumpkinBlock for Plate {
         {
             refresh(w, b, *p, s.id).await;
         }
+    }
+    fn can_emit_redstone_power(&self) -> bool {
+        true
     }
     async fn emits_redstone_power(&self, _: &Block, _: &BlockState, _: &BlockDirection) -> bool {
         true

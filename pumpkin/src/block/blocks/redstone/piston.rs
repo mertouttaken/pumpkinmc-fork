@@ -585,6 +585,10 @@ impl PumpkinBlock for PistonBlock {
         state
     }
 
+    fn has_random_tick(&self) -> bool {
+        true
+    }
+
     async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
         // Recover farms loaded without a pending tick (e.g. after enabling the feature).
         schedule_auto_harvest(world, block, pos).await;

@@ -164,7 +164,7 @@ pub(crate) fn accept(ip: IpAddr) -> Option<Admission> {
     let c = &policy.cfg;
     if !admit(ip, false, c)
         || PENDING
-            .fetch_update(Relaxed, Relaxed, |n| {
+            .try_update(Relaxed, Relaxed, |n| {
                 (!c.enabled || n < c.max_pending_connections).then_some(n + 1)
             })
             .is_err()

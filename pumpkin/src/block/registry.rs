@@ -8,7 +8,6 @@ use pumpkin_inventory::OpenContainer;
 use pumpkin_protocol::server::play::SUseItemOn;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::block::BlockDirection;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub enum BlockActionResult {
@@ -20,12 +19,48 @@ pub enum BlockActionResult {
 
 #[derive(Default)]
 pub struct BlockRegistry {
-    blocks: HashMap<String, Arc<dyn PumpkinBlock>>,
+    by_id: Vec<Option<Arc<dyn PumpkinBlock>>>,
+    random_tick_by_id: Vec<bool>,
+    redstone_by_id: Vec<bool>,
 }
 
 impl BlockRegistry {
     pub fn register<T: PumpkinBlock + BlockMetadata + 'static>(&mut self, block: T) {
-        self.blocks.insert(block.name(), Arc::new(block));
+        let has_random_tick = block.has_random_tick();
+        let can_emit_redstone = block.can_emit_redstone_power();
+        let block_id = (block.namespace() == "minecraft")
+            .then(|| Block::from_registry_key(block.id()).map(|b| b.id))
+            .flatten();
+        let handler: Arc<dyn PumpkinBlock> = Arc::new(block);
+        if let Some(id) = block_id {
+            let idx = usize::from(id);
+            if idx >= self.by_id.len() {
+                self.by_id.resize(idx + 1, None);
+                self.random_tick_by_id.resize(idx + 1, false);
+                self.redstone_by_id.resize(idx + 1, false);
+            }
+            self.by_id[idx] = Some(handler);
+            self.random_tick_by_id[idx] = has_random_tick;
+            self.redstone_by_id[idx] = can_emit_redstone;
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn has_random_tick(&self, block_id: u16) -> bool {
+        self.random_tick_by_id
+            .get(usize::from(block_id))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn can_emit_redstone(&self, block_id: u16) -> bool {
+        self.redstone_by_id
+            .get(usize::from(block_id))
+            .copied()
+            .unwrap_or(false)
     }
 
     pub async fn on_use(
@@ -282,10 +317,12 @@ impl BlockRegistry {
         }
     }
 
+    #[inline]
     #[must_use]
     pub fn get_pumpkin_block(&self, block: &Block) -> Option<&Arc<dyn PumpkinBlock>> {
-        self.blocks
-            .get(format!("minecraft:{}", block.name).as_str())
+        self.by_id
+            .get(usize::from(block.id))
+            .and_then(Option::as_ref)
     }
 
     pub async fn emits_redstone_power(
@@ -294,6 +331,9 @@ impl BlockRegistry {
         state: &BlockState,
         direction: &BlockDirection,
     ) -> bool {
+        if !self.can_emit_redstone(block.id) {
+            return false;
+        }
         let pumpkin_block = self.get_pumpkin_block(block);
         if let Some(pumpkin_block) = pumpkin_block {
             return pumpkin_block
@@ -311,6 +351,9 @@ impl BlockRegistry {
         state: &BlockState,
         direction: &BlockDirection,
     ) -> u8 {
+        if !self.can_emit_redstone(block.id) {
+            return 0;
+        }
         let pumpkin_block = self.get_pumpkin_block(block);
         if let Some(pumpkin_block) = pumpkin_block {
             return pumpkin_block
@@ -328,6 +371,9 @@ impl BlockRegistry {
         state: &BlockState,
         direction: &BlockDirection,
     ) -> u8 {
+        if !self.can_emit_redstone(block.id) {
+            return 0;
+        }
         let pumpkin_block = self.get_pumpkin_block(block);
         if let Some(pumpkin_block) = pumpkin_block {
             return pumpkin_block

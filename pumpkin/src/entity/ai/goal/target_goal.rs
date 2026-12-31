@@ -10,7 +10,7 @@ use pumpkin_util::{
     Difficulty, GameMode,
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
 };
-use pumpkin_world::block::registry::get_block_collision_shapes;
+use pumpkin_world::block::registry::collision_shapes;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use pumpkin_data::{
@@ -202,7 +202,7 @@ async fn clear_segment(world: &World, a: Vector3<f64>, b: Vector3<f64>, vibratio
                 continue;
             }
             let base = BoundingBox::from_block_raw(&pos);
-            for shape in get_block_collision_shapes(state).unwrap_or_default() {
+            for shape in collision_shapes(state).unwrap_or_default().iter() {
                 if intersects(
                     a,
                     b,
@@ -974,9 +974,7 @@ async fn teleport_enderman(world: &World, attacker: &crate::entity::Entity, arou
                 continue;
             };
             if below != 0
-                && !get_block_collision_shapes(below)
-                    .unwrap_or_default()
-                    .is_empty()
+                && !collision_shapes(below).unwrap_or_default().is_empty()
                 && feet == 0
                 && head == 0
                 && top == 0

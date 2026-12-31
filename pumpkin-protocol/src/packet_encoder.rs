@@ -83,6 +83,7 @@ pub struct NetworkEncoder<W: AsyncWrite + Unpin> {
     writer: EncryptionWriter<W>,
     // compression and compression threshold
     compression: Option<(CompressionThreshold, CompressionLevel)>,
+    compressed_buf: Vec<u8>,
 }
 
 impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
@@ -90,6 +91,7 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
         Self {
             writer: EncryptionWriter::None(writer),
             compression: None,
+            compressed_buf: Vec::new(),
         }
     }
 
@@ -138,10 +140,10 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
     /// -   `Data Length`: (Only present in compressed packets) The length of the uncompressed `Packet ID` and `Data`.
     /// -   `Packet ID`: The ID of the packet.
     /// -   `Data`: The packet's data.
-    pub async fn write_packet(&mut self, packet_data: Bytes) -> Result<(), PacketEncodeError> {
-        // We need to know the length of the compressed buffer and serde is not async :(
-        // We need to write to a buffer here 😔
-
+    pub async fn write_packet_buffered(
+        &mut self,
+        packet_data: Bytes,
+    ) -> Result<(), PacketEncodeError> {
         let data_len = packet_data.len();
         if data_len > MAX_PACKET_DATA_SIZE {
             return Err(PacketEncodeError::TooLong(data_len));
@@ -150,15 +152,9 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
 
         if let Some((compression_threshold, compression_level)) = self.compression {
             if data_len >= compression_threshold {
-                // Pushed before data:
-                // Length of (Data Length) + length of compressed (Packet ID + Data)
-                // Length of uncompressed (Packet ID + Data)
-
-                // TODO: We need the compressed length at the beginning of the packet so we need to write to
-                // buf here :( Is there a magic way to find a compressed length?
-                let mut compressed_buf = Vec::new();
+                self.compressed_buf.clear();
                 let mut compressor = ZlibEncoder::with_quality(
-                    &mut compressed_buf,
+                    &mut self.compressed_buf,
                     Level::Precise(compression_level as i32),
                 );
 
@@ -170,10 +166,10 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
                     .flush()
                     .await
                     .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-                debug_assert!(!compressed_buf.is_empty());
+                debug_assert!(!self.compressed_buf.is_empty());
 
                 let full_packet_len_var_int: VarInt =
-                    (data_len_var_int.written_size() + compressed_buf.len()).into();
+                    (data_len_var_int.written_size() + self.compressed_buf.len()).into();
 
                 let complete_serialization_length =
                     full_packet_len_var_int.written_size() + full_packet_len_var_int.0 as usize;
@@ -190,14 +186,13 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
                     .await
                     .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
                 self.writer
-                    .write_all(&compressed_buf)
+                    .write_all(&self.compressed_buf)
                     .await
                     .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
+                if self.compressed_buf.capacity() > 262_144 {
+                    self.compressed_buf = Vec::new();
+                }
             } else {
-                // Pushed before data:
-                // Length of (Data Length) + length of compressed (Packet ID + Data)
-                // 0 to indicate uncompressed
-
                 let data_len_var_int: VarInt = 0.into();
                 let full_packet_len_var_int: VarInt =
                     (data_len_var_int.written_size() + data_len).into();
@@ -222,9 +217,6 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
                     .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
             }
         } else {
-            // Pushed before data:
-            // Length of Packet ID + Data
-
             let full_packet_len_var_int: VarInt = data_len_var_int;
 
             let complete_serialization_length =
@@ -243,11 +235,19 @@ impl<W: AsyncWrite + Unpin> NetworkEncoder<W> {
                 .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
         }
 
+        Ok(())
+    }
+
+    pub async fn flush(&mut self) -> Result<(), PacketEncodeError> {
         self.writer
             .flush()
             .await
-            .map_err(|err| PacketEncodeError::Message(err.to_string()))?;
-        Ok(())
+            .map_err(|err| PacketEncodeError::Message(err.to_string()))
+    }
+
+    pub async fn write_packet(&mut self, packet_data: Bytes) -> Result<(), PacketEncodeError> {
+        self.write_packet_buffered(packet_data).await?;
+        self.flush().await
     }
 }
 

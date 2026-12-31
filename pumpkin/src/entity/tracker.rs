@@ -7,6 +7,7 @@ use pumpkin_protocol::{
     ClientPacket,
     client::play::{CRemoveEntities, CSetEntityMetadata},
 };
+use pumpkin_util::math::vector3::Vector3;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
@@ -75,7 +76,7 @@ impl Entity {
         if players.is_empty() {
             return;
         }
-        let mut raw = vec![];
+        let mut raw = Vec::with_capacity(32);
         if let Err(e) = packet.write(&mut raw) {
             log::error!("Entity packet encoding failed: {e}");
             return;
@@ -100,7 +101,13 @@ impl Entity {
         }
     }
 }
-fn visible(e: &Entity, p: &Player, tracked: bool) -> bool {
+fn visible_at(
+    e: &Entity,
+    p: &Player,
+    pos: Vector3<f64>,
+    base_distance: i32,
+    tracked: bool,
+) -> bool {
     let cfg = &advanced_config().entity_tracking_range;
     if !cfg.enabled
         || p.camera.load() == Some((e.entity_uuid, e.entity_id))
@@ -109,14 +116,16 @@ fn visible(e: &Entity, p: &Player, tracked: bool) -> bool {
         return true;
     }
     let here = p.position();
-    let pos = e.pos.load();
-    let distance = f64::from(e.tracking_distance() + if tracked { cfg.hysteresis } else { 0 });
+    let distance = f64::from(base_distance + if tracked { cfg.hysteresis } else { 0 });
     let area = p.watched_section.load();
     let x = pos.x.floor() as i32 >> 4;
     let z = pos.z.floor() as i32 >> 4;
     (here.x - pos.x).abs() <= distance
         && (here.z - pos.z).abs() <= distance
         && area.is_within_distance(x, z)
+}
+fn visible(e: &Entity, p: &Player, tracked: bool) -> bool {
+    visible_at(e, p, e.pos.load(), e.tracking_distance(), tracked)
 }
 pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
     let e = t.get_entity();
@@ -184,17 +193,21 @@ impl World {
             .filter(|p| p.has_client_loaded())
             .collect();
         let cfg = &advanced_config().entity_tracking_range;
+        let use_grid = cfg.enabled && players.len() >= 8;
         let mut grid: HashMap<(i32, i32), Vec<&Arc<Player>>> = HashMap::new();
-        let cell = |v: f64| (v.floor() as i32) >> 6;
-        for &p in &players {
-            let pos = p.position();
-            grid.entry((cell(pos.x), cell(pos.z))).or_default().push(p);
+        if use_grid {
+            for &p in &players {
+                let pos = p.position();
+                grid.entry((cell(pos.x), cell(pos.z))).or_default().push(p);
+            }
         }
         let mut gone: HashMap<usize, (Arc<Player>, Vec<pumpkin_protocol::codec::var_int::VarInt>)> =
             HashMap::new();
         let mut known = HashSet::new();
         for target in entities {
             let e = target.get_entity();
+            let base_dist = e.tracking_distance();
+            let pos = e.pos.load();
             known.clear();
             e.tracker
                 .viewers
@@ -207,7 +220,7 @@ impl World {
                     if p.client.closed.load(std::sync::atomic::Ordering::Relaxed) {
                         return false;
                     }
-                    if visible(e, &p, true) {
+                    if visible_at(e, &p, pos, base_dist, true) {
                         known.insert(id);
                         true
                     } else {
@@ -221,15 +234,14 @@ impl World {
             if players.is_empty() {
                 continue;
             }
-            let range = f64::from(e.tracking_distance());
-            let pos = e.pos.load();
-            if !cfg.enabled || players.len() < 8 {
+            if !use_grid {
                 for &p in &players {
                     if !known.contains(&p.client.id) {
                         watch(target.as_ref(), p, true).await;
                     }
                 }
             } else {
+                let range = f64::from(base_dist);
                 for x in cell(pos.x - range)..=cell(pos.x + range) {
                     for z in cell(pos.z - range)..=cell(pos.z + range) {
                         if let Some(group) = grid.get(&(x, z)) {
@@ -248,11 +260,54 @@ impl World {
         }
     }
 }
-pub(crate) fn active(
-    t: &dyn EntityBase,
-    tick: i64,
-    player_positions: &[pumpkin_util::math::vector3::Vector3<f64>],
-) -> bool {
+/// Index only the existing tick snapshot. Live player interactions still read
+/// current positions. Small populations and broad ranges use a linear scan.
+pub(crate) struct ActivationPlayers {
+    positions: Vec<Vector3<f64>>,
+    grid: HashMap<(i32, i32), Vec<usize>>,
+}
+
+fn cell(v: f64) -> i32 {
+    (v.floor() as i32) >> 6
+}
+
+impl ActivationPlayers {
+    pub(crate) fn new(positions: Vec<Vector3<f64>>) -> Self {
+        let mut grid = HashMap::<_, Vec<usize>>::new();
+        let ranges = &advanced_config().entity_activation_range;
+        if positions.len() >= 32 && (ranges.animals != 0 || ranges.monsters != 0) {
+            for (i, p) in positions.iter().enumerate() {
+                grid.entry((cell(p.x), cell(p.z))).or_default().push(i);
+            }
+        }
+        Self { positions, grid }
+    }
+
+    fn within(&self, pos: Vector3<f64>, range: f64) -> bool {
+        let range_sq = range * range;
+        let close = |p: &Vector3<f64>| p.squared_distance_to_vec(pos) <= range_sq;
+        if !self.grid.is_empty() {
+            let (x0, x1) = (cell(pos.x - range), cell(pos.x + range));
+            let (z0, z1) = (cell(pos.z - range), cell(pos.z + range));
+            let cells = (i64::from(x1) - i64::from(x0) + 1) * (i64::from(z1) - i64::from(z0) + 1);
+            if cells <= 16 {
+                for x in x0..=x1 {
+                    for z in z0..=z1 {
+                        if let Some(indices) = self.grid.get(&(x, z))
+                            && indices.iter().any(|&i| close(&self.positions[i]))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        }
+        self.positions.iter().any(close)
+    }
+}
+
+pub(crate) fn active(t: &dyn EntityBase, tick: i64, player_positions: &ActivationPlayers) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(m) = t.mob() else {
         return true;
@@ -279,11 +334,7 @@ pub(crate) fn active(
     if range == 0 {
         return true;
     }
-    let range_sq = f64::from(range) * f64::from(range);
-    let pos = e.pos.load();
-    player_positions
-        .iter()
-        .any(|p| p.squared_distance_to_vec(pos) <= range_sq)
+    player_positions.within(e.pos.load(), f64::from(range))
         || (every > 0
             && (tick + i64::from(e.entity_id)).rem_euclid(i64::from(every)) < i64::from(duration))
 }

@@ -90,7 +90,37 @@ pub(crate) fn recipe_kind(block: &str) -> Option<&'static str> {
     }
 }
 
+static FUEL_TICKS_BY_ITEM: std::sync::LazyLock<Box<[u16]>> = std::sync::LazyLock::new(|| {
+    let mut table = Vec::new();
+    for item_id in 0..=u16::MAX {
+        let Some(item) = Item::from_id(item_id) else {
+            continue;
+        };
+        let idx = usize::from(item.id);
+        if idx >= table.len() {
+            table.resize(idx + 1, 0);
+        }
+        table[idx] = compute_fuel_ticks(item.registry_key);
+    }
+    table.into_boxed_slice()
+});
+
+#[inline]
+pub(crate) fn fuel_ticks_by_id(item_id: u16) -> u16 {
+    FUEL_TICKS_BY_ITEM
+        .get(usize::from(item_id))
+        .copied()
+        .unwrap_or(0)
+}
+
 pub(crate) fn fuel_ticks(name: &str) -> u16 {
+    Item::from_registry_key(name).map_or_else(
+        || compute_fuel_ticks(name),
+        |item| fuel_ticks_by_id(item.id),
+    )
+}
+
+fn compute_fuel_ticks(name: &str) -> u16 {
     let tagged =
         |tag| get_tag_values(RegistryKey::Item, tag).is_some_and(|keys| keys.contains(&name));
     if tagged("minecraft:non_flammable_wood") {
@@ -161,11 +191,11 @@ pub(crate) fn fuel_ticks(name: &str) -> u16 {
 }
 
 pub(crate) fn accepts_side(stack: &ItemStack, empty: bool) -> bool {
-    fuel_ticks(stack.item.registry_key) > 0 || (empty && stack.item.id == Item::BUCKET.id)
+    fuel_ticks_by_id(stack.item.id) > 0 || (empty && stack.item.id == Item::BUCKET.id)
 }
 
 pub(crate) fn accepts_fuel(stack: &ItemStack) -> bool {
-    fuel_ticks(stack.item.registry_key) > 0
+    fuel_ticks_by_id(stack.item.id) > 0
         || (stack.item.id == Item::BUCKET.id && stack.item_count == 1)
 }
 
@@ -223,7 +253,7 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
         && let Some(stack) = fuel.as_ref()
     {
         let name = stack.item.registry_key;
-        let ticks = fuel_ticks(name);
+        let ticks = fuel_ticks_by_id(stack.item.id);
         if ticks > 0 {
             let base_ticks = if kind == "smelting" { ticks } else { ticks / 2 };
             state.duration = ((f64::from(base_ticks) * gameplay.furnace_fuel_duration_multiplier)
@@ -270,22 +300,24 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
 
 impl World {
     pub(crate) async fn tick_furnaces(self: &Arc<Self>) {
-        let furnaces: Vec<_> = self
-            .open_containers
-            .read()
-            .await
-            .iter()
-            .filter_map(|(&id, view)| {
-                let kind = recipe_kind(view.get_block()?.name)?;
-                let pos = view.get_location()?;
-                let coord = pos.chunk_and_chunk_relative_position().0;
-                if !self.level.is_chunk_watched(&coord) || self.level.try_get_chunk(coord).is_none()
-                {
-                    return None;
-                }
-                Some((id, pos, kind, view.contents()))
-            })
-            .collect();
+        let furnaces: Vec<_> = {
+            let all = self.open_containers.read().await;
+            all.furnaces()
+                .iter()
+                .filter_map(|&id| {
+                    let view = all.get(&id)?;
+                    let kind = recipe_kind(view.get_block()?.name)?;
+                    let pos = view.get_location()?;
+                    let coord = pos.chunk_and_chunk_relative_position().0;
+                    if !self.level.is_chunk_watched(&coord)
+                        || self.level.try_get_chunk(coord).is_none()
+                    {
+                        return None;
+                    }
+                    Some((id, pos, kind, view.contents()))
+                })
+                .collect()
+        };
         for (id, pos, kind, storage) in furnaces {
             let Ok((block, old)) = self.get_block_and_block_state(&pos).await else {
                 continue;

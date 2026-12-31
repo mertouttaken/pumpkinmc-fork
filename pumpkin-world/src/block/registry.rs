@@ -194,13 +194,52 @@ pub fn get_block_by_id(id: u16) -> Option<Block> {
     Block::from_id(id)
 }
 
-pub fn get_state_by_state_id(id: u16) -> Option<BlockState> {
-    if let Some(block) = Block::from_state_id(id) {
-        let state: &BlockStateRef = block.states.iter().find(|state| state.id == id)?;
-        Some(state.get_state())
-    } else {
-        None
+// Built once from the generated registry. Gaps remain invalid, even for sparse IDs.
+static STATE_REFS: LazyLock<Box<[Option<&'static BlockStateRef>]>> = LazyLock::new(|| {
+    let mut refs = Vec::new();
+    for block in (0..=u16::MAX).filter_map(Block::from_id) {
+        for state in block.states {
+            let index = usize::from(state.id);
+            if index >= refs.len() {
+                refs.resize(index + 1, None);
+            }
+            refs[index] = Some(state);
+        }
     }
+    refs.into_boxed_slice()
+});
+
+// Direct O(1) state_id -> block_id table (`u16::MAX` marks unassigned gaps).
+static STATE_BLOCK_IDS: LazyLock<Box<[u16]>> = LazyLock::new(|| {
+    let mut ids = Vec::new();
+    for block in (0..=u16::MAX).filter_map(Block::from_id) {
+        for state in block.states {
+            let index = usize::from(state.id);
+            if index >= ids.len() {
+                ids.resize(index + 1, u16::MAX);
+            }
+            ids[index] = block.id;
+        }
+    }
+    ids.into_boxed_slice()
+});
+
+#[inline]
+pub fn get_block_id_by_state_id(id: u16) -> Option<u16> {
+    STATE_BLOCK_IDS
+        .get(usize::from(id))
+        .copied()
+        .filter(|&block_id| block_id != u16::MAX)
+}
+
+#[inline]
+fn state_ref(id: u16) -> Option<&'static BlockStateRef> {
+    STATE_REFS.get(usize::from(id)).copied().flatten()
+}
+
+#[inline]
+pub fn get_state_by_state_id(id: u16) -> Option<BlockState> {
+    Some(state_ref(id)?.get_state())
 }
 
 pub fn get_block_by_state_id(id: u16) -> Option<Block> {
@@ -208,24 +247,37 @@ pub fn get_block_by_state_id(id: u16) -> Option<Block> {
 }
 
 pub fn get_block_and_state_by_state_id(id: u16) -> Option<(Block, BlockState)> {
-    if let Some(block) = Block::from_state_id(id) {
-        let state: &BlockStateRef = block.states.iter().find(|state| state.id == id)?;
-        Some((block, state.get_state()))
-    } else {
-        None
-    }
+    Some((Block::from_state_id(id)?, get_state_by_state_id(id)?))
 }
 
 pub fn get_block_by_item(item_id: u16) -> Option<Block> {
     Block::from_item_id(item_id)
 }
 
-pub fn get_block_collision_shapes(state_id: u16) -> Option<Vec<CollisionShape>> {
-    let state = get_state_by_state_id(state_id)?;
-    let mut shapes: Vec<CollisionShape> = vec![];
-    for i in 0..state.collision_shapes.len() {
-        let shape = &COLLISION_SHAPES[state.collision_shapes[i] as usize];
-        shapes.push(*shape);
+/// Borrow the generated shape IDs without allocating or copying bounding boxes.
+#[derive(Clone, Copy, Default)]
+pub struct CollisionShapes(&'static [u16]);
+
+impl CollisionShapes {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
-    Some(shapes)
+
+    #[inline]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &'static CollisionShape> {
+        self.0.iter().map(|&id| &COLLISION_SHAPES[usize::from(id)])
+    }
+}
+
+#[inline]
+pub fn collision_shapes(state_id: u16) -> Option<CollisionShapes> {
+    let index = state_ref(state_id)?.state_idx;
+    Some(CollisionShapes(
+        pumpkin_data::block::BLOCK_STATES[usize::from(index)].collision_shapes,
+    ))
+}
+
+pub fn get_block_collision_shapes(state_id: u16) -> Option<Vec<CollisionShape>> {
+    Some(collision_shapes(state_id)?.iter().copied().collect())
 }

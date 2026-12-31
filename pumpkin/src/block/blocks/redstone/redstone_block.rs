@@ -11,6 +11,10 @@ pub struct RedstoneBlock;
 
 #[async_trait]
 impl PumpkinBlock for RedstoneBlock {
+    fn can_emit_redstone_power(&self) -> bool {
+        true
+    }
+
     async fn get_weak_redstone_power(
         &self,
         _block: &Block,

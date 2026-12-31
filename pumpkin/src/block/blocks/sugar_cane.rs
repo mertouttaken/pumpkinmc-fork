@@ -30,6 +30,10 @@ impl PumpkinBlock for SugarCaneBlock {
         }
     }
 
+    fn has_random_tick(&self) -> bool {
+        true
+    }
+
     async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
         if let Ok(above) = world.get_block_state(&pos.up()).await
             && above.air

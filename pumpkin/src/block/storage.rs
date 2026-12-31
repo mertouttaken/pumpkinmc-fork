@@ -182,9 +182,7 @@ impl World {
         let limit = usize::from(container_slot_limit(b.name)?);
         let (storage, second_half) = {
             let all = self.open_containers.read().await;
-            let view = all
-                .values()
-                .find(|c| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))?;
+            let (_, view) = all.by_pos_block(pos, b.id)?;
             (view.contents(), view.second == Some(pos))
         };
         let mut guard = storage.lock().await;
@@ -204,14 +202,7 @@ impl World {
 
     pub async fn ensure_storage(self: &Arc<Self>, pos: BlockPos, b: &Block) -> Option<u64> {
         // Fast path under shared read lock so active hoppers avoid taking exclusive write locks.
-        if let Some(id) = self
-            .open_containers
-            .read()
-            .await
-            .iter()
-            .find(|(_, c)| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))
-            .map(|(&id, _)| id)
-        {
+        if let Some((id, _)) = self.open_containers.read().await.by_pos_block(pos, b.id) {
             if self.get_block(&pos).await.ok()?.id == b.id {
                 return Some(id);
             }
@@ -221,10 +212,7 @@ impl World {
         if self.get_block(&pos).await.ok()?.id != b.id {
             return None;
         }
-        if let Some((&id, _)) = all
-            .iter()
-            .find(|(_, c)| c.is_location(pos) && c.get_block().is_some_and(|t| t.id == b.id))
-        {
+        if let Some((id, _)) = all.by_pos_block(pos, b.id) {
             return Some(id);
         }
         let id = u64::from(
@@ -299,9 +287,8 @@ impl World {
         let mut joined = None;
         for side in [right, right.opposite()] {
             let adjacent = pos.offset(side.to_offset());
-            let Some((&key, _)) = all.iter().find(|(_, c)| {
+            let Some((key, _)) = all.by_pos_matching(adjacent, |c| {
                 c.second.is_none()
-                    && c.is_location(adjacent)
                     && c.get_block().is_some_and(|block| block.id == b.id)
                     && c.get_number_of_players() == 0
             }) else {
@@ -395,9 +382,7 @@ impl World {
     }
     pub async fn remove_storage(self: &Arc<Self>, pos: BlockPos, b: &Block, flags: BlockFlags) {
         let mut all = self.open_containers.write().await;
-        let Some((&id, _)) = all.iter().find(|(_, v)| {
-            v.is_location(pos) && v.get_block().is_some_and(|block| block.id == b.id)
-        }) else {
+        let Some((id, _)) = all.by_pos_block(pos, b.id) else {
             drop(all);
             if b.name.ends_with("shulker_box")
                 && !flags.contains(BlockFlags::SKIP_DROPS)
@@ -529,27 +514,29 @@ impl World {
                         | "brewing_stand"
                 )
         };
-        let (positions, mut index): (Vec<BlockPos>, std::collections::HashMap<BlockPos, u64>) = {
+        let positions: Vec<BlockPos> = {
             let all = self.open_containers.read().await;
-            let mut positions = Vec::new();
-            let mut index = std::collections::HashMap::with_capacity(all.len());
-            for (&id, v) in all.iter() {
-                if let Some(b) = v.get_block()
-                    && is_hopper_storage(b.name)
+            let mut positions = Vec::with_capacity(all.hoppers().len());
+            for &id in all.hoppers() {
+                if let Some(v) = all.get(&id)
+                    && let Some(loc) = v.get_location()
+                    && self.hopper_active(loc)
                 {
-                    if let Some(loc) = v.get_location() {
-                        index.insert(loc, id);
-                        if b.name == "hopper" {
-                            positions.push(loc);
-                        }
-                    }
-                    if let Some(second) = v.second {
-                        index.insert(second, id);
-                    }
+                    positions.push(loc);
                 }
             }
-            (positions, index)
+            positions
         };
+        if positions.is_empty() {
+            return;
+        }
+        let lookup_hopper_storage =
+            |all: &crate::world::ContainerRegistry, p: BlockPos| -> Option<u64> {
+                all.by_pos_matching(p, |v| {
+                    v.get_block().is_some_and(|b| is_hopper_storage(b.name))
+                })
+                .map(|(id, _)| id)
+            };
         for pos in positions {
             if !self.hopper_active(pos) {
                 continue;
@@ -562,28 +549,33 @@ impl World {
             }
             let output = pos.offset(dir(&prop(&block, s.id, "facing")).to_offset());
             for p in [output, pos.up()] {
-                if !self.hopper_active(p) || index.contains_key(&p) {
+                if !self.hopper_active(p) {
+                    continue;
+                }
+                if lookup_hopper_storage(&*self.open_containers.read().await, p).is_some() {
                     continue;
                 }
                 if let Ok(target) = self.get_block(&p).await
                     && is_hopper_storage(target.name)
-                    && let Some(id) = self.ensure_storage(p, &target).await
                 {
-                    index.insert(p, id);
+                    let _ = self.ensure_storage(p, &target).await;
                 }
             }
             for (from, to) in [(pos, output), (pos.up(), pos)] {
                 if !self.hopper_active(from) || !self.hopper_active(to) {
                     continue;
                 }
-                let (Some(&a), Some(&b)) = (index.get(&from), index.get(&to)) else {
-                    continue;
-                };
-                if a == b || !edges.insert((a, b)) {
-                    continue;
-                }
-                let (left, right, into_shulker) = {
+                let (a, b, left, right, into_shulker) = {
                     let all = self.open_containers.read().await;
+                    let (Some(a), Some(b)) = (
+                        lookup_hopper_storage(&all, from),
+                        lookup_hopper_storage(&all, to),
+                    ) else {
+                        continue;
+                    };
+                    if a == b || !edges.insert((a, b)) {
+                        continue;
+                    }
                     let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
                         continue;
                     };
@@ -591,6 +583,8 @@ impl World {
                         continue;
                     }
                     (
+                        a,
+                        b,
                         src.contents(),
                         dst.contents(),
                         dst.get_block()

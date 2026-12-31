@@ -245,6 +245,10 @@ impl PumpkinBlock for SculkSensorBlock {
         }
     }
 
+    fn can_emit_redstone_power(&self) -> bool {
+        true
+    }
+
     async fn get_weak_redstone_power(
         &self,
         block: &Block,

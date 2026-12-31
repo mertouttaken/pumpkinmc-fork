@@ -299,6 +299,9 @@ fn age(id: u16) -> u8 {
 }
 #[async_trait::async_trait]
 impl PumpkinBlock for FrostedIce {
+    fn has_random_tick(&self) -> bool {
+        true
+    }
     async fn random_tick(&self, b: &Block, w: &Arc<World>, p: &BlockPos) {
         if !w.is_block_tick_scheduled(p, b).await {
             self.on_scheduled_tick(w, b, p).await;
@@ -351,6 +354,9 @@ impl PumpkinBlock for FrostedIce {
 
 #[async_trait::async_trait]
 impl PumpkinBlock for IceBlock {
+    fn has_random_tick(&self) -> bool {
+        true
+    }
     async fn random_tick(&self, _: &Block, w: &Arc<World>, p: &BlockPos) {
         let Some(id) = loaded_state(w, *p).await else {
             return;
@@ -368,6 +374,9 @@ impl PumpkinBlock for IceBlock {
 
 #[async_trait::async_trait]
 impl PumpkinBlock for SnowLayerBlock {
+    fn has_random_tick(&self) -> bool {
+        true
+    }
     async fn random_tick(&self, _: &Block, w: &Arc<World>, p: &BlockPos) {
         let Some(id) = loaded_state(w, *p).await else {
             return;

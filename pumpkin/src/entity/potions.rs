@@ -86,21 +86,22 @@ fn take_one(slot: &mut Option<ItemStack>) {
 
 impl World {
     pub async fn tick_brewing(&self, server: &Server) {
-        let stands: Vec<_> = server
-            .open_containers
-            .read()
-            .await
-            .iter()
-            .filter_map(|(&key, v)| {
-                Some((
-                    key,
-                    v.get_location()?,
-                    v.brewing_slots()?,
-                    v.brew.clone(),
-                    v.all_player_ids(),
-                ))
-            })
-            .collect();
+        let stands: Vec<_> = {
+            let all = server.open_containers.read().await;
+            all.brewing_stands()
+                .iter()
+                .filter_map(|&key| {
+                    let v = all.get(&key)?;
+                    Some((
+                        key,
+                        v.get_location()?,
+                        v.brewing_slots()?,
+                        v.brew.clone(),
+                        v.all_player_ids(),
+                    ))
+                })
+                .collect()
+        };
         for (key, pos, storage, progress, viewers) in stands {
             let mut contents = storage.lock().await;
             let mut slots = contents.all_slots();

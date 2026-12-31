@@ -93,7 +93,9 @@ async fn collect_world_summary(server: &Server) -> WorldSummary {
     let worlds = server.worlds.read().await.clone();
     for world in &worlds {
         let players: Vec<_> = world.players.read().await.values().cloned().collect();
-        let player_positions: Vec<_> = players.iter().map(|p| p.position()).collect();
+        let player_positions = crate::entity::tracker::ActivationPlayers::new(
+            players.iter().map(|p| p.position()).collect(),
+        );
         let tick = world.level_time.lock().await.world_age;
 
         summary.players += players.len();

@@ -38,11 +38,11 @@ pub async fn standard_open_container<C: Container + Default + 'static>(
     // Search and insert under the same lock so two viewers share one inventory.
     {
         let mut containers = server.open_containers.write().await;
-        let id = if let Some((id, container)) = containers.iter_mut().find(|(_, c)| {
-            c.is_location(location) && c.get_block().is_some_and(|b| b.id == block.id)
-        }) {
-            container.add_player(entity_id);
-            *id
+        let id = if let Some((id, _)) = containers.by_pos_block(location, block.id) {
+            if let Some(container) = containers.get_mut(&id) {
+                container.add_player(entity_id);
+            }
+            id
         } else {
             let id = u64::from(server.new_container_id());
             let container = OpenContainer::new_empty_container::<C>(
@@ -93,8 +93,10 @@ pub async fn standard_open_container_unique<C: Container + Default + 'static>(
             player.open_container.store(Some(new_id.into()));
         } else {
             log::debug!("Using previous unique container id: {id_to_use}");
-            if let Some(unique_container) = open_containers.get_mut(&(id_to_use as u64)) {
-                unique_container.set_location(Some(location)).await;
+            if let Some(unique_container) = open_containers
+                .relocate(id_to_use as u64, Some(location))
+                .await
+            {
                 unique_container.add_player(entity_id);
                 player
                     .open_container

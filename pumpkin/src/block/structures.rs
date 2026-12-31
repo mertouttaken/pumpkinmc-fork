@@ -104,10 +104,16 @@ impl PumpkinBlock for Structure {
             _ => {}
         }
     }
+    fn has_random_tick(&self) -> bool {
+        self.0 == "pointed_dripstone"
+    }
     async fn random_tick(&self, b: &Block, w: &Arc<World>, p: &BlockPos) {
         if b.name == "pointed_dripstone" {
             drip(w, b, *p).await;
         }
+    }
+    fn can_emit_redstone_power(&self) -> bool {
+        matches!(self.0, "lectern" | "lightning_rod")
     }
     async fn emits_redstone_power(&self, b: &Block, _: &BlockState, _: &D) -> bool {
         matches!(b.name, "lectern" | "lightning_rod")

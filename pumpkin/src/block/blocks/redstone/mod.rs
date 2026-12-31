@@ -6,7 +6,15 @@ use std::sync::Arc;
  */
 use pumpkin_data::block::{Block, BlockState};
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::block::BlockDirection;
+use pumpkin_world::{
+    block::{
+        BlockDirection,
+        registry::{
+            get_block_and_state_by_state_id, get_block_id_by_state_id, get_state_by_state_id,
+        },
+    },
+    coordinates::ChunkRelativeBlockCoordinates,
+};
 
 use crate::world::World;
 
@@ -83,28 +91,112 @@ async fn get_redstone_power_no_dust(
     get_weak_power(block, state, world, &pos, facing, false).await
 }
 
+/// Reads all 6 cardinal neighbors around `pos`, batching same-chunk reads under one lock.
+async fn cardinal_neighbor_states(
+    world: &World,
+    pos: &BlockPos,
+) -> [(BlockDirection, BlockPos, Option<u16>); 6] {
+    let dirs = BlockDirection::all();
+    let (center_chunk, _) = pos.chunk_and_chunk_relative_position();
+    let mut out = [(BlockDirection::Down, *pos, None); 6];
+    let mut cross_chunk = [false; 6];
+    let loaded = world
+        .level
+        .try_get_chunk(center_chunk)
+        .map(|c| c.value().clone());
+    if let Some(chunk) = loaded {
+        let guard = chunk.read().await;
+        for (i, side) in dirs.into_iter().enumerate() {
+            let side_pos = pos.offset(side.to_offset());
+            let (side_chunk, rel) = side_pos.chunk_and_chunk_relative_position();
+            if side_chunk == center_chunk {
+                let state = (-64..320)
+                    .contains(&side_pos.0.y)
+                    .then(|| {
+                        guard
+                            .blocks
+                            .get_block(ChunkRelativeBlockCoordinates::from(rel))
+                    })
+                    .flatten();
+                out[i] = (side, side_pos, state);
+            } else {
+                out[i] = (side, side_pos, None);
+                cross_chunk[i] = true;
+            }
+        }
+    } else {
+        for (i, side) in dirs.into_iter().enumerate() {
+            let side_pos = pos.offset(side.to_offset());
+            out[i] = (side, side_pos, None);
+            cross_chunk[i] = true;
+        }
+    }
+    for i in 0..6 {
+        if cross_chunk[i] {
+            out[i].2 = world.get_block_state_id(&out[i].1).await.ok();
+        }
+    }
+    out
+}
+
 async fn get_max_strong_power(world: &World, pos: &BlockPos, dust_power: bool) -> u8 {
     let mut max_power = 0;
-    for side in &BlockDirection::all() {
-        let side_pos = pos.offset(side.to_offset());
-        let Ok((block, state)) = world.get_block_and_block_state(&side_pos).await else {
+    for (side, side_pos, state_id) in cardinal_neighbor_states(world, pos).await {
+        let Some(state_id) = state_id else {
+            continue;
+        };
+        if state_id == 0 {
+            continue;
+        }
+        let Some(block_id) = get_block_id_by_state_id(state_id) else {
+            continue;
+        };
+        if block_id != Block::TRAPPED_CHEST.id && !world.block_registry.can_emit_redstone(block_id)
+        {
+            continue;
+        }
+        if !dust_power && block_id == Block::REDSTONE_WIRE.id {
+            continue;
+        }
+        let Some((block, state)) = get_block_and_state_by_state_id(state_id) else {
             continue;
         };
         max_power = max_power
-            .max(get_strong_power(&block, &state, world, &side_pos, side, dust_power).await);
+            .max(get_strong_power(&block, &state, world, &side_pos, &side, dust_power).await);
+        if max_power == 15 {
+            break;
+        }
     }
     max_power
 }
 
 async fn get_max_weak_power(world: &World, pos: &BlockPos, dust_power: bool) -> u8 {
     let mut max_power = 0;
-    for side in &BlockDirection::all() {
-        let side_pos = pos.offset(side.to_offset());
-        let Ok((block, state)) = world.get_block_and_block_state(&side_pos).await else {
+    for (side, side_pos, state_id) in cardinal_neighbor_states(world, pos).await {
+        let Some(state_id) = state_id else {
             continue;
         };
-        max_power =
-            max_power.max(get_weak_power(&block, &state, world, &side_pos, side, dust_power).await);
+        if state_id == 0 {
+            continue;
+        }
+        let Some(block_id) = get_block_id_by_state_id(state_id) else {
+            continue;
+        };
+        if block_id != Block::TRAPPED_CHEST.id && !world.block_registry.can_emit_redstone(block_id)
+        {
+            continue;
+        }
+        if !dust_power && block_id == Block::REDSTONE_WIRE.id {
+            continue;
+        }
+        let Some((block, state)) = get_block_and_state_by_state_id(state_id) else {
+            continue;
+        };
+        max_power = max_power
+            .max(get_weak_power(&block, &state, world, &side_pos, &side, dust_power).await);
+        if max_power == 15 {
+            break;
+        }
     }
     max_power
 }
@@ -122,9 +214,8 @@ async fn get_weak_power(
             .open_containers
             .read()
             .await
-            .values()
-            .find(|c| c.is_location(*pos))
-            .map_or(0, |c| c.get_number_of_players().min(15) as u8);
+            .by_pos_named(*pos, "trapped_chest")
+            .map_or(0, |(_, c)| c.get_number_of_players().min(15) as u8);
     }
     if !dust_power && block == &Block::REDSTONE_WIRE {
         return 0;
@@ -148,9 +239,8 @@ async fn get_strong_power(
             .open_containers
             .read()
             .await
-            .values()
-            .find(|c| c.is_location(*pos))
-            .map_or(0, |c| c.get_number_of_players().min(15) as u8);
+            .by_pos_named(*pos, "trapped_chest")
+            .map_or(0, |(_, c)| c.get_number_of_players().min(15) as u8);
     }
     if !dust_power && block == &Block::REDSTONE_WIRE {
         return 0;
@@ -162,12 +252,29 @@ async fn get_strong_power(
 }
 
 pub async fn block_receives_redstone_power(world: &World, pos: &BlockPos) -> bool {
-    for face in &BlockDirection::all() {
-        let neighbor_pos = pos.offset(face.to_offset());
-        let Ok((block, state)) = world.get_block_and_block_state(&neighbor_pos).await else {
+    for (face, neighbor_pos, state_id) in cardinal_neighbor_states(world, pos).await {
+        let Some(state_id) = state_id else {
             continue;
         };
-        if get_redstone_power(&block, &state, world, neighbor_pos, face).await > 0 {
+        if state_id == 0 {
+            continue;
+        }
+        let Some(state) = get_state_by_state_id(state_id) else {
+            continue;
+        };
+        let Some(block_id) = get_block_id_by_state_id(state_id) else {
+            continue;
+        };
+        if !state.is_solid
+            && block_id != Block::TRAPPED_CHEST.id
+            && !world.block_registry.can_emit_redstone(block_id)
+        {
+            continue;
+        }
+        let Some(block) = Block::from_id(block_id) else {
+            continue;
+        };
+        if get_redstone_power(&block, &state, world, neighbor_pos, &face).await > 0 {
             return true;
         }
     }

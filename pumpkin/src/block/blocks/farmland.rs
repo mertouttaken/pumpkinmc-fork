@@ -95,6 +95,10 @@ impl PumpkinBlock for FarmLandBlock {
         }
     }
 
+    fn has_random_tick(&self) -> bool {
+        true
+    }
+
     async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
         let Some(id) = loaded_state(world, *pos).await else {
             return;

@@ -246,19 +246,36 @@ impl Client {
 
                 let result = {
                     let mut writer = writer.lock().await;
-                    match packet_data {
-                        Outgoing::Single(data) => writer.write_packet(data).await,
-                        Outgoing::Bundle(frames) => {
-                            let mut result = Ok(());
-                            for frame in frames {
-                                result = writer.write_packet(frame).await;
-                                if result.is_err() {
-                                    break;
+                    let mut result = Ok(());
+                    let mut current = Some(packet_data);
+                    let mut batched = 0usize;
+                    while let Some(item) = current {
+                        match item {
+                            Outgoing::Single(data) => {
+                                result = writer.write_packet_buffered(data).await;
+                            }
+                            Outgoing::Bundle(frames) => {
+                                for frame in frames {
+                                    result = writer.write_packet_buffered(frame).await;
+                                    if result.is_err() {
+                                        break;
+                                    }
                                 }
                             }
-                            result
                         }
+                        if result.is_err() || closed.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        batched += 1;
+                        if batched >= 64 {
+                            break;
+                        }
+                        current = packet_receiver.try_recv().ok();
                     }
+                    if result.is_ok() {
+                        result = writer.flush().await;
+                    }
+                    result
                 };
                 if let Err(err) = result {
                     // It is expected that the packet will fail if we are closed

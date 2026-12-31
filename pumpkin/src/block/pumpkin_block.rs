@@ -62,6 +62,10 @@ pub trait PumpkinBlock: Send + Sync {
         block.default_state_id
     }
 
+    fn has_random_tick(&self) -> bool {
+        false
+    }
+
     async fn random_tick(&self, _block: &Block, _world: &Arc<World>, _pos: &BlockPos) {}
 
     async fn can_place_at(&self, _world: &World, _pos: &BlockPos) -> bool {
@@ -146,6 +150,10 @@ pub trait PumpkinBlock: Send + Sync {
         _old_state_id: u16,
         _moved: bool,
     ) {
+    }
+
+    fn can_emit_redstone_power(&self) -> bool {
+        false
     }
 
     /// Sides where redstone connects to

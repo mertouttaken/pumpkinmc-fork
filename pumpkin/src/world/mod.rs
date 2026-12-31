@@ -6,6 +6,10 @@ use std::{
 mod block_group;
 mod bubbles;
 pub mod chunker;
+mod container_registry;
+pub use container_registry::ContainerRegistry;
+mod entity_registry;
+pub use entity_registry::EntityRegistry;
 pub mod explosion;
 pub mod gamerules;
 mod lighting;
@@ -142,14 +146,14 @@ pub struct World {
     pub(crate) devices: crate::block::interactive::Devices,
     pub signs: Mutex<crate::block::fixtures::Signs>,
     pub(crate) container_id: Arc<std::sync::atomic::AtomicU32>,
-    pub(crate) open_containers: Arc<RwLock<HashMap<u64, pumpkin_inventory::OpenContainer>>>,
+    pub(crate) open_containers: Arc<RwLock<ContainerRegistry>>,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: Arc<RwLock<HashMap<uuid::Uuid, Arc<Player>>>>,
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
-    pub entities: Arc<RwLock<HashMap<uuid::Uuid, Arc<dyn EntityBase>>>>,
+    pub entities: Arc<RwLock<EntityRegistry>>,
     pub(crate) hopper_minecart_count: std::sync::atomic::AtomicUsize,
     pub(crate) crystal_placements: std::sync::Mutex<std::collections::HashSet<BlockPos>>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
@@ -266,7 +270,7 @@ impl World {
             container_id: Default::default(),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
-            entities: Arc::new(RwLock::new(HashMap::new())),
+            entities: Arc::new(RwLock::new(EntityRegistry::default())),
             hopper_minecart_count: std::sync::atomic::AtomicUsize::new(0),
             crystal_placements: Default::default(),
             scoreboard: Mutex::new(scoreboard),
@@ -582,13 +586,6 @@ impl World {
     where
         P: ClientPacket,
     {
-        let mut packet_buf = Vec::new();
-        if let Err(err) = packet.write(&mut packet_buf) {
-            log::error!("Failed to serialize packet {}: {}", P::PACKET_ID, err);
-            return;
-        }
-        let packet_data: Bytes = packet_buf.into();
-
         let recipients: Vec<Arc<Player>> = {
             let current_players = self.players.read().await;
             current_players
@@ -597,6 +594,15 @@ impl World {
                 .map(|(_, player)| player.clone())
                 .collect()
         };
+        if recipients.is_empty() {
+            return;
+        }
+        let mut packet_buf = Vec::new();
+        if let Err(err) = packet.write(&mut packet_buf) {
+            log::error!("Failed to serialize packet {}: {}", P::PACKET_ID, err);
+            return;
+        }
+        let packet_data: Bytes = packet_buf.into();
         for player in recipients {
             player.client.enqueue_packet_data(packet_data.clone()).await;
         }
@@ -833,47 +839,58 @@ impl World {
 
         // Batch grounded contact positions by chunk so each chunk is read-locked once per tick.
         let t_plates = Instant::now();
-        let mut contacts_by_chunk: HashMap<Vector2<i32>, std::collections::HashSet<BlockPos>> =
-            HashMap::new();
-        let mut push_contact = |pos: BlockPos| {
-            let chunk = pos.chunk_and_chunk_relative_position().0;
-            contacts_by_chunk.entry(chunk).or_default().insert(pos);
-        };
+        let mut contacts = Vec::with_capacity(active_players.len() * 4 + entities_to_tick.len());
         let mut player_positions = Vec::with_capacity(active_players.len());
         for player in &active_players {
             let p = player.position();
             player_positions.push(p);
             for x in [-0.23, 0.23] {
                 for z in [-0.23, 0.23] {
-                    push_contact(BlockPos::floored(p.x + x, p.y, p.z + z));
+                    let pos = BlockPos::floored(p.x + x, p.y, p.z + z);
+                    if (-64..320).contains(&pos.0.y) {
+                        contacts.push((pos.chunk_and_chunk_relative_position().0, pos));
+                    }
                 }
             }
         }
         for e in &entities_to_tick {
             let entity = e.get_entity();
             if entity.on_ground.load(std::sync::atomic::Ordering::Relaxed) {
-                push_contact(entity.block_pos.load());
+                let pos = entity.block_pos.load();
+                if (-64..320).contains(&pos.0.y) {
+                    contacts.push((pos.chunk_and_chunk_relative_position().0, pos));
+                }
             }
         }
         let mut plate_hits = Vec::new();
-        for (chunk_pos, positions) in contacts_by_chunk {
-            let Some(chunk) = self
-                .level
-                .try_get_chunk(chunk_pos)
-                .map(|c| c.value().clone())
-            else {
-                continue;
-            };
-            let guard = chunk.read().await;
-            for pos in positions {
-                let rel = pos.chunk_and_chunk_relative_position().1;
-                if let Some(id) = guard
-                    .blocks
-                    .get_block(ChunkRelativeBlockCoordinates::from(rel))
-                    && id != 0
-                {
-                    plate_hits.push((pos, id));
+        if !contacts.is_empty() {
+            contacts.sort_unstable_by_key(|(c, p)| (c.x, c.z, p.0.x, p.0.y, p.0.z));
+            contacts.dedup();
+            let mut i = 0;
+            while i < contacts.len() {
+                let chunk_pos = contacts[i].0;
+                let mut end = i + 1;
+                while end < contacts.len() && contacts[end].0 == chunk_pos {
+                    end += 1;
                 }
+                if let Some(chunk) = self
+                    .level
+                    .try_get_chunk(chunk_pos)
+                    .map(|c| c.value().clone())
+                {
+                    let guard = chunk.read().await;
+                    for &(_, pos) in &contacts[i..end] {
+                        let rel = pos.chunk_and_chunk_relative_position().1;
+                        if let Some(id) = guard
+                            .blocks
+                            .get_block(ChunkRelativeBlockCoordinates::from(rel))
+                            && crate::block::blocks::redstone::plates::is_unpowered_plate(id)
+                        {
+                            plate_hits.push((pos, id));
+                        }
+                    }
+                }
+                i = end;
             }
         }
         for (pos, id) in plate_hits {
@@ -892,6 +909,7 @@ impl World {
             .record_phase(TimingsPhase::NaturalSpawns, t_spawn.elapsed());
 
         let t_ent = Instant::now();
+        let player_positions = crate::entity::tracker::ActivationPlayers::new(player_positions);
         let detailed = server.timings.detailed_enabled();
         let mut entity_batch: HashMap<&'static str, (u64, u64, u64)> = HashMap::new();
         for entity in entities_to_tick {
@@ -1045,6 +1063,24 @@ impl World {
             return;
         }
 
+        static EXTRA_RANDOM_TICK: std::sync::LazyLock<Box<[bool]>> =
+            std::sync::LazyLock::new(|| {
+                let mut table = Vec::new();
+                for block_id in 0..=u16::MAX {
+                    let Some(block) = Block::from_id(block_id) else {
+                        continue;
+                    };
+                    let idx = usize::from(block.id);
+                    if idx >= table.len() {
+                        table.resize(idx + 1, false);
+                    }
+                    table[idx] = block.name.contains("copper")
+                        || matches!(block.name, "bee_nest" | "beehive" | "conduit");
+                }
+                table.into_boxed_slice()
+            });
+        let extra = &*EXTRA_RANDOM_TICK;
+
         let mut to_tick = Vec::new();
         // Fast local xorshift64 seeded once per tick avoids thousands of thread_rng TLS lookups.
         let mut rng_state = rand::random::<u64>() | 1;
@@ -1076,10 +1112,15 @@ impl World {
                         if state_id == 0 {
                             continue;
                         }
-                        if let Some(block) = Block::from_state_id(state_id)
-                            && (block.name.contains("copper")
-                                || matches!(block.name, "bee_nest" | "beehive" | "conduit")
-                                || self.block_registry.get_pumpkin_block(&block).is_some())
+                        let Some(block_id) =
+                            pumpkin_world::block::registry::get_block_id_by_state_id(state_id)
+                        else {
+                            continue;
+                        };
+                        let has_handler = self.block_registry.has_random_tick(block_id);
+                        let has_extra = extra.get(usize::from(block_id)).copied().unwrap_or(false);
+                        if (has_handler || has_extra)
+                            && let Some(block) = Block::from_id(block_id)
                         {
                             let x = (idx & 0xF) as i32;
                             let z = ((idx >> 4) & 0xF) as i32;
@@ -1091,6 +1132,8 @@ impl World {
                                     chunk_pos.z * 16 + z,
                                 ),
                                 block,
+                                has_handler,
+                                has_extra,
                             ));
                         }
                     }
@@ -1098,22 +1141,26 @@ impl World {
             }
         }
 
-        for (pos, block) in to_tick {
+        for (pos, block, has_handler, has_extra) in to_tick {
             if !crate::entity::ai::path::loaded_state(self, pos)
                 .await
-                .and_then(Block::from_state_id)
-                .is_some_and(|current| current.id == block.id)
+                .and_then(pumpkin_world::block::registry::get_block_id_by_state_id)
+                .is_some_and(|current_id| current_id == block.id)
             {
                 continue;
             }
-            if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block) {
+            if has_handler
+                && let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block)
+            {
                 pumpkin_block.random_tick(&block, self, &pos).await;
             }
-            if matches!(block.name, "beehive" | "bee_nest" | "conduit") {
-                self.discover_device(pos, block.name).await;
-            }
-            if block.name.contains("copper") {
-                crate::block::structures::oxidize(self, &block, pos).await;
+            if has_extra {
+                if matches!(block.name, "beehive" | "bee_nest" | "conduit") {
+                    self.discover_device(pos, block.name).await;
+                }
+                if block.name.contains("copper") {
+                    crate::block::structures::oxidize(self, &block, pos).await;
+                }
             }
         }
     }
@@ -1165,8 +1212,7 @@ impl World {
         let Some((floor, state)) = at(pos.down()) else {
             return false;
         };
-        let shapes = pumpkin_world::block::registry::get_block_collision_shapes(state.id)
-            .unwrap_or_default();
+        let shapes = pumpkin_world::block::registry::collision_shapes(state.id).unwrap_or_default();
         // Reject walls extending into the player's feet and shapes with a hollow center.
         state.is_solid
             && shapes.iter().all(|shape| shape.max[1] <= 1.0)
@@ -1969,12 +2015,7 @@ impl World {
 
     /// Gets an entity by an entity id
     pub async fn get_entity_by_id(&self, id: EntityId) -> Option<Arc<dyn EntityBase>> {
-        for entity in self.entities.read().await.values() {
-            if entity.get_entity().entity_id == id {
-                return Some(entity.clone());
-            }
-        }
-        None
+        self.entities.read().await.by_id(id).cloned()
     }
 
     /// Gets a `Player` by a username

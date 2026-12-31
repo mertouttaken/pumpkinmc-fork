@@ -139,28 +139,57 @@ impl World {
         if bounds.min.y < -64. || bounds.max.y > 320. {
             return None;
         }
-        for x in bounds.min.x.floor() as i32..bounds.max.x.ceil() as i32 {
-            for z in bounds.min.z.floor() as i32..bounds.max.z.ceil() as i32 {
-                for y in (bounds.min.y.floor() as i32 - 1).max(-64)..bounds.max.y.ceil() as i32 {
-                    let pos = BlockPos::new(x, y, z);
-                    let id = crate::entity::ai::path::loaded_state(self, pos).await?;
-                    if id == 0 {
-                        continue;
-                    }
-                    let state = pumpkin_world::block::registry::get_state_by_state_id(id)?;
-                    if state.is_liquid && f64::from(y + 1) > bounds.min.y {
-                        return None;
-                    }
-                    let base = BoundingBox::from_block_raw(&pos);
-                    if pumpkin_world::block::registry::get_block_collision_shapes(id)?
-                        .iter()
-                        .any(|shape| {
-                            bounds.intersects(
-                                &base.offset(BoundingBox::new_array(shape.min, shape.max)),
-                            )
-                        })
-                    {
-                        return None;
+        let min_x = bounds.min.x.floor() as i32;
+        let max_x = bounds.max.x.ceil() as i32;
+        let min_z = bounds.min.z.floor() as i32;
+        let max_z = bounds.max.z.ceil() as i32;
+        let min_y = (bounds.min.y.floor() as i32 - 1).max(-64);
+        let max_y = bounds.max.y.ceil() as i32;
+        if min_x >= max_x || min_z >= max_z || min_y >= max_y {
+            return Some(bounds);
+        }
+        let min_cx = min_x.div_euclid(16);
+        let max_cx = (max_x - 1).div_euclid(16);
+        let min_cz = min_z.div_euclid(16);
+        let max_cz = (max_z - 1).div_euclid(16);
+        for cx in min_cx..=max_cx {
+            for cz in min_cz..=max_cz {
+                let key = pumpkin_util::math::vector2::Vector2::new(cx, cz);
+                let chunk = self.level.try_get_chunk(key)?.value().clone();
+                let guard = chunk.read().await;
+                let x0 = min_x.max(cx * 16);
+                let x1 = max_x.min(cx * 16 + 16);
+                let z0 = min_z.max(cz * 16);
+                let z1 = max_z.min(cz * 16 + 16);
+                for x in x0..x1 {
+                    let rx = x.rem_euclid(16);
+                    for z in z0..z1 {
+                        let rz = z.rem_euclid(16);
+                        for y in min_y..max_y {
+                            let rel =
+                                pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                    Vector3::new(rx, y, rz),
+                                );
+                            let id = guard.blocks.get_block(rel)?;
+                            if id == 0 {
+                                continue;
+                            }
+                            let state = pumpkin_world::block::registry::get_state_by_state_id(id)?;
+                            if state.is_liquid && f64::from(y + 1) > bounds.min.y {
+                                return None;
+                            }
+                            let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
+                            if pumpkin_world::block::registry::collision_shapes(id)?
+                                .iter()
+                                .any(|shape| {
+                                    bounds.intersects(
+                                        &base.offset(BoundingBox::new_array(shape.min, shape.max)),
+                                    )
+                                })
+                            {
+                                return None;
+                            }
+                        }
                     }
                 }
             }

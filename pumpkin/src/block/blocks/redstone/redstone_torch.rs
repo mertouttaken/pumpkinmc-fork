@@ -107,6 +107,10 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                 }
             }
 
+            fn can_emit_redstone_power(&self) -> bool {
+                true
+            }
+
             async fn emits_redstone_power(
                 &self,
                 _block: &Block,

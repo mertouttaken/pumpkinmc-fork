@@ -7,7 +7,7 @@ use pumpkin_util::math::{
     position::BlockPos,
 };
 use pumpkin_world::{
-    block::registry::get_block_collision_shapes, coordinates::ChunkRelativeBlockCoordinates,
+    block::registry::collision_shapes, coordinates::ChunkRelativeBlockCoordinates,
 };
 use std::sync::atomic::Ordering;
 
@@ -180,11 +180,9 @@ impl Navigator {
                     return;
                 };
                 if aquatic
-                    && pumpkin_world::block::registry::get_block_by_state_id(id)
-                        .is_none_or(|b| b.name != "water")
-                    || !get_block_collision_shapes(id)
-                        .unwrap_or_default()
-                        .is_empty()
+                    && pumpkin_world::block::registry::get_block_id_by_state_id(id)
+                        != Some(pumpkin_data::block::Block::WATER.id)
+                    || !collision_shapes(id).unwrap_or_default().is_empty()
                 {
                     self.idle_target = None;
                     return;
@@ -263,8 +261,7 @@ impl Navigator {
         {
             let world = entity.world.read().await.clone();
             if let Some(id) = loaded_state(&world, entity.block_pos.load()).await
-                && pumpkin_world::block::registry::get_block_by_state_id(id)
-                    .is_some_and(|b| b.name == "cobweb")
+                && id == pumpkin_data::block::Block::COBWEB.default_state_id
             {
                 goal.speed *= if living
                     .has_effect(pumpkin_data::entity::EffectType::Weaving)
@@ -370,10 +367,7 @@ impl Navigator {
                         ) {
                             break;
                         }
-                        if !get_block_collision_shapes(id)
-                            .unwrap_or_default()
-                            .is_empty()
-                        {
+                        if !collision_shapes(id).unwrap_or_default().is_empty() {
                             safe = true;
                             break;
                         }
@@ -521,7 +515,7 @@ async fn resolve_loaded_into(
                     continue;
                 }
                 let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
-                for shape in get_block_collision_shapes(state).unwrap_or_default() {
+                for shape in collision_shapes(state).unwrap_or_default().iter() {
                     shapes.push(base.offset(BoundingBox::new_array(shape.min, shape.max)));
                 }
             }

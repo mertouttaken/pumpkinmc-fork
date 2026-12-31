@@ -284,6 +284,10 @@ impl PumpkinBlock for CropBlock {
         state_id
     }
 
+    fn has_random_tick(&self) -> bool {
+        true
+    }
+
     async fn random_tick(&self, block: &Block, world: &Arc<World>, pos: &BlockPos) {
         let Ok((current, cur)) = world.get_block_and_block_state(pos).await else {
             return;
