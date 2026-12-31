@@ -241,11 +241,12 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
     let total_ticks =
         ((f64::from(recipe.ticks) / gameplay.furnace_cook_speed_multiplier).round() as u16).max(1);
     state.total = total_ticks;
-    let result = ItemStack::new(1, recipe.output.clone());
-    if output
-        .as_ref()
-        .is_some_and(|s| s != &result || s.item_count >= s.item.components.max_stack_size)
-    {
+    if output.as_ref().is_some_and(|s| {
+        s.item.id != recipe.output.id
+            || !s.patch.added.is_empty()
+            || !s.patch.removed.is_empty()
+            || s.item_count >= s.item.components.max_stack_size
+    }) {
         state.progress = 0;
         return false;
     }
@@ -286,7 +287,7 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
     if let Some(out) = output.as_mut() {
         out.item_count += 1
     } else {
-        **output = Some(result)
+        **output = Some(ItemStack::new(1, recipe.output.clone()))
     }
     state.progress = 0;
     if recipe.experience > 0. {
@@ -300,8 +301,11 @@ fn advance(kind: &str, menu: &mut dyn Container, state: &mut FurnaceState) -> bo
 
 impl World {
     pub(crate) async fn tick_furnaces(self: &Arc<Self>) {
-        let furnaces: Vec<_> = {
+        let pending: Vec<_> = {
             let all = self.open_containers.read().await;
+            if all.furnaces().is_empty() {
+                return;
+            }
             all.furnaces()
                 .iter()
                 .filter_map(|&id| {
@@ -314,46 +318,52 @@ impl World {
                     {
                         return None;
                     }
-                    Some((id, pos, kind, view.contents()))
+                    let storage = view.contents();
+                    // A viewer may be waiting for a plugin or a world operation.
+                    // Do not stall the world tick while holding the registry guard.
+                    let Ok(mut menu) = storage.try_lock() else {
+                        return None;
+                    };
+                    let mut state = menu.furnace_state()?;
+                    // Fast-path skip completely idle furnaces before advancing.
+                    if state.burn == 0 && state.progress == 0 && state.total == 0 {
+                        let slots = menu.all_slots_ref();
+                        if slots[0].is_none() || slots[1].is_none() {
+                            return None;
+                        }
+                    }
+                    let previous = state.properties();
+                    let old_input = state.input;
+                    let changed = advance(kind, &mut **menu, &mut state);
+                    let next = state.properties();
+                    if changed || next != previous || state.input != old_input {
+                        menu.set_furnace_state(state);
+                    }
+                    drop(menu);
+                    let check_lit = previous[0] > 0 || next[0] > 0;
+                    let viewers =
+                        if (changed || previous != next) && view.get_number_of_players() > 0 {
+                            view.all_player_ids()
+                        } else {
+                            Vec::new()
+                        };
+                    if !check_lit && !changed && viewers.is_empty() {
+                        return None;
+                    }
+                    Some((id, pos, kind, storage, previous, next, changed, viewers))
                 })
                 .collect()
         };
-        for (id, pos, kind, storage) in furnaces {
-            let (previous, state, changed, viewers) = {
-                let views = self.open_containers.read().await;
-                let Some(view) = views.get(&id) else { continue };
-                if !Arc::ptr_eq(&storage, &view.contents()) {
-                    continue;
-                }
-                // A viewer may be waiting for a plugin or a world operation.
-                // Do not stall the world tick while holding the registry guard.
-                let Ok(mut menu) = storage.try_lock() else {
-                    continue;
-                };
-                let Some(mut state) = menu.furnace_state() else {
-                    continue;
-                };
-                // Fast-path skip completely idle furnaces before touching chunk locks.
-                if state.burn == 0 && state.progress == 0 && state.total == 0 {
-                    let slots = menu.all_slots_ref();
-                    if slots[0].is_none() || slots[1].is_none() {
-                        continue;
-                    }
-                }
-                let previous = state.properties();
-                let changed = advance(kind, &mut **menu, &mut state);
-                menu.set_furnace_state(state.clone());
-                (previous, state, changed, view.all_player_ids())
-            };
-            if (previous[0] > 0 || state.burn > 0)
+        for (id, pos, kind, storage, previous, next, changed, viewers) in pending {
+            if (previous[0] > 0 || next[0] > 0)
                 && let Some(old_id) = crate::entity::ai::path::loaded_state(self, pos).await
                 && let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(old_id)
                 && recipe_kind(block.name) == Some(kind)
             {
-                let lit = if state.burn > 0 { "true" } else { "false" };
-                let next = crate::block::fixtures::state(&block, old_id, &[("lit", lit)]);
-                if next != old_id {
-                    self.replace_block_state(&pos, old_id, next, BlockFlags::NOTIFY_ALL)
+                let lit = if next[0] > 0 { "true" } else { "false" };
+                let updated = crate::block::fixtures::state(&block, old_id, &[("lit", lit)]);
+                if updated != old_id {
+                    self.replace_block_state(&pos, old_id, updated, BlockFlags::NOTIFY_ALL)
                         .await;
                 }
             }
@@ -369,7 +379,7 @@ impl World {
                             .set_container_content(Some(&mut *storage.lock().await))
                             .await;
                     }
-                    for (key, value) in state.properties().into_iter().enumerate() {
+                    for (key, value) in next.into_iter().enumerate() {
                         if previous[key] != value {
                             player.property(key as i16, value as i16).await;
                         }

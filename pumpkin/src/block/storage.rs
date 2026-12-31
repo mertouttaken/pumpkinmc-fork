@@ -28,6 +28,13 @@ fn filled<C: Container + Default>(items: Vec<Option<ItemStack>>) -> C {
 // Suppress implicit loads for those nested reads, never for plugin callbacks.
 tokio::task_local! { pub(crate) static HOPPER_READ: bool; }
 
+#[derive(Clone, Copy)]
+struct TransferPlan {
+    source: usize,
+    destination: usize,
+    amount: u8,
+}
+
 #[derive(PartialEq)]
 struct Transfer {
     source: usize,
@@ -39,19 +46,19 @@ struct Transfer {
     amount: u8,
 }
 
-fn plan_transfer(
+fn find_transfer_in_slots(
     src: &dyn Container,
     dst: &dyn Container,
+    sources: &[Option<&ItemStack>],
+    targets: &[Option<&ItemStack>],
     from_top: bool,
     into_shulker: bool,
     limit: usize,
-) -> Option<Transfer> {
+) -> Option<TransferPlan> {
     let furnace = src.furnace_state().is_some();
     let to_furnace = dst.furnace_state().is_some();
     let from_brewing = *src.window_type() == WindowType::BrewingStand;
     let to_brewing = *dst.window_type() == WindowType::BrewingStand;
-    let sources = src.all_slots_ref();
-    let targets = dst.all_slots_ref();
     let disabled = dst.disabled_slots();
     let len = if furnace {
         2
@@ -124,18 +131,75 @@ fn plan_transfer(
             let amount = usize::from(item.item_count.min(max.saturating_sub(destination_count)))
                 .min(limit) as u8;
             if amount > 0 {
-                return Some(Transfer {
+                return Some(TransferPlan {
                     source,
                     destination,
-                    stack: item.clone(),
-                    source_count: item.item_count,
-                    destination_count,
                     amount,
                 });
             }
         }
     }
     None
+}
+
+fn find_transfer(
+    src: &dyn Container,
+    dst: &dyn Container,
+    from_top: bool,
+    into_shulker: bool,
+    limit: usize,
+) -> Option<TransferPlan> {
+    let sources = src.all_slots_ref();
+    let targets = dst.all_slots_ref();
+    find_transfer_in_slots(src, dst, &sources, &targets, from_top, into_shulker, limit)
+}
+
+fn plan_transfer(
+    src: &dyn Container,
+    dst: &dyn Container,
+    from_top: bool,
+    into_shulker: bool,
+    limit: usize,
+) -> Option<Transfer> {
+    let sources = src.all_slots_ref();
+    let targets = dst.all_slots_ref();
+    let plan = find_transfer_in_slots(src, dst, &sources, &targets, from_top, into_shulker, limit)?;
+    let item = sources[plan.source]?;
+    let destination_count = targets[plan.destination].map_or(0, |s| s.item_count);
+    Some(Transfer {
+        source: plan.source,
+        destination: plan.destination,
+        stack: item.clone(),
+        source_count: item.item_count,
+        destination_count,
+        amount: plan.amount,
+    })
+}
+
+impl TransferPlan {
+    // Called directly while both menus remain continuously locked (notify == false).
+    fn apply(self, src: &mut dyn Container, dst: &mut dyn Container) {
+        let mut sources = src.all_slots();
+        let targets = dst.all_slots();
+        let slot = &mut sources[self.source];
+        let Some(stack) = slot.as_mut() else { return };
+        if let Some(existing) = targets[self.destination].as_mut() {
+            stack.item_count -= self.amount;
+            if stack.item_count == 0 {
+                **slot = None;
+            }
+            existing.item_count += self.amount;
+        } else if stack.item_count == self.amount {
+            *targets[self.destination] = (**slot).take();
+        } else {
+            stack.item_count -= self.amount;
+            *targets[self.destination] = Some(ItemStack {
+                item_count: self.amount,
+                patch: stack.patch.clone(),
+                item: stack.item.clone(),
+            });
+        }
+    }
 }
 
 impl Transfer {
@@ -577,18 +641,52 @@ impl World {
         } else {
             (at, hopper, &cart, &block)
         };
+        if remaining == 0 {
+            return;
+        }
         let mut changed = false;
-        while remaining > 0 {
-            let Some(plan) = ({
-                let (Ok(src), Ok(dst)) = (left.try_lock(), right.try_lock()) else {
+        if !notify {
+            let entities = self.entities.read().await;
+            let e = target.get_entity();
+            if let Ok(ride) = mob.ride.try_lock()
+                && let Ok(all) = self.open_containers.try_read()
+                && entities
+                    .get(&e.entity_uuid)
+                    .is_some_and(|current| Arc::ptr_eq(current, target))
+                && mob.living_entity.health.load() > 0.
+                && e.block_pos.load() == at
+                && ride
+                    .storage
+                    .as_ref()
+                    .is_some_and(|menu| Arc::ptr_eq(menu, &cart))
+                && all
+                    .get(&key)
+                    .is_some_and(|c| c.is_location(hopper) && Arc::ptr_eq(&c.contents(), &block))
+                && self.hopper_active(hopper)
+                && self.hopper_active(at)
+                && let (Ok(mut src), Ok(mut dst)) = (left.try_lock(), right.try_lock())
+            {
+                while remaining > 0 {
+                    let Some(plan) =
+                        find_transfer(&**src, &**dst, from == to.up(), false, remaining)
+                    else {
+                        break;
+                    };
+                    plan.apply(&mut **src, &mut **dst);
+                    remaining -= usize::from(plan.amount);
+                    changed = true;
+                }
+            }
+        } else {
+            while remaining > 0 {
+                let Some(plan) = ({
+                    let (Ok(src), Ok(dst)) = (left.try_lock(), right.try_lock()) else {
+                        break;
+                    };
+                    plan_transfer(&**src, &**dst, from == to.up(), false, remaining)
+                }) else {
                     break;
                 };
-                plan_transfer(&**src, &**dst, from == to.up(), false, remaining)
-            }) else {
-                break;
-            };
-            let mut amount = plan.amount;
-            if notify {
                 let ev = HOPPER_READ
                     .scope(
                         false,
@@ -596,7 +694,7 @@ impl World {
                             source: from,
                             destination: to,
                             item: plan.stack.clone(),
-                            amount: usize::from(amount),
+                            amount: usize::from(plan.amount),
                             pushing,
                             cancelled: false,
                         }),
@@ -605,45 +703,45 @@ impl World {
                 if ev.cancelled || ev.amount == 0 || ev.item != plan.stack {
                     break;
                 }
-                amount = ev.amount.min(usize::from(amount)) as u8;
-            }
-            let entities = self.entities.read().await;
-            let e = target.get_entity();
-            let Ok(ride) = mob.ride.try_lock() else { break };
-            let Ok(all) = self.open_containers.try_read() else {
-                break;
-            };
-            if !entities
-                .get(&e.entity_uuid)
-                .is_some_and(|current| Arc::ptr_eq(current, target))
-                || mob.living_entity.health.load() <= 0.
-                || e.block_pos.load() != at
-                || !ride
-                    .storage
-                    .as_ref()
-                    .is_some_and(|menu| Arc::ptr_eq(menu, &cart))
-                || !all
-                    .get(&key)
-                    .is_some_and(|c| c.is_location(hopper) && Arc::ptr_eq(&c.contents(), &block))
-                || !self.hopper_active(hopper)
-                || !self.hopper_active(at)
-            {
-                break;
-            }
-            let (Ok(mut src), Ok(mut dst)) = (left.try_lock(), right.try_lock()) else {
-                break;
-            };
-            if plan_transfer(&**src, &**dst, from == to.up(), false, remaining).as_ref()
-                != Some(&plan)
-            {
-                break;
-            }
-            let reduced = amount < plan.amount;
-            plan.apply(&mut **src, &mut **dst, amount);
-            remaining -= usize::from(amount);
-            changed = true;
-            if reduced {
-                break;
+                let amount = ev.amount.min(usize::from(plan.amount)) as u8;
+                let entities = self.entities.read().await;
+                let e = target.get_entity();
+                let Ok(ride) = mob.ride.try_lock() else { break };
+                let Ok(all) = self.open_containers.try_read() else {
+                    break;
+                };
+                if !entities
+                    .get(&e.entity_uuid)
+                    .is_some_and(|current| Arc::ptr_eq(current, target))
+                    || mob.living_entity.health.load() <= 0.
+                    || e.block_pos.load() != at
+                    || !ride
+                        .storage
+                        .as_ref()
+                        .is_some_and(|menu| Arc::ptr_eq(menu, &cart))
+                    || !all.get(&key).is_some_and(|c| {
+                        c.is_location(hopper) && Arc::ptr_eq(&c.contents(), &block)
+                    })
+                    || !self.hopper_active(hopper)
+                    || !self.hopper_active(at)
+                {
+                    break;
+                }
+                let (Ok(mut src), Ok(mut dst)) = (left.try_lock(), right.try_lock()) else {
+                    break;
+                };
+                if plan_transfer(&**src, &**dst, from == to.up(), false, remaining).as_ref()
+                    != Some(&plan)
+                {
+                    break;
+                }
+                let reduced = amount < plan.amount;
+                plan.apply(&mut **src, &mut **dst, amount);
+                remaining -= usize::from(amount);
+                changed = true;
+                if reduced {
+                    break;
+                }
             }
         }
         if changed {
@@ -654,16 +752,19 @@ impl World {
                 .values()
                 .filter_map(|p| Some((p.clone(), p.open_container.load()?)))
                 .collect();
-            for (player, id) in viewers {
-                let menu = self
-                    .open_containers
-                    .read()
-                    .await
-                    .get(&id)
-                    .map(|c| c.contents());
-                if let Some(menu) = menu
-                    && (Arc::ptr_eq(&menu, &cart) || Arc::ptr_eq(&menu, &block))
-                {
+            if !viewers.is_empty() {
+                let matched: Vec<_> = {
+                    let all = self.open_containers.read().await;
+                    viewers
+                        .into_iter()
+                        .filter_map(|(player, id)| {
+                            let menu = all.get(&id)?.contents();
+                            (Arc::ptr_eq(&menu, &cart) || Arc::ptr_eq(&menu, &block))
+                                .then_some((player, id, menu))
+                        })
+                        .collect()
+                };
+                for (player, id, menu) in matched {
                     player.sync_shared_menu(self, id, &menu).await;
                 }
             }
@@ -728,6 +829,20 @@ impl World {
                 })
                 .map(|(id, _)| id)
             };
+        type MenuArc = Arc<tokio::sync::Mutex<Box<dyn Container>>>;
+        type EdgeUpdate = (u64, Vec<i32>, MenuArc, Option<BlockPos>, Option<BlockPos>);
+        enum EdgeAction {
+            Skip,
+            Cart,
+            Notify {
+                a: u64,
+                b: u64,
+                left: MenuArc,
+                right: MenuArc,
+                into_shulker: bool,
+            },
+            Updated([EdgeUpdate; 2]),
+        }
         for pos in positions {
             if !self.hopper_active(pos) {
                 continue;
@@ -738,152 +853,268 @@ impl World {
             if block.name != "hopper" || block_receives_redstone_power(self, &pos).await {
                 continue;
             }
+            if !self.hopper_active(pos) {
+                continue;
+            }
+            let pos_chunk = pos.chunk_and_chunk_relative_position().0;
             let output = pos.offset(dir(&prop(&block, s.id, "facing")).to_offset());
-            for p in [output, pos.up()] {
-                if !self.hopper_active(p) {
-                    continue;
-                }
-                if lookup_hopper_storage(&*self.open_containers.read().await, p).is_some() {
-                    continue;
-                }
-                if let Ok(target) = self.get_block(&p).await
+            let above = pos.up();
+            let output_active = if output.chunk_and_chunk_relative_position().0 == pos_chunk {
+                true
+            } else {
+                self.hopper_active(output)
+            };
+            let mut all_guard = Some(self.open_containers.read().await);
+            let (need_output, need_above) = {
+                let all = all_guard.as_ref().unwrap();
+                (
+                    output_active && lookup_hopper_storage(all, output).is_none(),
+                    lookup_hopper_storage(all, above).is_none(),
+                )
+            };
+            let mut out_has_storage = output_active && !need_output;
+            let mut above_has_storage = !need_above;
+            if need_output || need_above {
+                all_guard = None;
+                if need_output
+                    && let Ok(target) = self.get_block(&output).await
                     && is_hopper_storage(target.name)
                 {
-                    let _ = self.ensure_storage(p, &target).await;
+                    out_has_storage = self.ensure_storage(output, &target).await.is_some();
+                }
+                if need_above
+                    && let Ok(target) = self.get_block(&above).await
+                    && is_hopper_storage(target.name)
+                {
+                    above_has_storage = self.ensure_storage(above, &target).await.is_some();
                 }
             }
-            for (from, to) in [(pos, output), (pos.up(), pos)] {
-                if !self.hopper_active(from) || !self.hopper_active(to) {
-                    continue;
-                }
+            for (from, to, has_storage) in [
+                (pos, output, out_has_storage),
+                (above, pos, above_has_storage),
+            ] {
                 let other = if from == pos { to } else { from };
-                if let Some(cart) = carts.get(&other)
-                    && lookup_hopper_storage(&*self.open_containers.read().await, other).is_none()
-                {
-                    self.transfer_cart(pos, other, cart, from == pos, limit, notify)
-                        .await;
+                if !has_storage {
+                    if !carts.is_empty()
+                        && let Some(cart) = carts.get(&other)
+                    {
+                        all_guard = None;
+                        if self.hopper_active(from)
+                            && self.hopper_active(to)
+                            && lookup_hopper_storage(&*self.open_containers.read().await, other)
+                                .is_none()
+                        {
+                            self.transfer_cart(pos, other, cart, from == pos, limit, notify)
+                                .await;
+                        }
+                    }
                     continue;
                 }
-                let (a, b, left, right, into_shulker) = {
-                    let all = self.open_containers.read().await;
-                    let (Some(a), Some(b)) = (
-                        lookup_hopper_storage(&all, from),
-                        lookup_hopper_storage(&all, to),
-                    ) else {
-                        continue;
-                    };
-                    if a == b || !edges.insert((a, b)) {
+                if all_guard.is_none() {
+                    all_guard = Some(self.open_containers.read().await);
+                }
+                let action = {
+                    let all = all_guard.as_ref().unwrap();
+                    if !self.hopper_active(from) || !self.hopper_active(to) {
+                        EdgeAction::Skip
+                    } else if let Some(other_id) = lookup_hopper_storage(all, other) {
+                        if let Some(hopper_id) = lookup_hopper_storage(all, pos) {
+                            let (a, b) = if from == pos {
+                                (hopper_id, other_id)
+                            } else {
+                                (other_id, hopper_id)
+                            };
+                            if a == b || !edges.insert((a, b)) {
+                                EdgeAction::Skip
+                            } else if let (Some(src), Some(dst)) = (all.get(&a), all.get(&b))
+                                && src.is_location(from)
+                                && dst.is_location(to)
+                            {
+                                let into_shulker = dst
+                                    .get_block()
+                                    .is_some_and(|b| b.name.ends_with("shulker_box"));
+                                let left = src.contents();
+                                let right = dst.contents();
+                                if !notify {
+                                    let mut remaining = limit;
+                                    let mut moved = false;
+                                    if let (Ok(mut source), Ok(mut destination)) =
+                                        (left.try_lock(), right.try_lock())
+                                    {
+                                        while remaining > 0 {
+                                            let Some(plan) = find_transfer(
+                                                &**source,
+                                                &**destination,
+                                                from == to.up(),
+                                                into_shulker,
+                                                remaining,
+                                            ) else {
+                                                break;
+                                            };
+                                            plan.apply(&mut **source, &mut **destination);
+                                            remaining -= usize::from(plan.amount);
+                                            moved = true;
+                                        }
+                                    }
+                                    if moved {
+                                        EdgeAction::Updated([
+                                            (
+                                                a,
+                                                src.all_player_ids(),
+                                                left,
+                                                src.get_location(),
+                                                src.second,
+                                            ),
+                                            (
+                                                b,
+                                                dst.all_player_ids(),
+                                                right,
+                                                dst.get_location(),
+                                                dst.second,
+                                            ),
+                                        ])
+                                    } else {
+                                        EdgeAction::Skip
+                                    }
+                                } else {
+                                    EdgeAction::Notify {
+                                        a,
+                                        b,
+                                        left,
+                                        right,
+                                        into_shulker,
+                                    }
+                                }
+                            } else {
+                                EdgeAction::Skip
+                            }
+                        } else {
+                            EdgeAction::Skip
+                        }
+                    } else if !carts.is_empty() && carts.contains_key(&other) {
+                        EdgeAction::Cart
+                    } else {
+                        EdgeAction::Skip
+                    }
+                };
+                let updates = match action {
+                    EdgeAction::Skip => continue,
+                    EdgeAction::Cart => {
+                        all_guard = None;
+                        if let Some(cart) = carts.get(&other) {
+                            self.transfer_cart(pos, other, cart, from == pos, limit, notify)
+                                .await;
+                        }
                         continue;
                     }
-                    let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
-                        continue;
-                    };
-                    if !src.is_location(from) || !dst.is_location(to) {
-                        continue;
+                    EdgeAction::Updated(updates) => {
+                        all_guard = None;
+                        updates
                     }
-                    (
+                    EdgeAction::Notify {
                         a,
                         b,
-                        src.contents(),
-                        dst.contents(),
-                        dst.get_block()
-                            .is_some_and(|b| b.name.ends_with("shulker_box")),
-                    )
-                };
-                let mut remaining = limit;
-                let mut updates = None;
-                while remaining > 0 {
-                    let Some(plan) = ({
-                        let (Ok(source), Ok(destination)) = (left.try_lock(), right.try_lock())
-                        else {
-                            break;
-                        };
-                        plan_transfer(
-                            &**source,
-                            &**destination,
-                            from == to.up(),
-                            into_shulker,
-                            remaining,
-                        )
-                    }) else {
-                        break;
-                    };
-                    let mut amount = plan.amount;
-                    if notify {
-                        let ev = HOPPER_READ
-                            .scope(
-                                false,
-                                crate::plugin::emit(
-                                    crate::plugin::gameplay::InventoryMoveItemEvent {
-                                        source: from,
-                                        destination: to,
-                                        item: plan.stack.clone(),
-                                        amount: usize::from(amount),
-                                        pushing: from == pos,
-                                        cancelled: false,
-                                    },
-                                ),
-                            )
-                            .await;
-                        if ev.cancelled || ev.amount == 0 || ev.item != plan.stack {
-                            break;
-                        }
-                        amount = ev.amount.min(usize::from(amount)) as u8;
-                    }
-                    let all = self.open_containers.read().await;
-                    let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
-                        break;
-                    };
-                    if !src.is_location(from)
-                        || !dst.is_location(to)
-                        || !Arc::ptr_eq(&src.contents(), &left)
-                        || !Arc::ptr_eq(&dst.contents(), &right)
-                        || !self.hopper_active(from)
-                        || !self.hopper_active(to)
-                    {
-                        break;
-                    }
-                    let (Ok(mut source), Ok(mut destination)) = (left.try_lock(), right.try_lock())
-                    else {
-                        break;
-                    };
-                    if plan_transfer(
-                        &**source,
-                        &**destination,
-                        from == to.up(),
+                        left,
+                        right,
                         into_shulker,
-                        remaining,
-                    )
-                    .as_ref()
-                        != Some(&plan)
-                    {
-                        break;
+                    } => {
+                        all_guard = None;
+                        let mut remaining = limit;
+                        let mut updates = None;
+                        while remaining > 0 {
+                            let Some(plan) = ({
+                                let (Ok(source), Ok(destination)) =
+                                    (left.try_lock(), right.try_lock())
+                                else {
+                                    break;
+                                };
+                                plan_transfer(
+                                    &**source,
+                                    &**destination,
+                                    from == to.up(),
+                                    into_shulker,
+                                    remaining,
+                                )
+                            }) else {
+                                break;
+                            };
+                            let ev = HOPPER_READ
+                                .scope(
+                                    false,
+                                    crate::plugin::emit(
+                                        crate::plugin::gameplay::InventoryMoveItemEvent {
+                                            source: from,
+                                            destination: to,
+                                            item: plan.stack.clone(),
+                                            amount: usize::from(plan.amount),
+                                            pushing: from == pos,
+                                            cancelled: false,
+                                        },
+                                    ),
+                                )
+                                .await;
+                            if ev.cancelled || ev.amount == 0 || ev.item != plan.stack {
+                                break;
+                            }
+                            let amount = ev.amount.min(usize::from(plan.amount)) as u8;
+                            let all = self.open_containers.read().await;
+                            let (Some(src), Some(dst)) = (all.get(&a), all.get(&b)) else {
+                                break;
+                            };
+                            if !src.is_location(from)
+                                || !dst.is_location(to)
+                                || !Arc::ptr_eq(&src.contents(), &left)
+                                || !Arc::ptr_eq(&dst.contents(), &right)
+                                || !self.hopper_active(from)
+                                || !self.hopper_active(to)
+                            {
+                                break;
+                            }
+                            let (Ok(mut source), Ok(mut destination)) =
+                                (left.try_lock(), right.try_lock())
+                            else {
+                                break;
+                            };
+                            if plan_transfer(
+                                &**source,
+                                &**destination,
+                                from == to.up(),
+                                into_shulker,
+                                remaining,
+                            )
+                            .as_ref()
+                                != Some(&plan)
+                            {
+                                break;
+                            }
+                            let reduced = amount < plan.amount;
+                            plan.apply(&mut **source, &mut **destination, amount);
+                            updates = Some([
+                                (
+                                    a,
+                                    src.all_player_ids(),
+                                    left.clone(),
+                                    src.get_location(),
+                                    src.second,
+                                ),
+                                (
+                                    b,
+                                    dst.all_player_ids(),
+                                    right.clone(),
+                                    dst.get_location(),
+                                    dst.second,
+                                ),
+                            ]);
+                            remaining -= usize::from(amount);
+                            if reduced {
+                                break;
+                            }
+                        }
+                        let Some(updates) = updates else {
+                            continue;
+                        };
+                        updates
                     }
-                    let reduced = amount < plan.amount;
-                    plan.apply(&mut **source, &mut **destination, amount);
-                    updates = Some([
-                        (
-                            a,
-                            src.all_player_ids(),
-                            left.clone(),
-                            src.get_location(),
-                            src.second,
-                        ),
-                        (
-                            b,
-                            dst.all_player_ids(),
-                            right.clone(),
-                            dst.get_location(),
-                            dst.second,
-                        ),
-                    ]);
-                    remaining -= usize::from(amount);
-                    if reduced {
-                        break;
-                    }
-                }
-                let Some(updates) = updates else {
-                    continue;
                 };
                 for (key, ids, menu, first, second) in updates {
                     for id in ids {
@@ -898,6 +1129,7 @@ impl World {
                     }
                 }
             }
+            drop(all_guard);
         }
     }
 }
