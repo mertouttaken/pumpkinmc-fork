@@ -635,6 +635,7 @@ impl Player {
                     false,
                     armor_breach,
                     Some(self.position()),
+                    0,
                 )
                 .await
         } else if armor_breach > 0
@@ -2255,7 +2256,7 @@ impl Player {
         piercing: bool,
         source: Option<Vector3<f64>>,
     ) -> bool {
-        self.take_hit_with_breach(amount, damage_type, piercing, 0, source)
+        self.take_hit_with_breach(amount, damage_type, piercing, 0, source, 0)
             .await
     }
 
@@ -2266,6 +2267,7 @@ impl Player {
         piercing: bool,
         breach: u8,
         source: Option<Vector3<f64>>,
+        shield_disable_ticks: u16,
     ) -> bool {
         if matches!(
             self.gamemode.load(),
@@ -2305,7 +2307,14 @@ impl Player {
             return false;
         }
         let Some(mitigated) = self
-            .mitigate_damage_with_breach(amount, damage_type, piercing, breach, source)
+            .mitigate_damage_with_breach(
+                amount,
+                damage_type,
+                piercing,
+                breach,
+                source,
+                shield_disable_ticks,
+            )
             .await
         else {
             return false;

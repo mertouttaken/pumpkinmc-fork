@@ -15,6 +15,8 @@ use super::{
 };
 
 mod drops;
+mod tadpole;
+pub(super) use tadpole::TADPOLE_TICKS;
 pub(crate) mod spawn_data;
 pub(crate) mod trades;
 pub mod villager;
@@ -265,6 +267,9 @@ impl EntityBase for MobEntity {
         {
             living.last_player_hit.store(None);
             living.looting.store(0, Relaxed);
+        }
+        if living.entity.entity_type == EntityType::TADPOLE && self.tadpole_tick().await {
+            return;
         }
         if living.entity.item_traits.get().is_some_and(|d| d.no_ai) {
             self.animal_tick().await;

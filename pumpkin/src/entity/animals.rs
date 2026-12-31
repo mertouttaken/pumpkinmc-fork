@@ -258,6 +258,29 @@ impl Player {
         if hand == 0 && held.is_none() && self.hand_stack(1).await.is_some() {
             return;
         }
+        if name == "tadpole"
+            && key == "slime_ball"
+            && let Some((slot, ref stack)) = held
+        {
+            let remaining = mob::TADPOLE_TICKS - animal.age.clamp(0, mob::TADPOLE_TICKS);
+            let registered = world
+                .entities
+                .read()
+                .await
+                .get(&e.entity_uuid)
+                .is_some_and(|entry| entry.get_entity().entity_id == id);
+            if remaining > 0
+                && registered
+                && m.living_entity.health.load() > 0.
+                && self.consume_one(slot, stack, None).await
+            {
+                animal.last = Some((self.entity_id(), tick));
+                animal.age = animal.age.max(0) + (remaining / 10).max(1);
+                drop(animal);
+                e.play_sound(Sound::EntityFrogEat).await;
+            }
+            return;
+        }
         if mob::spawn_data::aquatic(name)
             && key == "water_bucket"
             && matches!(
@@ -638,10 +661,7 @@ impl MobEntity {
         if a.hunting_cooldown > 0 {
             a.hunting_cooldown -= 1;
         }
-        if e.entity_type.resource_name == "tadpole" {
-            // Tadpole Age counts up. Metadata 16 is FromBucket, never a baby flag.
-            a.age = a.age.saturating_add(1);
-        } else if a.age != 0 {
+        if e.entity_type != EntityType::TADPOLE && a.age != 0 {
             a.age -= a.age.signum();
             if a.age == 0 {
                 e.send_meta_data(&[Metadata::new(16, MetaDataType::Boolean, false)])
@@ -765,7 +785,7 @@ impl MobEntity {
             self.navigator.lock().await.cancel();
             return;
         }
-        if a.ai_ticks % 10 == 1 && animal_kind(name) {
+        if a.ai_ticks % 10 == 1 && (animal_kind(name) || name == "tadpole") {
             a.interest = None;
             let mut players: Vec<_> = world
                 .get_nearby_players(pos, 10.)
@@ -784,6 +804,7 @@ impl MobEntity {
                     if let Some((_, stack)) = player.hand_stack(hand).await {
                         let key = stack.item.registry_key;
                         if food(name, key)
+                            || matches!(name, "tadpole" | "frog") && key == "slime_ball"
                             || name == "pig" && key == "carrot_on_a_stick"
                             || name == "strider"
                                 && matches!(key, "warped_fungus" | "warped_fungus_on_a_stick")

@@ -105,6 +105,7 @@ impl World {
                         | "allay"
                         | "piglin"
                         | "end_crystal"
+                        | "tadpole"
                         | "zombified_piglin"
                         | "villager"
                         | "witch"
@@ -213,6 +214,7 @@ impl World {
                             | "allay"
                             | "piglin"
                             | "end_crystal"
+                            | "tadpole"
                             | "zombified_piglin"
                             | "villager"
                             | "witch"
@@ -381,7 +383,16 @@ impl MobEntity {
                 );
             }
             if let Some(v) = data.variant {
-                meta(&mut buf, 17, MetaDataType::Integer, VarInt(v));
+                meta(
+                    &mut buf,
+                    17,
+                    if n == "frog" {
+                        MetaDataType::FrogVariant
+                    } else {
+                        MetaDataType::Integer
+                    },
+                    VarInt(v),
+                );
             }
         }
         if a.age < 0 && n != "tadpole" {

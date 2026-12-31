@@ -31,6 +31,12 @@ struct Focus {
     warden_anger: std::collections::HashMap<uuid::Uuid, u8>,
     warden_last_pos: std::collections::HashMap<uuid::Uuid, Vector3<f64>>,
     warden_investigate: Option<Vector3<f64>>,
+    warden_charge: u8,
+    warden_recovery: u8,
+    warden_last_hit: Option<(i32, u32)>,
+    warden_listen: u8,
+    warden_search: u8,
+    warden_display: u8,
 }
 
 pub struct TargetGoal {
@@ -156,6 +162,11 @@ pub(crate) fn segment_entry(a: Vector3<f64>, b: Vector3<f64>, bounds: &BoundingB
 }
 
 pub(crate) async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bool {
+    clear_segment(world, a, b, false).await
+}
+
+async fn clear_segment(world: &World, a: Vector3<f64>, b: Vector3<f64>, vibration: bool) -> bool {
+    use pumpkin_data::tag::Tagable;
     // Traverse only voxels crossed by the sight line. Include fences below each voxel.
     let d = b.sub(&a);
     let mut cell = [a.x.floor() as i32, a.y.floor() as i32, a.z.floor() as i32];
@@ -172,7 +183,7 @@ pub(crate) async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> 
     }
     loop {
         for y in [cell[1], cell[1] - 1] {
-            if y < -64 {
+            if y < -64 || vibration && y != cell[1] {
                 continue;
             }
             let pos = BlockPos::new(cell[0], y, cell[2]);
@@ -180,6 +191,14 @@ pub(crate) async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> 
                 return false;
             };
             if state == 0 {
+                continue;
+            }
+            if vibration {
+                if pumpkin_data::block::Block::from_state_id(state).is_some_and(|b| {
+                    b.is_tagged_with("minecraft:occludes_vibration_signals") == Some(true)
+                }) {
+                    return false;
+                }
                 continue;
             }
             let base = BoundingBox::from_block_raw(&pos);
@@ -208,6 +227,23 @@ pub(crate) async fn visible(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> 
     true
 }
 
+async fn vibration_reaches(world: &World, eye: Vector3<f64>, at: Vector3<f64>) -> bool {
+    use pumpkin_data::tag::Tagable;
+    let feet = BlockPos::new(
+        at.x.floor() as i32,
+        (at.y - 0.01).floor() as i32,
+        at.z.floor() as i32,
+    );
+    let Some(floor) = crate::entity::ai::path::loaded_state(world, feet)
+        .await
+        .and_then(pumpkin_data::block::Block::from_state_id)
+    else {
+        return false;
+    };
+    floor.is_tagged_with("minecraft:dampens_vibrations") != Some(true)
+        && clear_segment(world, eye, at.add_raw(0., 0.1, 0.), true).await
+}
+
 #[async_trait]
 impl Goal for TargetGoal {
     async fn can_start(&self, mob: &MobEntity) -> bool {
@@ -218,7 +254,12 @@ impl Goal for TargetGoal {
         if self.can_start(mob).await {
             return true;
         }
-        *self.focus.lock().await = Focus::default();
+        let previous = std::mem::take(&mut *self.focus.lock().await);
+        if previous.warden_display != 0 {
+            mob.get_entity()
+                .send_meta_data(&[Metadata::new(16, MetaDataType::Integer, VarInt(0))])
+                .await;
+        }
         mob.navigator.lock().await.cancel();
         if mob.fuse.swap(0, Relaxed) > 0 && mob.get_entity().entity_type == EntityType::CREEPER {
             mob.get_entity()
@@ -262,6 +303,52 @@ impl Goal for TargetGoal {
                 .await;
         }
         focus.ticks = focus.ticks.wrapping_add(1);
+        // These abilities must run before the idle target-acquisition throttle.
+        if name == "wither" && focus.ticks % 20 == 0 {
+            let max = attacker.entity_type.max_health.unwrap_or(300.);
+            let hp = mob.living_entity.health.load();
+            if hp > 0. && hp < max {
+                mob.living_entity.set_health((hp + 1.).min(max)).await;
+            }
+        }
+        if name == "witch" && focus.ticks % 50 == 0 {
+            let hp = mob.living_entity.health.load();
+            if hp > 0. && hp < 13. {
+                mob.living_entity.set_health((hp + 6.).min(26.)).await;
+                attacker.play_sound(Sound::EntityWitchDrink).await;
+            }
+        }
+        if name == "enderman"
+            && ai_cfg.enderman_teleport
+            && focus.ticks % 10 == 1
+            && crate::entity::ai::path::loaded_state(&world, attacker.block_pos.load())
+                .await
+                .and_then(pumpkin_data::block::Block::from_state_id)
+                .is_some_and(|b| b.name == "water")
+        {
+            teleport_enderman(&world, attacker, pos).await;
+            return;
+        }
+        if name == "warden" {
+            focus.warden_recovery = focus.warden_recovery.saturating_sub(1);
+            focus.warden_listen = focus.warden_listen.saturating_sub(1);
+            focus.warden_search = focus.warden_search.saturating_sub(1);
+            if focus.warden_search == 0
+                && focus.warden_investigate.take().is_some()
+                && focus.id.is_none()
+            {
+                mob.navigator.lock().await.cancel();
+            }
+            if focus.ticks % 120 == 1 {
+                for nearby in world.get_nearby_players(pos, 20.).await.into_values() {
+                    if eligible(&nearby) && !nearby.abilities.lock().await.invulnerable {
+                        nearby
+                            .receive_effect(EffectType::Darkness, 260, 0, 1.)
+                            .await;
+                    }
+                }
+            }
+        }
         // Idle acquisition runs on ticks 1, 11, ... . Decay must also run on tick 20.
         if name == "warden" && focus.ticks % 20 == 0 {
             focus.warden_anger.retain(|_, v| {
@@ -288,35 +375,61 @@ impl Goal for TargetGoal {
             mob.living_entity.player_hit_ticks.load(Relaxed) > 0
                 && mob.living_entity.last_player_hit.load() == Some(p.entity_id())
         };
-        // Warden sound/vibration anger system (0-150 anger per player)
         if name == "warden" {
-            focus
-                .warden_last_pos
-                .retain(|id, _| candidates.iter().any(|p| p.gameprofile.id == *id));
-            for p in &candidates {
-                let pid = p.gameprofile.id;
-                let p_pos = p.position();
-                let pe = p.get_entity();
-                let dist_sq = pos.squared_distance_to_vec(p_pos);
-                let prev = focus.warden_last_pos.insert(pid, p_pos);
-                let moved_sq = prev.map_or(0.0, |old| old.squared_distance_to_vec(p_pos));
-                let sneaking = pe.sneaking.load(Relaxed);
-                let sprinting = pe.sprinting.load(Relaxed);
-                let airborne = !pe.on_ground.load(Relaxed);
-                let vibrated = dist_sq <= 256.0
-                    && ((!sneaking && (moved_sq > 0.04 || airborne))
-                        || sprinting
-                        || dist_sq <= 2.25
-                        || provoked_by(p));
-                if vibrated && focus.ticks % 10 == 1 {
+            let remaining = u32::from(mob.living_entity.player_hit_ticks.load(Relaxed));
+            let hit = mob
+                .living_entity
+                .last_player_hit
+                .load()
+                .filter(|_| remaining > 0);
+            let fresh = hit.filter(|&id| {
+                focus
+                    .warden_last_hit
+                    .is_none_or(|(old, t)| old != id || remaining > t)
+            });
+            focus.warden_last_hit = hit.map(|id| (id, remaining));
+            let sample = focus.ticks % 10 == 1;
+            if sample || fresh.is_some() {
+                let mut positions = std::collections::HashMap::with_capacity(candidates.len());
+                let mut heard = None;
+                for p in &candidates {
+                    let pid = p.gameprofile.id;
+                    let at = p.position();
+                    let pe = p.get_entity();
+                    let d = pos.squared_distance_to_vec(at);
+                    let moved = focus
+                        .warden_last_pos
+                        .get(&pid)
+                        .is_some_and(|old| old.squared_distance_to_vec(at) > 0.04);
+                    positions.insert(pid, at);
+                    let struck = fresh == Some(p.entity_id());
+                    let vibrated = sample
+                        && focus.warden_listen == 0
+                        && d <= 256.
+                        && (d <= 2.25 || (!pe.sneaking.load(Relaxed) && moved));
+                    if (struck
+                        || (vibrated
+                            && heard.is_none()
+                            && vibration_reaches(&world, eye, at).await))
+                        && !p.abilities.lock().await.invulnerable
+                    {
+                        heard = Some((pid, at, struck));
+                    }
+                }
+                if sample {
+                    focus.warden_last_pos = positions;
+                }
+                if let Some((pid, at, struck)) = heard {
                     let entry = focus.warden_anger.entry(pid).or_insert(0);
                     let was_angry = *entry >= 80;
-                    *entry = entry.saturating_add(35).min(150);
-                    let new_anger = *entry;
-                    focus.warden_investigate = Some(p_pos);
-                    if !was_angry && new_anger >= 80 {
+                    *entry = entry.saturating_add(if struck { 100 } else { 35 }).min(150);
+                    let anger = *entry;
+                    focus.warden_investigate = Some(at);
+                    focus.warden_search = 100;
+                    focus.warden_listen = 40;
+                    if !was_angry && anger >= 80 {
                         attacker.play_sound(Sound::EntityWardenRoar).await;
-                    } else if new_anger >= 40 {
+                    } else if anger >= 40 {
                         attacker.play_sound(Sound::EntityWardenListeningAngry).await;
                     } else {
                         attacker.play_sound(Sound::EntityWardenListening).await;
@@ -325,6 +438,24 @@ impl Goal for TargetGoal {
             }
         }
 
+        if name == "warden" {
+            let anger = focus
+                .warden_anger
+                .values()
+                .copied()
+                .max()
+                .unwrap_or_default();
+            if anger != focus.warden_display {
+                focus.warden_display = anger;
+                attacker
+                    .send_meta_data(&[Metadata::new(
+                        16,
+                        MetaDataType::Integer,
+                        VarInt(i32::from(anger)),
+                    )])
+                    .await;
+            }
+        }
         let mut selected = None;
         for p in candidates {
             let tracking = focus.id == Some(p.gameprofile.id);
@@ -388,6 +519,10 @@ impl Goal for TargetGoal {
             } else {
                 focus.lost += 1;
             }
+            if !tracking && name == "warden" {
+                focus.warden_recovery = focus.warden_recovery.max(40);
+                focus.warden_charge = 0;
+            }
             if !tracking && ranged {
                 self.cooldown.store(20, Relaxed);
             }
@@ -422,6 +557,7 @@ impl Goal for TargetGoal {
             }
         }
         let Some((target, dist, seen)) = selected else {
+            focus.warden_charge = 0;
             if focus.id.take().is_some() {
                 mob.navigator.lock().await.cancel();
             }
@@ -533,15 +669,8 @@ impl Goal for TargetGoal {
         }
         drop(navigator);
 
-        // Enderman teleportation (water avoidance & combat flank)
-        if ai_cfg.enderman_teleport && name == "enderman" {
-            let in_water = world
-                .get_block(&attacker.block_pos.load())
-                .await
-                .is_ok_and(|b| b.name == "water");
-            if in_water || (focus.ticks % 70 == 0 && dist > 16.0) {
-                teleport_enderman(&world, attacker, dest).await;
-            }
+        if ai_cfg.enderman_teleport && name == "enderman" && focus.ticks % 70 == 0 && dist > 16. {
+            teleport_enderman(&world, attacker, dest).await;
         }
 
         // Spider leaping pounce
@@ -560,56 +689,83 @@ impl Goal for TargetGoal {
                 .await;
         }
 
-        // Warden Darkness pulse & Sonic Boom (penetrates walls!)
-        if ai_cfg.warden_sonic_boom && name == "warden" {
-            if focus.ticks % 120 == 1 {
-                for nearby in world.get_nearby_players(pos, 20.0).await.into_values() {
-                    if eligible(&nearby) {
-                        nearby
-                            .receive_effect(EffectType::Darkness, 260, 0, 1.0)
+        if name == "warden" {
+            let delta = dest.sub(&pos);
+            let in_range = delta.x * delta.x + delta.z * delta.z <= 225. && delta.y.abs() <= 20.;
+            let reach = 1.1
+                + f64::from(
+                    attacker.bounding_box_size.load().width + victim.bounding_box_size.load().width,
+                ) * 0.5;
+            let melee = dist <= reach * reach
+                && visible(
+                    &world,
+                    eye,
+                    dest.add_raw(0., f64::from(victim.standing_eye_height), 0.),
+                )
+                .await;
+            if !ai_cfg.warden_sonic_boom || !in_range || !eligible(&target) {
+                if focus.warden_charge != 0 {
+                    focus.warden_charge = 0;
+                    focus.warden_recovery = 40;
+                }
+            } else if focus.warden_charge > 0 {
+                focus.warden_charge -= 1;
+                if focus.warden_charge == 0 {
+                    focus.warden_recovery = 66;
+                    self.cooldown.store(27, Relaxed);
+                    attacker.play_sound(Sound::EntityWardenSonicBoom).await;
+                    let start = pos.add_raw(0., 1.6, 0.);
+                    let ray = dest
+                        .add_raw(0., f64::from(victim.standing_eye_height), 0.)
+                        .sub(&start);
+                    let direction = ray * (1. / ray.length().max(0.001));
+                    let steps = (ray.length().ceil() as u32).clamp(1, 27);
+                    // Resolve local viewers once, not once per particle across the whole world.
+                    let viewers = world.get_nearby_players(pos, 48.).await;
+                    for step in 1..=steps {
+                        let point = start.add(&(direction * f64::from(step)));
+                        for viewer in viewers.values() {
+                            viewer
+                                .spawn_particle(
+                                    point,
+                                    Vector3::new(0., 0., 0.),
+                                    0.,
+                                    1,
+                                    pumpkin_data::particle::Particle::SonicBoom,
+                                )
+                                .await;
+                        }
+                    }
+                    if target
+                        .damage(scaled_damage(10., &diff), DamageType::SONIC_BOOM)
+                        .await
+                        && target.living_entity.health.load() > 0.
+                    {
+                        let velocity = victim
+                            .velocity
+                            .load()
+                            .add(&direction.multiply(2.5, 0.5, 2.5));
+                        world
+                            .broadcast_packet_all(&CEntityVelocity::new(
+                                victim.entity_id.into(),
+                                velocity,
+                            ))
                             .await;
                     }
                 }
+                return;
+            } else if !melee && focus.warden_recovery == 0 && self.cooldown.load(Relaxed) <= 1 {
+                focus.warden_charge = 34;
+                attacker.play_sound(Sound::EntityWardenSonicCharge).await;
+                return;
             }
-            if dist > 16.0 && dist <= 225.0 && self.cooldown.load(Relaxed) <= 1 && eligible(&target)
-            {
-                self.cooldown.store(60, Relaxed);
-                attacker.play_sound(Sound::EntityWardenSonicBoom).await;
-                if target
-                    .damage(scaled_damage(10.0, &diff), DamageType::SONIC_BOOM)
-                    .await
-                    && target.living_entity.health.load() > 0.0
-                {
-                    let saved = victim.velocity.load();
-                    victim.knockback(1.2, pos.x - dest.x, pos.z - dest.z);
-                    let velocity = victim.velocity.swap(saved);
-                    world
-                        .broadcast_packet_all(&CEntityVelocity::new(
-                            victim.entity_id.into(),
-                            velocity,
-                        ))
-                        .await;
-                }
+            if !melee {
                 return;
             }
         }
 
-        // Wither passive regeneration
-        if name == "wither" && focus.ticks % 20 == 0 {
-            let max_hp = attacker.entity_type.max_health.unwrap_or(300.0);
-            let hp = mob.living_entity.health.load();
-            if hp > 0.0 && hp < max_hp {
-                mob.living_entity.set_health((hp + 1.0).min(max_hp)).await;
-            }
-        }
-
-        // Witch self-healing & splash potion attacks
+        // Witch splash potion attacks
         if name == "witch" {
-            let hp = mob.living_entity.health.load();
-            if hp > 0.0 && hp < 13.0 && focus.ticks % 50 == 0 {
-                mob.living_entity.set_health((hp + 6.0).min(26.0)).await;
-                attacker.play_sound(Sound::EntityWitchDrink).await;
-            }
             if seen && dist <= 144.0 && self.cooldown.load(Relaxed) <= 1 && eligible(&target) {
                 self.cooldown.store(60, Relaxed);
                 attacker.play_sound(Sound::EntityWitchThrow).await;
@@ -713,7 +869,12 @@ impl Goal for TargetGoal {
         if dist > reach * reach {
             return;
         }
-        self.cooldown.store(20, Relaxed);
+        if name == "warden" {
+            self.cooldown.store(37, Relaxed);
+            focus.warden_recovery = 40;
+        } else {
+            self.cooldown.store(20, Relaxed);
+        }
         let base = match name {
             "warden" => 30.,
             "ender_dragon" => 10.,
@@ -733,16 +894,17 @@ impl Goal for TargetGoal {
                 Animation::SwingMainArm as u8,
             ))
             .await;
-        if target
-            .take_hit(
+        let hit = target
+            .take_hit_with_breach(
                 scaled_damage(base, &diff),
                 DamageType::MOB_ATTACK,
                 false,
+                0,
                 Some(attacker.pos.load()),
+                if name == "warden" { 100 } else { 0 },
             )
-            .await
-            && target.living_entity.health.load() > 0.0
-        {
+            .await;
+        if hit && target.living_entity.health.load() > 0. {
             target.thorns(mob).await;
             match name {
                 "cave_spider" => {
@@ -818,6 +980,7 @@ async fn teleport_enderman(world: &World, attacker: &crate::entity::Entity, arou
                 && feet == 0
                 && head == 0
                 && top == 0
+                && world.worldborder.lock().await.contains_block(&p)
             {
                 attacker.play_sound(Sound::EntityEndermanTeleport).await;
                 attacker

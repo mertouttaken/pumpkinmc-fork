@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.6 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.7 implemented pending gameplay verification |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -50,7 +50,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 
 - [x] 15.5 Add villager reputation sharing and negative price adjustments. Review biome-dependent trades.
 - [x] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
-- [ ] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
+- [x] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
 - [ ] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
 - [ ] 15.9 Refine spawn habitat, regional difficulty, iron golem placement and irrigation near unloaded chunks.
 
@@ -145,6 +145,27 @@ Both hands and dispensers share the same growth planner. It checks the origin, b
 **Limits.** Tree and mushroom shapes, decoration frequencies, biome flower palettes and moss patches are approximations. This pass does not implement every world-generation feature, underwater coral gardens, glow lichen spreading or pitcher crop growth.
 
 **Owner verification pending.** Try a hand and a dispenser on the same targets. Obstruct a branch, grow a 2×2 spruce across a chunk edge and check that a rejected tree leaves all four saplings. Compare grass across a gap, moss on stone versus planks, hanging mangrove shoots, full pink petals, sea pickles on live coral and each fungus on matching and mismatched nylium.
+
+#### 15.7 — Tadpole metamorphosis and special mob behavior
+
+**Tadpoles.** After 24,000 active ticks, replace the tadpole with a persistent adult frog. Slime balls reduce the remaining time by ten percent, with a minimum of one tick. Tadpoles and frogs follow players holding slime balls. Store age even for tadpoles without bucket data. Use the warm and cold biome tags at conversion, with temperate as the fallback. Metadata slot 16 stays the tadpole bucket flag. A frog sends its own variant in slot 17 when tracked.
+
+**Warden.** Darkness pulses every 120 active goal ticks for 260 ticks within 20 blocks, independent of combat targeting and the sonic boom toggle. Movement samples check sneaking, dampening surfaces and wool occlusion. An accepted vibration adds 35 anger and starts a 40-tick listening cooldown. A fresh player hit adds 100 anger. Cap anger at 150, decay one point per second and sync the highest value to viewers. The investigation target expires after 100 ticks.
+
+A melee strike requires sight, has a 36-tick interval and disables a blocking shield for 100 ticks. The sonic attack charges for 34 ticks within 15 horizontal and 20 vertical blocks. Losing the target or leaving range cancels the charge. The attack crosses walls, bypasses armor, shield and protection enchantments and retains Resistance. Only nearby viewers receive beam particles.
+
+**Source review**
+
+| Severity | Risk | Change |
+| --- | --- | --- |
+| HIGH | Bucket capture and metamorphosis could both claim a mature tadpole. | Recheck identity, age, health, chunk and admission limits during a single registry replacement. Never wait for an animal lock inside that write lock. Retry a blocked conversion on a later tick. |
+| MEDIUM | Hit credit persists across multiple movement samples. A single attack could generate repeated anger. | Track the last attacker and remaining hit timer. Separate impact credit from movement. |
+| MEDIUM | Idle targeting skipped Darkness, Wither regeneration, witch healing and Enderman water avoidance. | Run these checks before acquisition throttling. Use loaded water cells and border-checked teleport destinations. |
+| MEDIUM | A blind target lock could permit a normal strike through a wall. Protection reduced sonic damage. | Check melee sight separately and apply the sonic bypass from the project damage tags. |
+
+**Limits.** Vibration sensing samples nearby players and does not reproduce the complete game-event, scent, projectile, burrowing or non-player target system. The conversion uses a new entity identity. A missing biome override uses temperate. Region and inventory saves remain separate transactions.
+
+**Owner verification pending.** Capture and release a nearly mature tadpole, feed it, observe the variant in warm and cold sections and reconnect after saving. Try simultaneous capture at maturity and a full chunk. Compare walking, sneaking, wool floors and a wool wall. Check idle Darkness with sonic attacks disabled, a blocked melee hit, charge cancellation and a through-wall sonic hit. Observe an injured idle Wither and witch and a submerged idle Enderman.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 
@@ -327,7 +348,7 @@ The broader inventory and chunk audits remain open. Direct player use of vehicle
 | MEDIUM | Command minecart edits and replay used metadata slot 23. Use slot 14 for 1.21.4, replay on initial tracking and revalidate identity before storing edits. |
 | LOW | The projectile release path kept an unnecessary mutable binding. Removed it and aligned the scope notes with the implementation. |
 
-**Limits and checks.** The NBT reader accepts up to 64 levels and 262,144 tags per compound. Vanilla files are limited to 4 MiB compressed and 16 MiB inflated. Failed imports retry on a later load. The storage API does not add a player command. Supported entity payloads are restricted to validated fields and simple styled names. Tadpole age tracking does not implement metamorphosis. Lighting is a bounded local approximation. Entity bounds represent a snapshot during the movement update. Source and compilation checks do not measure TPS or replace gameplay and restart verification.
+**Limits and checks.** The NBT reader accepts up to 64 levels and 262,144 tags per compound. Vanilla files are limited to 4 MiB compressed and 16 MiB inflated. Failed imports retry on a later load. The storage API does not add a player command. Supported entity payloads are restricted to validated fields and simple styled names. Phase 15.7 adds metamorphosis to the existing bucket age tracking. Lighting is a bounded local approximation. Entity bounds represent a snapshot during the movement update. Source and compilation checks do not measure TPS or replace gameplay and restart verification.
 
 - Reconciled Phase 10's earlier note on spawn-egg and bucket NBT with Phase 14.10: supported entity traits and names now apply on both dispenser and hand paths, while unsupported entity payloads keep the egg or bucket intact instead of stripping data or ejecting custom eggs onto hazards.
 - Synchronized `docs/missing-vanilla-1.21.4.md`, `memory.md`, `README.md` and `docs/settings-1.21.4.md` through Phase 14.

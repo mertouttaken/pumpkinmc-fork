@@ -55,6 +55,7 @@ impl SpawnTraits {
         }
         match (n, self.variant) {
             (_, None) => true,
+            ("frog", Some(v)) => (0..=2).contains(&v),
             ("axolotl", Some(v)) => (0..=4).contains(&v),
             ("tropical_fish", Some(v)) => {
                 let [size, pattern, body, accent] = v.to_le_bytes();

@@ -636,7 +636,7 @@ impl Player {
         piercing: bool,
         source: Option<pumpkin_util::math::vector3::Vector3<f64>>,
     ) -> Option<f32> {
-        self.mitigate_damage_with_breach(amount, damage_type, piercing, 0, source)
+        self.mitigate_damage_with_breach(amount, damage_type, piercing, 0, source, 0)
             .await
     }
 
@@ -647,6 +647,7 @@ impl Player {
         piercing: bool,
         breach: u8,
         source: Option<pumpkin_util::math::vector3::Vector3<f64>>,
+        shield_disable_ticks: u16,
     ) -> Option<f32> {
         let cfg = &pumpkin_config::advanced_config().survival;
 
@@ -682,6 +683,9 @@ impl Player {
             world
                 .send_entity_status(&self.living_entity.entity, EntityStatus::BlockWithShield)
                 .await;
+            if shield_disable_ticks > 0 {
+                self.disable_shield(shield_disable_ticks).await;
+            }
             return None;
         }
 
@@ -703,7 +707,10 @@ impl Player {
                 tough += t;
                 if !matches!(
                     damage_type,
-                    DamageType::OUT_OF_WORLD | DamageType::GENERIC_KILL | DamageType::STARVE
+                    DamageType::OUT_OF_WORLD
+                        | DamageType::GENERIC_KILL
+                        | DamageType::STARVE
+                        | DamageType::SONIC_BOOM
                 ) {
                     epf += u32::from(super::enchanting::level(stack, "protection"));
                     if matches!(damage_type, DamageType::FALL | DamageType::ENDER_PEARL) {
