@@ -2,7 +2,7 @@ use super::{Profession, VillagerManager, VillagerRecord, World};
 use crate::entity::{ai::goal::target_goal::visible, living::LivingEntity};
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use rand::seq::{IteratorRandom, SliceRandom};
+use rand::{Rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -48,21 +48,37 @@ type Report = (Uuid, News, u8);
 impl VillagerRecord {
     // Permanent cure credit stays with the original villager.
     fn reports(&self) -> Vec<Report> {
-        let personal = self.gossip.iter().flat_map(|(&id, g)| {
-            [
-                (id, News::Cure, g.positive.saturating_sub(5)),
-                (id, News::Hit, g.hurt.saturating_sub(20)),
-                (id, News::Kill, g.killed.saturating_sub(10)),
-            ]
-        });
-        let trading = self
-            .trading
-            .iter()
-            .map(|(&id, v)| (id, News::Trade, v.saturating_sub(20)));
-        personal
-            .chain(trading)
-            .filter(|r| r.2 >= 2)
-            .choose_multiple(&mut rand::thread_rng(), 10)
+        // Sample with replacement by absolute reputation before transfer losses.
+        // Repeated picks of the same entry only transfer it once.
+        let mut total = 0u64;
+        let mut entries = Vec::new();
+        let mut add = |id, kind, value: u8, weight: u64, loss: u8| {
+            if value >= 2 {
+                total += u64::from(value) * weight;
+                entries.push((total, (id, kind, value.saturating_sub(loss))));
+            }
+        };
+        for (&id, g) in &self.gossip {
+            add(id, News::Cure, g.positive, 1, 5);
+            add(id, News::Hit, g.hurt, 1, 20);
+            add(id, News::Kill, g.killed, 5, 10);
+        }
+        for (&id, &value) in &self.trading {
+            add(id, News::Trade, value, 1, 20);
+        }
+        if total == 0 {
+            return vec![];
+        }
+        let mut selected = Vec::with_capacity(10);
+        let mut rng = rand::thread_rng();
+        for _ in 0..10 {
+            let pick = rng.gen_range(0..total);
+            let index = entries.partition_point(|(end, _)| *end <= pick);
+            if entries[index].1.2 >= 2 && !selected.contains(&index) {
+                selected.push(index);
+            }
+        }
+        selected.into_iter().map(|i| entries[i].1).collect()
     }
     fn hear(&mut self, (player, kind, value): Report) -> bool {
         let slot = match kind {
@@ -195,10 +211,17 @@ impl World {
             .collect()
     }
 
-    pub(super) async fn tick_reputation(&self, age: i64) {
+    pub(super) async fn tick_reputation(&self, age: i64, day_time: i64) {
         let mut pairs = Vec::new();
-        if age % 1200 == 0 {
+        let hour = day_time.rem_euclid(24000);
+        // Adults socialize while idle or meeting, never during work or rest.
+        if age % 1200 == 0 && (hour < 2000 || (9000..12000).contains(&hour)) {
             let mut villagers = self.social_villagers().await;
+            // Skip children and busy mobs without waiting on other interactions.
+            villagers.retain(|(v, _)| {
+                v.mob()
+                    .is_some_and(|mob| mob.animal.try_lock().is_ok_and(|a| a.age >= 0))
+            });
             villagers.shuffle(&mut rand::thread_rng());
             // One waiting candidate per cell bounds work even in dense trading halls.
             let mut waiting: HashMap<[i32; 3], (Villager, Vector3<f64>)> = HashMap::new();

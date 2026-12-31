@@ -52,6 +52,8 @@ struct Saved {
     variant: bool,
     #[serde(default)]
     from_spawner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    villager_origin: Option<mob::villager::VillagerBiome>,
     #[serde(default)]
     timer: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +142,7 @@ impl World {
                     data.hunting_cooldown = a.hunting_cooldown;
                     data
                 }),
+                villager_origin: e.villager_origin.get().copied(),
                 from_spawner: m.from_spawner.load(std::sync::atomic::Ordering::Relaxed),
                 variant: m.special.variant.load(std::sync::atomic::Ordering::Relaxed),
                 timer: m.special.timer.load(std::sync::atomic::Ordering::Relaxed),
@@ -223,6 +226,11 @@ impl World {
             }
             let [x, y, z] = s.pos;
             let entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
+            if matches!(n, "villager" | "zombie_villager")
+                && let Some(origin) = s.villager_origin
+            {
+                let _ = entity.villager_origin.set(origin);
+            }
             if let Some(data) = s.item_traits {
                 entity
                     .invulnerable

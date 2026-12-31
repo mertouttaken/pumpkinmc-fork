@@ -334,14 +334,19 @@ pub(crate) fn fishing_loot(mut s: ItemStack) -> ItemStack {
     }
     s
 }
-pub(crate) fn librarian_book(seed: u64) -> (ItemStack, ItemStack) {
+pub(crate) fn librarian_book(
+    seed: u64,
+    regional: Option<(&str, Option<u8>)>,
+) -> (ItemStack, ItemStack) {
     let mut rng = StdRng::seed_from_u64(seed);
     let keys = super::TAGS["enchantment"]["minecraft:tradeable"]
         .as_array()
         .unwrap();
-    let name = keys[rng.gen_range(0..keys.len())].as_str().unwrap();
+    let (name, fixed) =
+        regional.unwrap_or_else(|| (keys[rng.gen_range(0..keys.len())].as_str().unwrap(), None));
     let id = SYNCED_REGISTRIES.enchantment.get_index_of(name).unwrap();
-    let level = rng.gen_range(1..=RULES[name]["max_level"].as_u64().unwrap() as u8);
+    let level = fixed
+        .unwrap_or_else(|| rng.gen_range(1..=RULES[name]["max_level"].as_u64().unwrap() as u8));
     let mut price = 2 + 3 * level + rng.gen_range(0..5 + 10 * level);
     if tagged("enchantment", "#minecraft:double_trade_price", name) {
         price *= 2;

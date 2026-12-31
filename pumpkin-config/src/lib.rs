@@ -730,6 +730,8 @@ pub struct MobAiConfig {
     pub warden_sonic_boom: bool,
     /// Enable workstation-based Villager professions and XP trade leveling.
     pub villager_professions_and_leveling: bool,
+    /// Enable experimental biome-specific librarian and armorer offers.
+    pub villager_trade_rebalance: bool,
     /// Maximum uses per villager trade offer before locking (1-64).
     pub villager_trade_limit: i32,
 }
@@ -749,6 +751,7 @@ impl Default for MobAiConfig {
             boss_ai_enabled: true,
             warden_sonic_boom: true,
             villager_professions_and_leveling: true,
+            villager_trade_rebalance: false,
             villager_trade_limit: 16,
         }
     }

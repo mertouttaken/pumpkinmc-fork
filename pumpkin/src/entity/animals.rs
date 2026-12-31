@@ -169,7 +169,9 @@ impl Player {
             let pos = e.pos.load();
             let cured = super::mob::from_type(EntityType::VILLAGER, pos, &world).await;
             let cured_uuid = cured.get_entity().entity_uuid;
-            let biome = world.villager_biome_at(e.block_pos.load()).await;
+            let biome = world.villager_origin(e).await;
+            let _ = cured.get_entity().villager_origin.set(biome);
+            let job = super::mob::villager::workstation(&world, e.block_pos.load()).await;
             if let Some(villager) = cured.mob() {
                 villager
                     .from_spawner
@@ -198,7 +200,7 @@ impl Player {
                     || entities.contains_key(&cured_uuid)
                     || e.chunk_pos.load() != cured.get_entity().chunk_pos.load()
                     || !crate::world::World::can_admit(&entities, cured.as_ref(), Some(id))
-                    || !trades.register_cure(cured_uuid, self.gameprofile.id, biome)
+                    || !trades.register_cure(cured_uuid, self.gameprofile.id, biome, job)
                 {
                     return;
                 }

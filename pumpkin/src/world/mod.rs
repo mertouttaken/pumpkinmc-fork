@@ -2275,6 +2275,12 @@ impl World {
         if base.entity_type.resource_name == "phantom" {
             return false;
         }
+        if matches!(
+            base.entity_type.resource_name,
+            "villager" | "zombie_villager"
+        ) {
+            self.villager_origin(base).await;
+        }
         if self.merge_drop(entity.as_ref()).await {
             return true;
         }

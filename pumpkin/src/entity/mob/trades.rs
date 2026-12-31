@@ -1,6 +1,6 @@
 //! Skyblock trade pools for Java 1.21.4. Structure maps need a destination and
 //! are intentionally absent. Each level draws without replacement.
-use super::villager::Profession;
+use super::villager::{Profession, VillagerBiome};
 use crate::entity::enchanting;
 use pumpkin_data::{entity::EffectType, item::Item};
 use pumpkin_world::item::ItemStack;
@@ -11,6 +11,8 @@ use uuid::Uuid;
 enum Modifier {
     Plain,
     Book,
+    RegionalBook(&'static str, Option<u8>),
+    Fixed(&'static str),
     Enchanted,
     Dyed,
     Stew(usize),
@@ -516,8 +518,16 @@ fn make(row: &Row, seed: u64, demand: i32) -> Option<Trade> {
     let mut result = ItemStack::new(amount, Item::from_registry_key(reward)?);
     match modifier {
         Modifier::Plain => {}
-        Modifier::Book => {
-            let (payment, book) = enchanting::librarian_book(seed);
+        Modifier::Fixed(name) => {
+            enchanting::apply_command_enchantment(&mut result, name, 1).ok()?
+        }
+        Modifier::Book | Modifier::RegionalBook(..) => {
+            let regional = if let Modifier::RegionalBook(key, level) = modifier {
+                Some((key, level))
+            } else {
+                None
+            };
+            let (payment, book) = enchanting::librarian_book(seed, regional);
             base = payment.item_count;
             result = book;
         }
@@ -582,23 +592,145 @@ fn make(row: &Row, seed: u64, demand: i32) -> Option<Trade> {
 }
 
 impl Profession {
-    pub(crate) fn offers(self, level: u8, id: Uuid, demand: &[i32]) -> Vec<Trade> {
+    pub(crate) fn offers(
+        self,
+        level: u8,
+        id: Uuid,
+        demand: &[i32],
+        origin: Option<VillagerBiome>,
+    ) -> Vec<Trade> {
         let (hi, lo) = id.as_u64_pair();
         let mut offers = Vec::new();
+        let regional = origin.filter(|_| {
+            pumpkin_config::advanced_config()
+                .mob_ai
+                .villager_trade_rebalance
+        });
         for tier in 1..=level.min(5) {
             let mut rng = StdRng::seed_from_u64(hi.rotate_left(17) ^ lo ^ u64::from(tier));
-            let pool = rows(self, tier);
+            let armor;
+            let pool = if self == Profession::Armorer
+                && let Some(biome) = regional
+            {
+                armor = regional_armor(biome, tier);
+                &armor[..]
+            } else {
+                rows(self, tier)
+            };
             let selected = pool.choose_multiple(&mut rng, 2).collect::<Vec<_>>();
-            for row in selected {
+            for mut row in selected.into_iter().copied() {
+                let seed = rng.r#gen();
+                if matches!(row.9, Modifier::Book)
+                    && let Some(biome) = regional
+                {
+                    row.9 = regional_book(biome, false, seed);
+                }
+                if let Some(trade) =
+                    make(&row, seed, demand.get(offers.len()).copied().unwrap_or(0))
+                {
+                    offers.push(trade);
+                }
+            }
+            if tier == 5
+                && self == Profession::Librarian
+                && let Some(biome) = regional
+            {
+                let row = (
+                    "emerald",
+                    0,
+                    "book",
+                    1,
+                    "enchanted_book",
+                    1,
+                    12,
+                    30,
+                    0.2,
+                    regional_book(biome, true, 0),
+                );
                 if let Some(trade) = make(
-                    row,
+                    &row,
                     rng.r#gen(),
-                    demand.get(offers.len()).copied().unwrap_or(0),
+                    demand.get(offers.len()).copied().unwrap_or_default(),
                 ) {
                     offers.push(trade);
                 }
             }
         }
         offers
+    }
+}
+
+fn regional_book(biome: VillagerBiome, master: bool, seed: u64) -> Modifier {
+    use VillagerBiome::*;
+    let (pool, special, level) = match biome {
+        Desert => (["fire_protection", "thorns", "infinity"], "efficiency", 3),
+        Jungle => (
+            ["feather_falling", "projectile_protection", "power"],
+            "unbreaking",
+            2,
+        ),
+        Plains => (["punch", "smite", "bane_of_arthropods"], "protection", 3),
+        Savanna => (
+            ["knockback", "binding_curse", "sweeping_edge"],
+            "sharpness",
+            3,
+        ),
+        Snow => (
+            ["aqua_affinity", "looting", "frost_walker"],
+            "silk_touch",
+            1,
+        ),
+        Swamp => (
+            ["depth_strider", "respiration", "vanishing_curse"],
+            "mending",
+            1,
+        ),
+        Taiga => (["blast_protection", "fire_aspect", "flame"], "fortune", 2),
+    };
+    if master {
+        Modifier::RegionalBook(special, Some(level))
+    } else {
+        Modifier::RegionalBook(pool[(seed % 3) as usize], None)
+    }
+}
+
+#[rustfmt::skip]
+fn regional_armor(biome:VillagerBiome,tier:u8)->Vec<Row>{
+    use VillagerBiome::*;
+    use Modifier::{Plain,Fixed};
+    let pieces=if matches!(biome,Jungle|Swamp){
+        ["chainmail_boots","chainmail_helmet","chainmail_leggings","chainmail_chestplate"]
+    }else{["iron_boots","iron_helmet","iron_leggings","iron_chestplate"]};
+    match tier {
+        1=>vec![("coal",15,"air",0,"emerald",1,12,2,0.05,Plain),("iron_ingot",5,"air",0,"emerald",1,12,2,0.05,Plain)],
+        2=>pieces.into_iter().zip([4,5,7,9]).map(|(piece,n)|("emerald",n,"air",0,piece,1,12,5,0.05,Plain)).collect(),
+        3=>vec![("lava_bucket",1,"air",0,"emerald",1,12,20,0.05,Plain),("emerald",5,"air",0,"shield",1,12,10,0.05,Plain),("emerald",36,"air",0,"bell",1,12,10,0.2,Plain)],
+        4 if biome==Taiga=>[
+            (4,"diamond_boots","diamond_leggings"),(4,"diamond_leggings","diamond_chestplate"),
+            (2,"diamond_chestplate","diamond_helmet"),(4,"diamond_helmet","diamond_boots")
+        ].into_iter().map(|(n,input,output)|("emerald",n,input,1,output,1,3,15,0.05,Plain)).collect(),
+        4=>{
+            let enchant=match biome{Desert=>"thorns",Jungle=>"unbreaking",Swamp=>"mending",Savanna=>"binding_curse",Snow=>"frost_walker",_=>"protection"};
+            let prices=if biome==Savanna{[2,3,5,7]}else{[8,9,11,13]};
+            pieces.into_iter().zip(prices).take(if biome==Snow{2}else{4}).map(|(piece,n)|{
+                let name=if biome==Snow && piece=="iron_helmet"{"aqua_affinity"}else{enchant};
+                ("emerald",n,"air",0,piece,1,3,15,0.05,Fixed(name))
+            }).collect()
+        }
+        5=>{
+            let gear=match biome{
+                Desert=>[(16,4,"diamond_chestplate","thorns"),(16,3,"diamond_leggings","thorns")],
+                Plains=>[(16,3,"diamond_leggings","protection"),(12,2,"diamond_boots","protection")],
+                Snow=>[(12,2,"diamond_boots","frost_walker"),(12,3,"diamond_helmet","aqua_affinity")],
+                Savanna=>[(6,2,"diamond_helmet","binding_curse"),(8,3,"diamond_chestplate","binding_curse")],
+                Jungle=>[(9,0,"chainmail_helmet","projectile_protection"),(8,0,"chainmail_boots","feather_falling")],
+                Swamp=>[(9,0,"chainmail_helmet","respiration"),(8,0,"chainmail_boots","depth_strider")],
+                Taiga=>[(18,4,"diamond_chestplate","blast_protection"),(18,3,"diamond_leggings","blast_protection")],
+            };
+            let mut pool:Vec<Row>=gear.into_iter().map(|(n,d,item,ench)|("emerald",n,"diamond",d,item,1,3,30,0.05,Fixed(ench))).collect();
+            pool.push(if biome==Taiga{("diamond_block",1,"air",0,"emerald",42,12,30,0.05,Plain)}else{("iron_block",1,"air",0,"emerald",4,12,30,0.05,Plain)});
+            pool
+        }
+        _=>vec![]
     }
 }

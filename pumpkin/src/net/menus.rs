@@ -393,13 +393,12 @@ impl Player {
         let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
         let trader_uuid = Some(uid);
         let detected = if ai_cfg.villager_professions_and_leveling {
-            crate::entity::mob::villager::detect_villager_profession(&world, entity).await
+            crate::entity::mob::villager::workstation(&world, target.get_entity().block_pos.load())
+                .await
         } else {
-            crate::entity::mob::villager::Profession::Farmer
+            Some(crate::entity::mob::villager::Profession::Farmer)
         };
-        let biome = world
-            .villager_biome_at(target.get_entity().block_pos.load())
-            .await;
+        let biome = world.villager_origin(target.get_entity()).await;
         let (offers, level, xp, uses) = {
             let mut trades = world.villager_trades.lock().await;
             if !trades.available()
@@ -409,7 +408,14 @@ impl Player {
             {
                 return;
             }
-            trades.get_or_init_villager(uid, detected, biome, self.gameprofile.id)
+            let Some(snapshot) =
+                trades.get_or_init_villager(uid, detected, biome, self.gameprofile.id)
+            else {
+                drop(trades);
+                world.sync_villager_appearance(target.get_entity()).await;
+                return;
+            };
+            snapshot
         };
         world.sync_villager_appearance(target.get_entity()).await;
         let key = u64::from(server.new_container_id());

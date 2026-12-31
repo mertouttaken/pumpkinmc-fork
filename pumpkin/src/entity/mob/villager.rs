@@ -148,43 +148,40 @@ impl Profession {
     }
 }
 
-/// Scans within 6 blocks of a villager to detect its claimed workstation profession.
-pub async fn detect_villager_profession(world: &World, entity_id: i32) -> Profession {
-    let target = {
-        let entities = world.entities.read().await;
-        entities
-            .values()
-            .find(|e| e.get_entity().entity_id == entity_id)
-            .map(|e| {
-                (
-                    e.get_entity().block_pos.load(),
-                    e.get_entity().entity_uuid.as_u128() as i32,
-                )
-            })
-    };
-    if let Some((center, seed)) = target {
-        for dy in -1..=2 {
-            for dx in -5..=5 {
-                for dz in -5..=5 {
-                    let check = center.offset(Vector3::new(dx, dy, dz));
-                    if let Some(block) = crate::entity::ai::path::loaded_state(world, check)
-                        .await
-                        .and_then(pumpkin_data::block::Block::from_state_id)
-                        && let Some(prof) = Profession::from_workstation(block.name)
-                    {
-                        return prof;
-                    }
+/// Probe only loaded blocks, preferring the nearest workstation.
+pub(crate) async fn workstation(
+    world: &World,
+    center: pumpkin_util::math::position::BlockPos,
+) -> Option<Profession> {
+    let mut nearest = None;
+    let mut best = i32::MAX;
+    for dy in -1..=2 {
+        for dx in -5..=5 {
+            for dz in -5..=5 {
+                let distance = dx * dx + dy * dy + dz * dz;
+                if distance >= best {
+                    continue;
+                }
+                let check = center.offset(Vector3::new(dx, dy, dz));
+                if let Some(prof) = crate::entity::ai::path::loaded_state(world, check)
+                    .await
+                    .and_then(pumpkin_data::block::Block::from_state_id)
+                    .and_then(|block| Profession::from_workstation(block.name))
+                {
+                    best = distance;
+                    nearest = Some(prof);
                 }
             }
         }
-        return Profession::from_entity_id(seed);
     }
-    Profession::from_entity_id(entity_id)
+    nearest
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VillagerRecord {
     pub profession: Profession,
+    #[serde(default)]
+    unassigned: bool,
     pub xp: u32,
     pub uses: Vec<i32>,
     #[serde(default)]
@@ -278,6 +275,7 @@ impl VillagerManager {
     fn fresh(&self, profession: Profession) -> VillagerRecord {
         VillagerRecord {
             profession,
+            unassigned: false,
             xp: 0,
             uses: vec![],
             demand: vec![],
@@ -291,12 +289,19 @@ impl VillagerManager {
         }
     }
 
-    pub(crate) fn register_cure(&mut self, uuid: Uuid, player: Uuid, biome: VillagerBiome) -> bool {
+    pub(crate) fn register_cure(
+        &mut self,
+        uuid: Uuid,
+        player: Uuid,
+        biome: VillagerBiome,
+        job: Option<Profession>,
+    ) -> bool {
         if !self.available() || self.villagers.contains_key(&uuid) {
             return false;
         }
-        let mut rec = self.fresh(Profession::Farmer);
-        rec.xp = 15;
+        let mut rec =
+            self.fresh(job.unwrap_or_else(|| Profession::from_entity_id(uuid.as_u128() as i32)));
+        rec.unassigned = job.is_none();
         rec.biome = Some(biome);
         rec.boat = Some(biome.boat_item().into());
         rec.cured_by = Some(player);
@@ -324,7 +329,7 @@ impl VillagerManager {
         } else {
             &[]
         };
-        let mut offers = profession.offers(level, uuid, demand);
+        let mut offers = profession.offers(level, uuid, demand, rec.biome);
         uses.resize(offers.len(), 0);
         let reputation = if rec.cured_by == Some(player) { 100 } else { 0 }
             + i16::from(rec.trading.get(&player).copied().unwrap_or(0).min(25))
@@ -352,16 +357,26 @@ impl VillagerManager {
     }
 
     pub(crate) fn view(&self, uuid: Uuid, player: Uuid) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
-        Some(Self::snapshot(self.villagers.get(&uuid)?, uuid, player))
+        let rec = self.villagers.get(&uuid)?;
+        if rec.unassigned
+            && pumpkin_config::advanced_config()
+                .mob_ai
+                .villager_professions_and_leveling
+        {
+            return None;
+        }
+        Some(Self::snapshot(rec, uuid, player))
     }
 
     pub(crate) fn get_or_init_villager(
         &mut self,
         uuid: Uuid,
-        detected_profession: Profession,
+        workstation: Option<Profession>,
         biome: VillagerBiome,
         player: Uuid,
-    ) -> (Vec<Trade>, u8, u32, Vec<i32>) {
+    ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
+        let detected_profession =
+            workstation.unwrap_or_else(|| Profession::from_entity_id(uuid.as_u128() as i32));
         let fresh = self.fresh(detected_profession);
         let rec = self.villagers.entry(uuid).or_insert(fresh);
         if rec.biome.is_none() {
@@ -372,18 +387,27 @@ impl VillagerManager {
             rec.boat = Some(origin.boat_item().into());
             self.gossip_dirty = true;
         }
+        // A cure does not grant trade XP. Only a completed trade locks the job.
+        if rec.cured_by.is_some() && rec.xp == 0 && workstation.is_none() {
+            if !rec.unassigned {
+                rec.unassigned = true;
+                self.gossip_dirty = true;
+            }
+            return None;
+        }
         if rec.xp == 0
-            && rec.profession != detected_profession
+            && (rec.unassigned || rec.profession != detected_profession)
             && pumpkin_config::advanced_config()
                 .mob_ai
                 .villager_professions_and_leveling
         {
+            rec.unassigned = false;
             rec.profession = detected_profession;
             self.gossip_dirty = true;
             rec.uses.clear();
             rec.demand.clear();
         }
-        Self::snapshot(rec, uuid, player)
+        Some(Self::snapshot(rec, uuid, player))
     }
 
     pub(crate) fn record_trade(
@@ -393,8 +417,8 @@ impl VillagerManager {
         index: usize,
         quoted: &Trade,
     ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
+        let (offers, _, _, mut uses) = self.view(uuid, player)?;
         let rec = self.villagers.get_mut(&uuid)?;
-        let (offers, _, _, mut uses) = Self::snapshot(rec, uuid, player);
         let actual = offers.get(index)?;
         let used = uses.get_mut(index)?;
         if *used >= actual.limit || !actual.same_as(quoted) {
@@ -470,7 +494,7 @@ impl VillagerManager {
                 continue;
             }
             let level = Self::level_for_xp(rec.xp);
-            let offers = rec.profession.offers(level, uuid, &[]);
+            let offers = rec.profession.offers(level, uuid, &[], rec.biome);
             rec.uses.resize(offers.len(), 0);
             rec.demand.resize(offers.len(), 0);
             for (i, offer) in offers.iter().enumerate() {
@@ -502,7 +526,7 @@ impl World {
             let time = self.level_time.lock().await;
             (time.time_of_day, time.world_age)
         };
-        self.tick_reputation(age).await;
+        self.tick_reputation(age, day_time).await;
         self.villager_trades.lock().await.maybe_restock(day_time);
         // Natural Iron Golem spawning when 3+ villagers cluster without a nearby golem.
         let spawn_enabled = pumpkin_config::advanced_config()
@@ -625,6 +649,13 @@ pub(crate) struct VillagerData {
 }
 
 impl World {
+    pub(crate) async fn villager_origin(&self, entity: &crate::entity::Entity) -> VillagerBiome {
+        if let Some(&origin) = entity.villager_origin.get() {
+            return origin;
+        }
+        let origin = self.villager_biome_at(entity.block_pos.load()).await;
+        *entity.villager_origin.get_or_init(|| origin)
+    }
     pub(crate) async fn villager_appearance(&self, entity: &crate::entity::Entity) -> VillagerData {
         let (biome, profession, level) = {
             let manager = self.villager_trades.lock().await;
@@ -635,7 +666,7 @@ impl World {
             {
                 (Profession::Farmer.protocol_id(), 1)
             } else if let Some(rec) =
-                rec.filter(|r| r.biome.is_some() || r.boat.is_some() || r.xp > 0)
+                rec.filter(|r| !r.unassigned && (r.biome.is_some() || r.boat.is_some() || r.xp > 0))
             {
                 (
                     rec.profession.protocol_id(),
@@ -648,7 +679,7 @@ impl World {
         };
         let origin = match biome {
             Some(b) => b,
-            None => self.villager_biome_at(entity.block_pos.load()).await,
+            None => self.villager_origin(entity).await,
         };
         VillagerData {
             biome: VarInt(origin.protocol_id()),

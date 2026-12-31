@@ -115,6 +115,7 @@ pub struct Entity {
     tracker: tracker::Tracker,
     /// A unique identifier for the entity
     pub spawn_data: AtomicI32,
+    pub(crate) villager_origin: std::sync::OnceLock<mob::villager::VillagerBiome>,
     pub(crate) item_traits: std::sync::OnceLock<Box<mob::spawn_data::SpawnTraits>>,
     pub(crate) leash: tokio::sync::Mutex<Option<(i32, bool)>>,
     pub(crate) has_leash: AtomicBool,
@@ -184,6 +185,7 @@ impl Entity {
         Self {
             tracker: Default::default(),
             spawn_data: AtomicI32::new(0),
+            villager_origin: Default::default(),
             item_traits: Default::default(),
             leash: Default::default(),
             has_leash: AtomicBool::new(false),
