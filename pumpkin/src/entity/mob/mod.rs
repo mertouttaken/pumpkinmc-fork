@@ -74,6 +74,7 @@ pub struct MobEntity {
         pumpkin_protocol::client::play::EquipmentSlot,
         pumpkin_world::item::ItemStack,
     )>,
+    pub(crate) regional_difficulty: f32,
     pub(crate) special: super::special::Special,
     pub(crate) fuse: std::sync::atomic::AtomicU8,
     pub(crate) from_spawner: std::sync::atomic::AtomicBool,
@@ -486,23 +487,29 @@ pub(crate) fn accepts_armor(n: &str) -> bool {
 }
 
 pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
-    from_entity_reserving(entity, [false; 6]).await
+    from_entity_reserving(entity, [false; 6], None).await
 }
 
 // Saved equipment takes precedence over a fresh natural armor roll on reload.
 pub(super) async fn from_entity_reserving(
     entity: Entity,
     occupied: [bool; 6],
+    saved_regional: Option<f32>,
 ) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
-    let difficulty = entity.world.read().await.current_difficulty();
-    let mut natural_gear = drops::equipment(&entity, difficulty);
+    let world = entity.world.read().await.clone();
+    let (difficulty, current_special) = world.regional_difficulty().await;
+    let special_multiplier = saved_regional
+        .filter(|v| v.is_finite())
+        .map_or(current_special, |v| v.clamp(0.0, 1.0));
+    let mut natural_gear = drops::equipment(&entity, difficulty, special_multiplier);
     if accepts_armor(entity_type.resource_name) {
         natural_gear
             .retain(|(slot, _)| !matches!(*slot as usize, 2..=5) || !occupied[*slot as usize]);
     }
     let mob = MobEntity {
         natural_gear,
+        regional_difficulty: special_multiplier,
         special: Default::default(),
         fuse: Default::default(),
         from_spawner: std::sync::atomic::AtomicBool::new(false),

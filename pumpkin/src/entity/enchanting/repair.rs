@@ -371,3 +371,16 @@ pub(crate) fn trade_equipment(stack: &mut ItemStack, power: u8, seed: u64) {
             .collect(),
     );
 }
+
+pub(crate) fn mob_equipment(stack: &mut ItemStack, power: u8, seed: u64) {
+    let entries = roll(stack.item.registry_key, i32::from(power), seed, false);
+    if !entries.is_empty() {
+        put(
+            stack,
+            entries
+                .into_iter()
+                .map(|(k, l)| (usize::from(k), l))
+                .collect(),
+        );
+    }
+}

@@ -53,6 +53,8 @@ struct Saved {
     #[serde(default)]
     from_spawner: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    regional_difficulty: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     villager_origin: Option<mob::villager::VillagerBiome>,
     #[serde(default)]
     timer: u32,
@@ -147,6 +149,9 @@ impl World {
                 }),
                 villager_origin: e.villager_origin.get().copied(),
                 from_spawner: m.from_spawner.load(std::sync::atomic::Ordering::Relaxed),
+                regional_difficulty: (mob::accepts_armor(kind)
+                    || matches!(kind, "pillager" | "vindicator"))
+                .then_some(m.regional_difficulty),
                 variant: m.special.variant.load(std::sync::atomic::Ordering::Relaxed),
                 timer: m.special.timer.load(std::sync::atomic::Ordering::Relaxed),
                 special_cooldown: matches!(kind, "sniffer" | "allay").then(|| {
@@ -250,8 +255,12 @@ impl World {
                     return Err(ErrorKind::InvalidData.into());
                 }
             }
-            let target =
-                mob::from_entity_reserving(entity, s.gear.each_ref().map(Option::is_some)).await;
+            let target = mob::from_entity_reserving(
+                entity,
+                s.gear.each_ref().map(Option::is_some),
+                s.regional_difficulty,
+            )
+            .await;
             let m = target.mob().ok_or(ErrorKind::InvalidData)?;
             m.living_entity.health.store(s.health);
             m.from_spawner

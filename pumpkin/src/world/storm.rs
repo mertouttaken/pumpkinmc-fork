@@ -46,6 +46,58 @@ impl World {
         }
     }
 
+    pub(crate) async fn biome_name_at(&self, pos: BlockPos) -> &'static str {
+        let (chunk, _) = pos.chunk_and_chunk_relative_position();
+        let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
+        let biome_id = self
+            .admin
+            .read()
+            .await
+            .chunk_biomes
+            .get(&chunk)
+            .and_then(|ids| ids.get(section))
+            .copied();
+        biome_id
+            .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
+            .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
+            .unwrap_or("plains")
+    }
+
+    pub(crate) async fn moon_brightness(&self) -> f32 {
+        const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+        let day_time = self.level_time.lock().await.time_of_day;
+        MOON[day_time.div_euclid(24_000).rem_euclid(8) as usize]
+    }
+
+    /// Vanilla 1.21.4 regional difficulty special multiplier (`0.0..=1.0`) derived
+    /// from difficulty, world day time and moon phase (chunk inhabited time is 0).
+    pub(crate) async fn regional_difficulty(&self) -> (Difficulty, f32) {
+        let difficulty = self.current_difficulty();
+        let diff_id = match difficulty {
+            Difficulty::Peaceful => return (difficulty, 0.0),
+            Difficulty::Easy => 1.0_f32,
+            Difficulty::Normal => 2.0_f32,
+            Difficulty::Hard => 3.0_f32,
+        };
+        let day_time = self.level_time.lock().await.time_of_day;
+        const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+        let moon = MOON[day_time.div_euclid(24_000).rem_euclid(8) as usize];
+        let day_factor = ((day_time as f32 - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
+        let mut bonus = (moon * 0.25).min(day_factor);
+        if matches!(difficulty, Difficulty::Easy) {
+            bonus *= 0.5;
+        }
+        let effective = diff_id * (0.75 + day_factor + bonus);
+        let special = if effective < 2.0 {
+            0.0
+        } else if effective > 4.0 {
+            1.0
+        } else {
+            (effective - 2.0) / 2.0
+        };
+        (difficulty, special)
+    }
+
     pub(crate) async fn rains_at(&self, pos: BlockPos) -> bool {
         if !(-64..=320).contains(&pos.0.y) {
             return false;

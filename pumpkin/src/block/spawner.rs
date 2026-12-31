@@ -117,6 +117,233 @@ fn in_category(name: &str, passive: bool) -> bool {
     }
 }
 
+pub(crate) fn is_spawnable_surface(state_id: u16) -> bool {
+    static SPAWNABLE: std::sync::LazyLock<Box<[bool]>> = std::sync::LazyLock::new(|| {
+        let mut table = Vec::new();
+        for block_id in 0..=u16::MAX {
+            let Some(block) = pumpkin_data::block::Block::from_id(block_id) else {
+                continue;
+            };
+            let forbidden = matches!(
+                block.name,
+                "bedrock"
+                    | "barrier"
+                    | "ice"
+                    | "frosted_ice"
+                    | "tinted_glass"
+                    | "scaffolding"
+                    | "redstone_block"
+                    | "magma_block"
+            ) || block.name.ends_with("_leaves")
+                || block.name.ends_with("glass")
+                || block.name.ends_with("glass_pane");
+            for state in block.states {
+                let idx = usize::from(state.id);
+                if idx >= table.len() {
+                    table.resize(idx + 1, false);
+                }
+                if forbidden {
+                    continue;
+                }
+                let st = state.get_state();
+                if !st.is_solid || st.is_liquid {
+                    continue;
+                }
+                let full_top = pumpkin_world::block::registry::get_opacity_by_state_id(state.id)
+                    == 15
+                    || (pumpkin_world::block::registry::get_face_occlusion_by_state_id(state.id)
+                        & pumpkin_world::block::registry::LIGHT_FACE_POS_Y)
+                        != 0;
+                table[idx] = full_top;
+            }
+        }
+        table.into_boxed_slice()
+    });
+    SPAWNABLE
+        .get(usize::from(state_id))
+        .copied()
+        .unwrap_or(false)
+}
+
+fn is_snowy_biome(biome: &str) -> bool {
+    matches!(
+        biome,
+        "snowy_plains"
+            | "snowy_taiga"
+            | "snowy_beach"
+            | "snowy_slopes"
+            | "ice_spikes"
+            | "frozen_peaks"
+            | "jagged_peaks"
+            | "grove"
+            | "frozen_river"
+            | "frozen_ocean"
+            | "deep_frozen_ocean"
+    )
+}
+
+fn pick_weighted<'a>(pool: &[(&'a str, u16)]) -> Option<&'a str> {
+    let total: u32 = pool.iter().map(|(_, w)| u32::from(*w)).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut roll = rand::random::<u32>() % total;
+    for &(name, weight) in pool {
+        let w = u32::from(weight);
+        if roll < w {
+            return Some(name);
+        }
+        roll -= w;
+    }
+    pool.last().map(|(name, _)| *name)
+}
+
+fn pick_passive_species(biome: &str, floor_name: &str) -> Option<&'static str> {
+    match biome {
+        "mushroom_fields" => (floor_name == "mycelium").then_some("mooshroom"),
+        "desert" => matches!(floor_name, "sand" | "red_sand" | "grass_block").then_some("rabbit"),
+        b if is_snowy_biome(b) => {
+            if !matches!(floor_name, "snow_block" | "grass_block") {
+                return None;
+            }
+            if matches!(b, "grove" | "snowy_taiga") {
+                pick_weighted(&[("rabbit", 4), ("wolf", 4), ("fox", 4), ("polar_bear", 1)])
+            } else {
+                pick_weighted(&[("rabbit", 10), ("polar_bear", 1)])
+            }
+        }
+        "swamp" | "mangrove_swamp" => {
+            if floor_name == "mud" {
+                Some("frog")
+            } else if floor_name == "grass_block" {
+                pick_weighted(&[
+                    ("frog", 10),
+                    ("sheep", 10),
+                    ("pig", 10),
+                    ("chicken", 10),
+                    ("cow", 8),
+                ])
+            } else {
+                None
+            }
+        }
+        "jungle" | "bamboo_jungle" | "sparse_jungle" => {
+            if floor_name != "grass_block" {
+                return None;
+            }
+            if biome == "bamboo_jungle" {
+                pick_weighted(&[
+                    ("panda", 20),
+                    ("parrot", 20),
+                    ("chicken", 10),
+                    ("pig", 10),
+                    ("sheep", 8),
+                    ("cow", 6),
+                ])
+            } else {
+                pick_weighted(&[
+                    ("parrot", 20),
+                    ("chicken", 10),
+                    ("pig", 10),
+                    ("sheep", 10),
+                    ("cow", 8),
+                ])
+            }
+        }
+        "savanna" | "savanna_plateau" | "windswept_savanna" => {
+            if floor_name != "grass_block" {
+                return None;
+            }
+            if biome == "windswept_savanna" {
+                pick_weighted(&[
+                    ("llama", 8),
+                    ("horse", 6),
+                    ("sheep", 12),
+                    ("pig", 10),
+                    ("chicken", 10),
+                    ("cow", 8),
+                ])
+            } else {
+                pick_weighted(&[
+                    ("horse", 8),
+                    ("sheep", 12),
+                    ("pig", 10),
+                    ("chicken", 10),
+                    ("cow", 8),
+                ])
+            }
+        }
+        "taiga" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" => {
+            if !matches!(floor_name, "grass_block" | "podzol") {
+                return None;
+            }
+            pick_weighted(&[
+                ("wolf", 8),
+                ("fox", 8),
+                ("rabbit", 4),
+                ("sheep", 12),
+                ("pig", 10),
+                ("chicken", 10),
+                ("cow", 8),
+            ])
+        }
+        _ => {
+            if floor_name != "grass_block" {
+                return None;
+            }
+            pick_weighted(&[("sheep", 12), ("pig", 10), ("chicken", 10), ("cow", 8)])
+        }
+    }
+}
+
+fn pick_hostile_species(
+    biome: &str,
+    spawn_y: i32,
+    open_sky: bool,
+    moon_brightness: f32,
+) -> Option<&'static str> {
+    if biome == "mushroom_fields" {
+        return None;
+    }
+    if matches!(biome, "swamp" | "mangrove_swamp") {
+        let slime_weight = if (51..=69).contains(&spawn_y)
+            && moon_brightness > 0.0
+            && rand::random::<f32>() < moon_brightness
+        {
+            25
+        } else {
+            0
+        };
+        return pick_weighted(&[
+            ("spider", 100),
+            ("zombie", 95),
+            ("zombie_villager", 5),
+            ("skeleton", 50),
+            ("bogged", 50),
+            ("creeper", 100),
+            ("slime", slime_weight),
+            ("enderman", 10),
+            ("witch", 5),
+        ]);
+    }
+    let chosen = pick_weighted(&[
+        ("spider", 100),
+        ("zombie", 95),
+        ("zombie_villager", 5),
+        ("skeleton", 100),
+        ("creeper", 100),
+        ("enderman", 10),
+        ("witch", 5),
+    ])?;
+    if biome == "desert" && chosen == "zombie" && open_sky && rand::random::<u8>() % 5 != 0 {
+        return Some("husk");
+    }
+    if is_snowy_biome(biome) && chosen == "skeleton" && open_sky && rand::random::<u8>() % 5 != 0 {
+        return Some("stray");
+    }
+    Some(chosen)
+}
+
 pub(crate) enum MobSource {
     Natural { passive: bool, limit: usize },
     Spawner(BlockPos),
@@ -126,7 +353,12 @@ pub(crate) enum MobSource {
 impl World {
     // Check the entire spawn box, including overhanging geometry in the block below.
     // Do not force-load a neighbor to spawn a wide mob near a chunk boundary.
-    async fn spawn_space(&self, kind: EntityType, point: Vector3<f64>) -> Option<BoundingBox> {
+    async fn spawn_space(
+        &self,
+        kind: EntityType,
+        point: Vector3<f64>,
+        allow_water: bool,
+    ) -> Option<BoundingBox> {
         let bounds = BoundingBox::new_from_pos(
             point.x,
             point.y,
@@ -175,7 +407,12 @@ impl World {
                                 continue;
                             }
                             let state = pumpkin_world::block::registry::get_state_by_state_id(id)?;
-                            if state.is_liquid && f64::from(y + 1) > bounds.min.y {
+                            if state.is_liquid
+                                && f64::from(y + 1) > bounds.min.y
+                                && (!allow_water
+                                    || pumpkin_world::block::registry::get_block_id_by_state_id(id)
+                                        == Some(pumpkin_data::block::Block::LAVA.id))
+                            {
                                 return None;
                             }
                             let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
@@ -203,7 +440,8 @@ impl World {
         point: Vector3<f64>,
         source: MobSource,
     ) -> bool {
-        let Some(bounds) = self.spawn_space(kind, point).await else {
+        let allow_water = kind == EntityType::IRON_GOLEM || matches!(source, MobSource::Village(_));
+        let Some(bounds) = self.spawn_space(kind, point, allow_water).await else {
             return false;
         };
         if kind.resource_name == "phantom"
@@ -471,7 +709,11 @@ impl World {
                 {
                     continue;
                 }
-                if self.spawn_space(kind, point).await.is_none() {
+                if self
+                    .spawn_space(kind, point, kind == EntityType::IRON_GOLEM)
+                    .await
+                    .is_none()
+                {
                     continue;
                 }
                 if hostile
@@ -561,7 +803,6 @@ impl World {
         players: &[Arc<Player>],
         entities: &[Arc<dyn crate::entity::EntityBase>],
     ) {
-        use crate::entity::ai::path::loaded_state;
         if !self
             .gamerules
             .read()
@@ -583,6 +824,7 @@ impl World {
         if range == 0 || players.is_empty() {
             return;
         }
+        let moon = self.moon_brightness().await;
         for (passive, enabled, interval, limit) in [
             (
                 true,
@@ -620,36 +862,86 @@ impl World {
             let offset = || i32::from(rand::random::<u16>()) % (2 * range + 1) - range;
             let x = origin.x.floor() as i32 + offset();
             let z = origin.z.floor() as i32 + offset();
+            let chunk_key = pumpkin_util::math::vector2::Vector2::new(x >> 4, z >> 4);
             if !player
                 .watched_section
                 .load()
-                .is_within_distance(x >> 4, z >> 4)
+                .is_within_distance(chunk_key.x, chunk_key.z)
             {
                 continue;
             }
+            let Some(chunk) = self
+                .level
+                .try_get_chunk(chunk_key)
+                .map(|c| c.value().clone())
+            else {
+                continue;
+            };
             let base = origin.y.floor() as i32;
-            let mut air = 0;
-            for y in ((base - 16).max(-64)..=(base + 16).min(319)).rev() {
-                let Some(id) = loaded_state(self, BlockPos::new(x, y, z)).await else {
-                    break;
-                };
-                if id == 0 {
-                    air += 1;
-                    continue;
+            let min_y = (base - 16).max(-64);
+            let max_y = (base + 16).min(318);
+            if min_y > max_y {
+                continue;
+            }
+            let rx = x.rem_euclid(16);
+            let rz = z.rem_euclid(16);
+            let candidates = {
+                let guard = chunk.read().await;
+                let mut sky_blocked = false;
+                for y in (max_y + 1..320).rev() {
+                    let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                        Vector3::new(rx, y, rz),
+                    );
+                    if let Some(id) = guard.blocks.get_block(rel)
+                        && id != 0
+                        && (pumpkin_world::block::registry::get_opacity_by_state_id(id) > 0
+                            || (pumpkin_world::block::registry::get_face_occlusion_by_state_id(id)
+                                & (pumpkin_world::block::registry::LIGHT_FACE_POS_Y
+                                    | pumpkin_world::block::registry::LIGHT_FACE_NEG_Y))
+                                != 0)
+                    {
+                        sky_blocked = true;
+                        break;
+                    }
                 }
-                if air < 2 {
+                let mut air = 0u8;
+                let mut found = Vec::new();
+                for y in (min_y..=max_y).rev() {
+                    let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                        Vector3::new(rx, y, rz),
+                    );
+                    let Some(id) = guard.blocks.get_block(rel) else {
+                        break;
+                    };
+                    if id == 0 {
+                        air = air.saturating_add(1);
+                        continue;
+                    }
+                    let open_sky = !sky_blocked;
+                    if pumpkin_world::block::registry::get_opacity_by_state_id(id) > 0
+                        || (pumpkin_world::block::registry::get_face_occlusion_by_state_id(id)
+                            & (pumpkin_world::block::registry::LIGHT_FACE_POS_Y
+                                | pumpkin_world::block::registry::LIGHT_FACE_NEG_Y))
+                            != 0
+                    {
+                        sky_blocked = true;
+                    }
+                    if air < 2 {
+                        air = 0;
+                        continue;
+                    }
                     air = 0;
-                    continue;
+                    if is_spawnable_surface(id) {
+                        found.push((y, id, open_sky));
+                    }
                 }
-                let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(id) else {
-                    break;
+                found
+            };
+            for (y, floor_id, open_sky) in candidates {
+                let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(floor_id)
+                else {
+                    continue;
                 };
-                if block.name != "grass_block"
-                    && (passive || !matches!(block.name, "stone" | "dirt" | "sand" | "gravel"))
-                {
-                    air = 0;
-                    continue;
-                }
                 let spawn_cell = BlockPos::new(x, y + 1, z);
                 let point = spawn_cell.0.to_f64().add_raw(0.5, 0., 0.5);
                 let info = &self.level.level_info;
@@ -667,11 +959,26 @@ impl World {
                             && e.get_entity().pos.load().squared_distance_to_vec(point) < 2.
                     })
                 {
-                    air = 0;
                     continue;
                 }
+                let biome = self.biome_name_at(spawn_cell).await;
+                let species = if passive {
+                    pick_passive_species(biome, block.name)
+                } else {
+                    pick_hostile_species(biome, spawn_cell.0.y, open_sky, moon)
+                };
+                let Some(species) = species else {
+                    continue;
+                };
                 let light_ok = if passive {
                     crate::block::blocks::frosted_ice::light_at_least(self, spawn_cell, 9).await
+                } else if species == "slime" {
+                    !crate::block::blocks::frosted_ice::sky_light_at_least(self, spawn_cell, 8)
+                        .await
+                        && !crate::block::blocks::frosted_ice::block_light_at_least(
+                            self, spawn_cell, 8,
+                        )
+                        .await
                 } else {
                     !crate::block::blocks::frosted_ice::sky_light_at_least(self, spawn_cell, 8)
                         .await
@@ -681,17 +988,9 @@ impl World {
                         .await
                 };
                 if !light_ok {
-                    air = 0;
                     continue;
                 }
-                let types = if passive {
-                    ["cow", "pig", "sheep", "chicken"]
-                } else {
-                    ["zombie", "skeleton", "creeper", "zombie"]
-                };
-                if let Some(kind) =
-                    EntityType::from_name(types[usize::from(rand::random::<u8>() % 4)])
-                {
+                if let Some(kind) = EntityType::from_name(species) {
                     self.spawn_checked_mob(kind, point, MobSource::Natural { passive, limit })
                         .await;
                 }

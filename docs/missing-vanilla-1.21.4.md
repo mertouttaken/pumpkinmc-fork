@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.8 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.9 implemented pending gameplay verification |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -52,7 +52,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 - [x] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
 - [x] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
 - [x] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
-- [ ] 15.9 Refine spawn habitat, regional difficulty, iron golem placement and irrigation near unloaded chunks.
+- [x] 15.9 Refine spawn habitat, regional difficulty, iron golem placement and irrigation near unloaded chunks.
 
 #### Low priority
 
@@ -195,6 +195,18 @@ Zombies, zombie villagers, husks, drowned, zombified piglins, skeletons, strays,
 | MEDIUM | A payload could describe an incompatible species or value. | Validate the item suffix and species, reject conflicting component additions and removals, and check variant ranges before publication. |
 
 **Limits and owner checks.** No new llama cargo menu, pig or strider riding, or arbitrary equipment component parser is included. Compare hand and dispenser spawning with valid and invalid data. Capture a sized salmon, release it into an existing source, save and reconnect. Compare zombie armor before and after a restart and check drops. Try a wolf, an occupied equipment slot and a saddled donkey with the menu both open and closed. Repeat with a dropper.
+
+#### 15.9 — Spawn habitat, regional difficulty, iron golem placement and chunk-edge irrigation
+
+**Natural spawn habitat.** Natural surface spawning now validates full-top-face spawnable floors (`is_spawnable_surface`, excluding bedrock, barriers, glass, leaves, ice, scaffolding, magma blocks, bottom slabs, upright stairs and redstone blocks) under a single chunk read lock per attempt, together with sky-exposure tracking above the column. Section biomes (`World::biome_name_at`) select habitat pools: `mushroom_fields` suppresses hostiles and spawns `mooshroom` on `mycelium`; `desert` converts 80% of open-sky zombies to `husk` and spawns `rabbit`; snowy/frozen biomes convert 80% of open-sky skeletons to `stray` and spawn `rabbit`/`polar_bear` (plus `wolf`/`fox` in groves and snowy taigas); `swamp`/`mangrove_swamp` add `frog`, `bogged` and moon-brightness-gated `slime` at `y = 51..=69` with light `<= 7`; jungles, savannas and taigas include their species alongside standard overworld hostiles (`spider`, `zombie`, `zombie_villager`, `skeleton`, `creeper`, `enderman`, `witch`).
+
+**Regional difficulty.** `World::regional_difficulty` computes the vanilla 1.21.4 `special_multiplier` (`0.0..=1.0`) from difficulty, `time_of_day` and moon phase (with `chunk_inhabited = 0` since `ChunkData` does not persist inhabited time). `drops::equipment` scales natural mob armor probability (`0.15 * special_multiplier`) and deterministic starter enchantments (`0.25 * special_multiplier` on main-hand weapons, `0.5 * special_multiplier` on armor pieces) from this value, and `pumpkin-mobs-v1.json` persists `regional_difficulty` so natural equipment stays identical across restarts regardless of later day or moon-phase changes.
+
+**Iron golem placement.** `tick_villages` now runs up to 10 random attempts inside the vanilla `17×13×17` (`±8` horizontal, `±6` vertical) box around a 3-villager cluster, scanning downward per column under a single chunk read lock without loading unwatched chunks. `spawn_space` allows still and flowing water (still rejecting lava and solid collisions) for iron golems so roofed and water-stream Skyblock iron farms work reliably.
+
+**Chunk-edge irrigation.** `farmland::irrigated` checks `World::rains_at(pos.up())` during rain so arid biomes do not hydrate from rain, and scans the 1–4 chunks intersecting the 9×9 water radius without allocating a map. When no loaded water is found but at least one chunk in that radius is unloaded, it returns `Irrigation::Unknown` and leaves moisture untouched rather than drying out or reverting border farmland (obstructed farmland still turns to dirt).
+
+**Limits and owner checks.** Per-chunk inhabited time and aquatic/ambient natural spawn categories are not added. Test natural spawns on cobblestone/slabs/mycelium/desert/swamp/snow platforms, compare armored/enchanted mobs at day 0 versus day 30+ full moon on Hard, test a roofed water-stream iron farm, and verify chunk-border farmland moisture across neighbor chunk unload and desert rain.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 

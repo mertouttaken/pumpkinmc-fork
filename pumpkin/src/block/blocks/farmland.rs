@@ -30,51 +30,80 @@ fn blocked(id: u16) -> bool {
     })
 }
 
-// Sample each loaded chunk once. Irrigation never loads a neighboring island.
-async fn irrigated(world: &World, pos: BlockPos) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Irrigation {
+    Wet,
+    Dry,
+    Unknown,
+}
+
+// Sample each loaded chunk once without allocating a map. Irrigation never
+// loads a neighboring island, and an unloaded chunk in the 9x9 radius leaves
+// moisture unchanged instead of falsely drying out border farmland.
+async fn irrigated(world: &World, pos: BlockPos) -> Irrigation {
     let rain = world.weather.lock().await.raining;
-    if rain {
+    if rain && world.rains_at(pos.up()).await {
         let (key, rel) = pos.chunk_and_chunk_relative_position();
         if let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) {
             let chunk = chunk.read().await;
             if (pos.0.y + 1..320).all(|y| {
                 let at = ChunkRelativeBlockCoordinates::from(Vector3::new(rel.x, y, rel.z));
-                chunk
-                    .blocks
-                    .get_block(at)
-                    .and_then(get_block_and_state_by_state_id)
-                    .is_some_and(|(b, s)| !s.is_solid && !contains_water(&b, s.id))
+                match chunk.blocks.get_block(at) {
+                    Some(0) => true,
+                    Some(id) => get_block_and_state_by_state_id(id)
+                        .is_some_and(|(b, s)| !s.is_solid && !contains_water(&b, s.id)),
+                    None => false,
+                }
             }) {
-                return true;
+                return Irrigation::Wet;
             }
         }
     }
-    let mut cells = HashMap::new();
-    for dx in -4..=4 {
-        for dz in -4..=4 {
-            let (key, rel) = pos
-                .offset(Vector3::new(dx, 0, dz))
-                .chunk_and_chunk_relative_position();
-            cells.entry(key).or_insert_with(Vec::new).push(rel);
-        }
-    }
-    for (key, columns) in cells {
-        let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
-            continue;
-        };
-        let chunk = chunk.read().await;
-        for rel in columns {
-            for y in pos.0.y..=(pos.0.y + 1).min(319) {
-                let at = ChunkRelativeBlockCoordinates::from(Vector3::new(rel.x, y, rel.z));
-                if let Some(id) = chunk.blocks.get_block(at)
-                    && Block::from_state_id(id).is_some_and(|b| contains_water(&b, id))
-                {
-                    return true;
+    let min_x = pos.0.x - 4;
+    let max_x = pos.0.x + 4;
+    let min_z = pos.0.z - 4;
+    let max_z = pos.0.z + 4;
+    let min_y = pos.0.y.clamp(-64, 319);
+    let max_y = (pos.0.y + 1).clamp(-64, 319);
+    let min_cx = min_x.div_euclid(16);
+    let max_cx = max_x.div_euclid(16);
+    let min_cz = min_z.div_euclid(16);
+    let max_cz = max_z.div_euclid(16);
+    let mut saw_unloaded = false;
+    for cx in min_cx..=max_cx {
+        for cz in min_cz..=max_cz {
+            let key = pumpkin_util::math::vector2::Vector2::new(cx, cz);
+            let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+                saw_unloaded = true;
+                continue;
+            };
+            let chunk = chunk.read().await;
+            let x0 = min_x.max(cx * 16);
+            let x1 = max_x.min(cx * 16 + 15);
+            let z0 = min_z.max(cz * 16);
+            let z1 = max_z.min(cz * 16 + 15);
+            for x in x0..=x1 {
+                let rx = x.rem_euclid(16);
+                for z in z0..=z1 {
+                    let rz = z.rem_euclid(16);
+                    for y in min_y..=max_y {
+                        let at = ChunkRelativeBlockCoordinates::from(Vector3::new(rx, y, rz));
+                        if let Some(id) = chunk.blocks.get_block(at)
+                            && id != 0
+                            && Block::from_state_id(id).is_some_and(|b| contains_water(&b, id))
+                        {
+                            return Irrigation::Wet;
+                        }
+                    }
                 }
             }
         }
     }
-    false
+    if saw_unloaded {
+        Irrigation::Unknown
+    } else {
+        Irrigation::Dry
+    }
 }
 
 #[async_trait]
@@ -112,20 +141,27 @@ impl PumpkinBlock for FarmLandBlock {
         let moisture = prop(block, id, "moisture").parse::<u8>().unwrap_or(0);
         let next = if blocked(above) {
             Block::DIRT.default_state_id
-        } else if irrigated(world, *pos).await {
-            if moisture == 7 {
-                return;
-            }
-            state(block, id, &[("moisture", "7")])
-        } else if moisture > 0 {
-            state(block, id, &[("moisture", &(moisture - 1).to_string())])
         } else {
-            if Block::from_state_id(above).is_some_and(|b| {
-                super::crops::FARMLAND_CROPS.contains(&b.name) || b.name == "pitcher_crop"
-            }) {
-                return;
+            match irrigated(world, *pos).await {
+                Irrigation::Wet => {
+                    if moisture == 7 {
+                        return;
+                    }
+                    state(block, id, &[("moisture", "7")])
+                }
+                Irrigation::Unknown => return,
+                Irrigation::Dry if moisture > 0 => {
+                    state(block, id, &[("moisture", &(moisture - 1).to_string())])
+                }
+                Irrigation::Dry => {
+                    if Block::from_state_id(above).is_some_and(|b| {
+                        super::crops::FARMLAND_CROPS.contains(&b.name) || b.name == "pitcher_crop"
+                    }) {
+                        return;
+                    }
+                    Block::DIRT.default_state_id
+                }
             }
-            Block::DIRT.default_state_id
         };
         let flags = if next == Block::DIRT.default_state_id {
             BlockFlags::NOTIFY_ALL

@@ -30,7 +30,7 @@ static ENCHANTABILITY: LazyLock<std::collections::HashMap<String, i32>> = LazyLo
 
 mod repair;
 pub(crate) use repair::{
-    apply_command_enchantment, fishing_loot, librarian_book, repair, trade_equipment,
+    apply_command_enchantment, fishing_loot, librarian_book, mob_equipment, repair, trade_equipment,
 };
 
 pub fn level(stack: &ItemStack, name: &str) -> u8 {

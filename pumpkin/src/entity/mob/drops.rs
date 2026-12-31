@@ -8,6 +8,7 @@ use rand::{Rng, SeedableRng};
 pub(super) fn equipment(
     entity: &Entity,
     difficulty: Difficulty,
+    special_multiplier: f32,
 ) -> Vec<(EquipmentSlot, ItemStack)> {
     if !pumpkin_config::advanced_config()
         .entities
@@ -24,6 +25,7 @@ pub(super) fn equipment(
     let mut gear = Vec::new();
     let name = entity.entity_type.resource_name;
     let hard = matches!(difficulty, Difficulty::Hard);
+    let special = special_multiplier.clamp(0.0, 1.0);
     let weapon = match name {
         "skeleton" | "stray" | "bogged" => Some(Item::BOW),
         "pillager" => Some(Item::CROSSBOW),
@@ -47,19 +49,24 @@ pub(super) fn equipment(
         _ => None,
     };
     if let Some(item) = weapon {
-        gear.push((MainHand, ItemStack::new(1, item)));
+        let mut stack = ItemStack::new(1, item);
+        if special > 0.0 && rng.gen_bool(f64::from(0.25 * special)) {
+            let power = 5 + (special * rng.gen_range(0..18) as f32) as u8;
+            crate::entity::enchanting::mob_equipment(&mut stack, power, rng.r#gen());
+        }
+        gear.push((MainHand, stack));
     }
     if name == "drowned" && rng.gen_bool(0.03) {
         gear.push((OffHand, ItemStack::new(1, Item::NAUTILUS_SHELL)));
     }
-    if matches!(
-        name,
-        "zombie" | "husk" | "zombie_villager" | "skeleton" | "stray" | "bogged"
-    ) && rng.gen_bool(match difficulty {
-        Difficulty::Hard => 0.15,
-        Difficulty::Normal => 0.075,
-        _ => 0.0,
-    }) {
+    let armor_chance = f64::from(0.15 * special);
+    if armor_chance > 0.0
+        && matches!(
+            name,
+            "zombie" | "husk" | "zombie_villager" | "skeleton" | "stray" | "bogged"
+        )
+        && rng.gen_bool(armor_chance)
+    {
         let mut material = rng.gen_range(0..=1);
         for _ in 0..3 {
             material += usize::from(rng.gen_bool(0.095));
@@ -72,7 +79,12 @@ pub(super) fn equipment(
             (Head, "helmet"),
         ] {
             if let Some(item) = Item::from_registry_key(&format!("{material}_{part}")) {
-                gear.push((slot, ItemStack::new(1, item)));
+                let mut stack = ItemStack::new(1, item);
+                if rng.gen_bool(f64::from(0.5 * special)) {
+                    let power = 5 + (special * rng.gen_range(0..18) as f32) as u8;
+                    crate::entity::enchanting::mob_equipment(&mut stack, power, rng.r#gen());
+                }
+                gear.push((slot, stack));
             }
             if rng.gen_bool(if hard { 0.1 } else { 0.25 }) {
                 break;

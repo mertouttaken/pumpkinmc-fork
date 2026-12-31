@@ -575,48 +575,69 @@ impl World {
                         .iter()
                         .any(|gp| gp.squared_distance_to_vec(vp) <= 576.0);
                     if cluster >= 3 && !has_golem {
-                        // The villager already occupies the center. Search a bounded
-                        // ring of nearby loaded columns rather than spawning inside it.
-                        let offsets = [
-                            (2, 0),
-                            (-2, 0),
-                            (0, 2),
-                            (0, -2),
-                            (2, 2),
-                            (-2, 2),
-                            (2, -2),
-                            (-2, -2),
-                        ];
-                        let start = usize::from(rand::random::<u8>()) % offsets.len();
-                        for i in 0..offsets.len() {
-                            let (dx, dz) = offsets[(start + i) % offsets.len()];
+                        // Vanilla 10-attempt scan inside a 17x13x17 box around the villager,
+                        // supporting roofed and water-stream Skyblock iron farms without loading chunks.
+                        let vy = vp.y.floor() as i32;
+                        let min_y = (vy - 6).max(-64);
+                        let max_y = (vy + 6).min(316);
+                        let golem_passable = |id: u16| -> bool {
+                            id == 0
+                                || pumpkin_world::block::registry::get_state_by_state_id(id)
+                                    .is_some_and(|s| s.air)
+                                || pumpkin_world::block::registry::get_block_id_by_state_id(id)
+                                    == Some(pumpkin_data::block::Block::WATER.id)
+                        };
+                        for _ in 0..10 {
+                            let dx = i32::from(rand::random::<u8>() % 17) - 8;
+                            let dz = i32::from(rand::random::<u8>() % 17) - 8;
                             let gx = vp.x.floor() as i32 + dx;
                             let gz = vp.z.floor() as i32 + dz;
-                            let chunk = pumpkin_util::math::vector2::Vector2::new(
+                            let chunk_key = pumpkin_util::math::vector2::Vector2::new(
                                 gx.div_euclid(16),
                                 gz.div_euclid(16),
                             );
-                            if !self.level.is_chunk_watched(&chunk) {
+                            if !self.level.is_chunk_watched(&chunk_key) {
                                 continue;
                             }
-                            let Some(top) = self
-                                .loaded_top_block(pumpkin_util::math::vector2::Vector2::new(gx, gz))
-                                .await
+                            let Some(chunk) = self
+                                .level
+                                .try_get_chunk(chunk_key)
+                                .map(|c| c.value().clone())
                             else {
                                 continue;
                             };
-                            let gy = top + 1;
-                            if (f64::from(gy) - vp.y).abs() > 6. {
+                            let rx = gx.rem_euclid(16);
+                            let rz = gz.rem_euclid(16);
+                            let found_y = {
+                                let guard = chunk.read().await;
+                                let mut y_hit = None;
+                                for y in (min_y..=max_y).rev() {
+                                    let at = |yy: i32| {
+                                        guard.blocks.get_block(
+                                            pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                                Vector3::new(rx, yy, rz),
+                                            ),
+                                        )
+                                    };
+                                    let Some(floor) = at(y) else {
+                                        continue;
+                                    };
+                                    if !crate::block::spawner::is_spawnable_surface(floor) {
+                                        continue;
+                                    }
+                                    if at(y + 1).is_some_and(golem_passable)
+                                        && at(y + 2).is_some_and(golem_passable)
+                                        && at(y + 3).is_some_and(golem_passable)
+                                    {
+                                        y_hit = Some(y + 1);
+                                        break;
+                                    }
+                                }
+                                y_hit
+                            };
+                            let Some(gy) = found_y else {
                                 continue;
-                            }
-                            let ground = pumpkin_util::math::position::BlockPos::new(gx, top, gz);
-                            if !crate::entity::ai::path::loaded_state(self, ground)
-                                .await
-                                .and_then(pumpkin_world::block::registry::get_state_by_state_id)
-                                .is_some_and(|s| s.is_solid && !s.is_liquid)
-                            {
-                                continue;
-                            }
+                            };
                             let spawn_pos = Vector3::new(
                                 f64::from(gx) + 0.5,
                                 f64::from(gy),
