@@ -4,6 +4,8 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
+- **Optimization handoff:** See [optimization roadmap](docs/optimization-roadmap.md) for completed work, the next unchecked phase and owner verification limits.
+
 - **Phase 16.4:** `checkpoint::finish` snapshots the final saves on clean shutdown. Recovery verifies the restored files before marking the original generation clean. Keep both paths under their existing world barriers.
 
 - **Phase 16.3:** Use `pumpkin/src/entity/components.rs` for supported protocol 769 stack overrides. Keep custom cooldown groups per player. Late TNT cart tracking replays status 10 without resetting the fuse. Owner visual verification remains pending.
