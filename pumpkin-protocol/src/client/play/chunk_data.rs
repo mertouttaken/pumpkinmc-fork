@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io::Write};
+use std::{cell::Cell, io::Write};
 
 use crate::{
     ClientPacket, VarInt,
@@ -105,57 +105,36 @@ fn write_heterogeneous_subchunk(
     subchunk: &[u16; SUBCHUNK_VOLUME],
 ) -> Result<(), WritingError> {
     let mut block_count: i16 = 0;
-    let mut palette: Vec<u16> = Vec::with_capacity(16);
-    let mut palette_map: Option<HashMap<u16, u8>> = None;
-    let mut indices = [0u8; SUBCHUNK_VOLUME];
-    let mut direct = false;
-
-    let first = subchunk[0];
-    palette.push(first);
-    let mut last_state = first;
-    let mut last_idx: u8 = 0;
-
-    for (pos, &state) in subchunk.iter().enumerate() {
-        if state != 0 {
-            block_count += 1;
-        }
-        if direct {
-            continue;
-        }
-        if state == last_state {
-            indices[pos] = last_idx;
-            continue;
-        }
-        let idx = if let Some(map) = palette_map.as_mut() {
-            if let Some(&existing) = map.get(&state) {
-                existing
-            } else if palette.len() < 256 {
-                let next = palette.len() as u8;
-                palette.push(state);
-                map.insert(state, next);
-                next
-            } else {
-                direct = true;
-                continue;
-            }
-        } else if let Some(existing) = palette.iter().position(|&b| b == state) {
-            existing as u8
-        } else {
-            let next = palette.len() as u8;
-            palette.push(state);
-            if palette.len() > 16 {
-                let mut map = HashMap::with_capacity(32);
-                for (i, &id) in palette.iter().enumerate() {
-                    map.insert(id, i as u8);
-                }
-                palette_map = Some(map);
-            }
-            next
-        };
-        last_state = state;
-        last_idx = idx;
-        indices[pos] = idx;
+    // Reuse one byte per possible state on each encoding thread. Hints are
+    // validated against the current palette, so old sections need no clearing.
+    thread_local! {
+        static HINTS: [Cell<u8>; 1 << 16] = const { [const { Cell::new(0) }; 1 << 16] };
     }
+    let mut entries = [0u16; 256];
+    let mut indices = [0u8; SUBCHUNK_VOLUME];
+    let mut len = 0usize;
+    let mut direct = false;
+    HINTS.with(|hints| {
+        for (pos, &state) in subchunk.iter().enumerate() {
+            block_count += i16::from(state != 0);
+            let hint = &hints[usize::from(state)];
+            let idx = usize::from(hint.get());
+            if idx < len && entries[idx] == state {
+                indices[pos] = idx as u8;
+            } else if len < entries.len() {
+                entries[len] = state;
+                hint.set(len as u8);
+                indices[pos] = len as u8;
+                len += 1;
+            } else {
+                // Direct encoding still needs the count for the entire section.
+                block_count += subchunk[pos + 1..].iter().filter(|&&id| id != 0).count() as i16;
+                direct = true;
+                break;
+            }
+        }
+    });
+    let palette = &entries[..len];
 
     data_buf.write_i16_be(block_count)?;
 
@@ -178,7 +157,7 @@ fn write_heterogeneous_subchunk(
         let bits = u32::from(ceil_log2(palette.len() as u32)).max(4);
         data_buf.write_u8_be(bits as u8)?;
         data_buf.write_var_int(&VarInt(palette.len() as i32))?;
-        for &id in &palette {
+        for &id in palette {
             data_buf.write_var_int(&VarInt(i32::from(id)))?;
         }
 

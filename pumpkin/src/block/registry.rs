@@ -16,14 +16,50 @@ pub enum BlockActionResult {
     Consume,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RandomTickTarget {
+    pub block_id: u16,
+    pub handler: bool,
+    pub extra: bool,
+}
+
 #[derive(Default)]
 pub struct BlockRegistry {
     by_id: Vec<Option<Arc<dyn PumpkinBlock>>>,
     random_tick_by_id: Vec<bool>,
+    random_tick_states: std::sync::OnceLock<Box<[Option<RandomTickTarget>]>>,
     redstone_by_id: Vec<bool>,
 }
 
 impl BlockRegistry {
+    // Derived from this registry's handlers, including any replacements.
+    pub(crate) fn random_tick_targets(&self) -> &[Option<RandomTickTarget>] {
+        self.random_tick_states.get_or_init(|| {
+            let mut targets = Vec::new();
+            for block in (0..=u16::MAX).filter_map(Block::from_id) {
+                let handler = self.has_random_tick(block.id);
+                let extra = block.name.contains("copper")
+                    || matches!(block.name, "bee_nest" | "beehive" | "conduit");
+                if !handler && !extra {
+                    continue;
+                }
+                let target = RandomTickTarget {
+                    block_id: block.id,
+                    handler,
+                    extra,
+                };
+                for state in block.states {
+                    let idx = usize::from(state.id);
+                    if idx >= targets.len() {
+                        targets.resize(idx + 1, None);
+                    }
+                    targets[idx] = Some(target);
+                }
+            }
+            targets.into_boxed_slice()
+        })
+    }
+
     pub fn register<T: PumpkinBlock + BlockMetadata + 'static>(&mut self, block: T) {
         let has_random_tick = block.has_random_tick();
         let can_emit_redstone = block.can_emit_redstone_power();
@@ -32,6 +68,7 @@ impl BlockRegistry {
             .flatten();
         let handler: Arc<dyn PumpkinBlock> = Arc::new(block);
         if let Some(id) = block_id {
+            self.random_tick_states.take();
             let idx = usize::from(id);
             if idx >= self.by_id.len() {
                 self.by_id.resize(idx + 1, None);

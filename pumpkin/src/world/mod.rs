@@ -1100,24 +1100,7 @@ impl World {
             return;
         }
 
-        static EXTRA_RANDOM_TICK: std::sync::LazyLock<Box<[bool]>> =
-            std::sync::LazyLock::new(|| {
-                let mut table = Vec::new();
-                for block_id in 0..=u16::MAX {
-                    let Some(block) = Block::from_id(block_id) else {
-                        continue;
-                    };
-                    let idx = usize::from(block.id);
-                    if idx >= table.len() {
-                        table.resize(idx + 1, false);
-                    }
-                    table[idx] = block.name.contains("copper")
-                        || matches!(block.name, "bee_nest" | "beehive" | "conduit");
-                }
-                table.into_boxed_slice()
-            });
-        let extra = &*EXTRA_RANDOM_TICK;
-
+        let targets = self.block_registry.random_tick_targets();
         let mut to_tick = Vec::new();
         // Fast local xorshift64 seeded once per tick avoids thousands of thread_rng TLS lookups.
         let mut rng_state = rand::random::<u64>() | 1;
@@ -1149,16 +1132,7 @@ impl World {
                         if state_id == 0 {
                             continue;
                         }
-                        let Some(block_id) =
-                            pumpkin_world::block::registry::get_block_id_by_state_id(state_id)
-                        else {
-                            continue;
-                        };
-                        let has_handler = self.block_registry.has_random_tick(block_id);
-                        let has_extra = extra.get(usize::from(block_id)).copied().unwrap_or(false);
-                        if (has_handler || has_extra)
-                            && let Some(block) = Block::from_id(block_id)
-                        {
+                        if let Some(&Some(target)) = targets.get(usize::from(state_id)) {
                             let x = (idx & 0xF) as i32;
                             let z = ((idx >> 4) & 0xF) as i32;
                             let y = ((idx >> 8) & 0xF) as i32;
@@ -1168,9 +1142,7 @@ impl World {
                                     base_y + y,
                                     chunk_pos.z * 16 + z,
                                 ),
-                                block,
-                                has_handler,
-                                has_extra,
+                                target,
                             ));
                         }
                     }
@@ -1178,20 +1150,23 @@ impl World {
             }
         }
 
-        for (pos, block, has_handler, has_extra) in to_tick {
+        for (pos, target) in to_tick {
             if !crate::entity::ai::path::loaded_state(self, pos)
                 .await
                 .and_then(pumpkin_world::block::registry::get_block_id_by_state_id)
-                .is_some_and(|current_id| current_id == block.id)
+                .is_some_and(|current_id| current_id == target.block_id)
             {
                 continue;
             }
-            if has_handler
+            let Some(block) = Block::from_id(target.block_id) else {
+                continue;
+            };
+            if target.handler
                 && let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block)
             {
                 pumpkin_block.random_tick(&block, self, &pos).await;
             }
-            if has_extra {
+            if target.extra {
                 if matches!(block.name, "beehive" | "bee_nest" | "conduit") {
                     self.discover_device(pos, block.name).await;
                 }

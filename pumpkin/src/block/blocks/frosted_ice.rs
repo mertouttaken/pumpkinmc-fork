@@ -94,15 +94,28 @@ async fn column(w: &World, p: BlockPos, base: i32, sky: bool, reach: i32) -> Opt
     let low = (base + 14 - reach).max(-64);
     let mut sunlight = if sky { 15u8 } else { 0 };
     let top = if sky { 319 } else { high };
+    // Subchunk storage is YZX, with the same X/Z offset in each layer.
+    let xz = (rel.z * 16 + rel.x) as usize;
+    let properties = |id| {
+        (
+            get_light_props_by_state_id(id),
+            get_face_occlusion_by_state_id(id),
+        )
+    };
     for section in ((low + 64) / 16..=(top + 64) / 16).rev() {
         let floor = section * 16 - 64;
         let end = (floor + 15).min(top);
         let start = floor.max(low);
-        let empty = matches!(
-            chunk.blocks.subchunk(section as usize),
-            SubchunkRef::Homogeneous(0)
-        );
-        if start > high && (empty || sunlight == 0) {
+        if start > high && sunlight == 0 {
+            continue;
+        }
+        let section_data = chunk.blocks.subchunk(section as usize);
+        let uniform = match section_data {
+            SubchunkRef::Homogeneous(0) => Some((0, 0)),
+            SubchunkRef::Homogeneous(id) => Some(properties(id)),
+            SubchunkRef::Heterogeneous(_) => None,
+        };
+        if start > high && uniform == Some((0, 0)) {
             if sunlight < 15 {
                 sunlight = sunlight.saturating_sub((end - start + 1) as u8);
             }
@@ -112,17 +125,11 @@ async fn column(w: &World, p: BlockPos, base: i32, sky: bool, reach: i32) -> Opt
             if y > high && sunlight == 0 {
                 continue;
             }
-            let (packed, face) = if empty {
-                (0, 0)
-            } else {
-                let at = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                    Vector3::new(rel.x, y, rel.z),
-                );
-                let state_id = chunk.blocks.get_block(at)?;
-                (
-                    get_light_props_by_state_id(state_id),
-                    get_face_occlusion_by_state_id(state_id),
-                )
+            let (packed, face) = match section_data {
+                SubchunkRef::Heterogeneous(blocks) => {
+                    properties(blocks[(y - floor) as usize * 256 + xz])
+                }
+                SubchunkRef::Homogeneous(_) => uniform.unwrap_or_default(),
             };
             let opacity = packed >> 4;
             if face & LIGHT_FACE_POS_Y != 0 {
@@ -170,13 +177,21 @@ async fn search(w: &World, p: BlockPos, goal: u8, block: bool, darken: u8) -> u8
         return best;
     }
     let radius = i32::from(15 - minimum);
-    let side = (radius * 2 + 1) as usize;
-    let index =
-        |n: BlockPos| (n.0.x - p.0.x + radius) as usize * side + (n.0.z - p.0.z + radius) as usize;
-    let mut columns = Vec::with_capacity(side * side);
-    columns.resize_with(side * side, || None);
+    // Each step costs at least one, so only the Manhattan diamond is reachable.
+    // Row dx has 2 * (radius - |dx|) + 1 cells. Adjacent row centers
+    // are separated by the sum of their half-widths plus one.
+    let middle = radius * (radius + 1);
+    let count = (2 * middle + 1) as usize;
+    let index = |n: BlockPos| {
+        let dx = n.0.x - p.0.x;
+        let dz = n.0.z - p.0.z;
+        debug_assert!(dx.abs() + dz.abs() <= radius);
+        (middle + dx * (2 * radius + 1 - dx.abs()) + dz) as usize
+    };
+    let mut columns = Vec::with_capacity(count);
+    columns.resize_with(count, || None);
     columns[index(p)] = Some(Some(center));
-    let mut costs = vec![[u8::MAX; 29]; side * side];
+    let mut costs = vec![[u8::MAX; 29]; count];
     costs[index(p)][14] = 0;
     let mut queue = std::collections::VecDeque::from([(p, start)]);
     while let Some((cell, cost)) = queue.pop_front() {
