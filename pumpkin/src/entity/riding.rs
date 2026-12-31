@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{block::fixtures::prop, server::Server};
 use pumpkin_data::{
+    block::Block,
     entity::{EntityStatus, EntityType},
     item::Item,
     screen::WindowType,
@@ -14,9 +15,15 @@ use pumpkin_inventory::{Chest, Container, Hopper, OpenContainer};
 use pumpkin_protocol::client::play::{CPassengers, EquipmentSlot, MetaDataType, Metadata};
 use pumpkin_util::{
     GameMode,
-    math::{position::BlockPos, vector3::Vector3},
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
-use pumpkin_world::item::ItemStack;
+use pumpkin_world::{
+    block::registry::{
+        collision_shapes, get_block_by_state_id, get_block_id_by_state_id, get_state_by_state_id,
+    },
+    coordinates::ChunkRelativeBlockCoordinates,
+    item::ItemStack,
+};
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 use tokio::sync::Mutex;
 type Storage = Arc<Mutex<Box<dyn Container>>>;
@@ -26,6 +33,9 @@ pub struct Ride {
     pub armor: Option<ItemStack>,
     pub storage: Option<Storage>,
     pub velocity: (f64, f64),
+    vy: f64,
+    fall_distance: f32,
+    fall_impact: f64,
     pub ticks: u32,
     pub last_move: Option<(i32, Vector3<f64>)>,
     pub fuel: u32,
@@ -613,13 +623,37 @@ impl MobEntity {
         } else if n.ends_with("minecart") {
             let before = r.tnt_fuse;
             let impact_speed = r.velocity.0.hypot(r.velocity.1);
+            let mut fell_into_void = false;
             if before != Some(0) {
-                cart(e, &mut r, passengers.first()).await;
+                fell_into_void = cart(e, &mut r, passengers.first()).await == CartOutcome::Void;
+            }
+            if fell_into_void {
+                for id in r.seats.drain(..) {
+                    if let Some(p) = w.get_player_by_id(id).await {
+                        let _ = p.riding.compare_exchange(e.entity_id, -1, Relaxed, Relaxed);
+                    }
+                }
+                self.has_riders.store(false, Relaxed);
+                r.sync(e).await;
+                let storage = r.storage.take();
+                drop(r);
+                drop(a);
+                if let Some(menu) = storage {
+                    let mut views = w.open_containers.write().await;
+                    views.retain(|_, v| !Arc::ptr_eq(&v.contents(), &menu));
+                }
+                if self.living_entity.health.swap(0.) > 0. {
+                    e.remove().await;
+                }
+                return true;
             }
             if n == "tnt_minecart"
                 && let Some(left) = r.tnt_fuse
             {
-                let speed = impact_speed.max(r.velocity.0.hypot(r.velocity.1)).min(5.);
+                let speed = impact_speed
+                    .max(r.velocity.0.hypot(r.velocity.1))
+                    .max(r.fall_impact)
+                    .min(5.);
                 let announce = !r.fuse_announced;
                 r.fuse_announced = true;
                 r.tnt_fuse = Some(left.saturating_sub(1));
@@ -677,23 +711,554 @@ impl MobEntity {
         true
     }
 }
-async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
-    let world = e.world.read().await.clone();
-    let mut at = e.block_pos.load();
-    let mut rail = None;
-    for pos in [at, at.down(), at.up()] {
-        if let Ok((b, s)) = world.get_block_and_block_state(&pos).await
-            && b.name.ends_with("rail")
-        {
-            at = pos;
-            rail = Some((b, s));
-            break;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CartOutcome {
+    Normal,
+    Void,
+}
+
+const CART_HALF_WIDTH: f64 = 0.49;
+const CART_HEIGHT: f64 = 0.70;
+const CART_GRAVITY: f64 = 0.04;
+const CART_WATER_GRAVITY: f64 = 0.02;
+const CART_VOID_Y: f64 = -128.0;
+
+#[inline]
+const fn is_rail_block_id(id: u16) -> bool {
+    id == Block::RAIL.id
+        || id == Block::POWERED_RAIL.id
+        || id == Block::DETECTOR_RAIL.id
+        || id == Block::ACTIVATOR_RAIL.id
+}
+
+#[inline]
+fn block_state_in_chunk(
+    chunk: &pumpkin_world::chunk::ChunkData,
+    rel_x: i32,
+    y: i32,
+    rel_z: i32,
+) -> u16 {
+    if !(-64..320).contains(&y) {
+        return 0;
+    }
+    chunk
+        .blocks
+        .get_block(ChunkRelativeBlockCoordinates::from(Vector3::new(
+            rel_x, y, rel_z,
+        )))
+        .unwrap_or(0)
+}
+
+async fn loaded_block_state(world: &crate::world::World, pos: BlockPos) -> Option<u16> {
+    let chunk = world
+        .level
+        .try_get_chunk(Vector2::new(pos.0.x >> 4, pos.0.z >> 4))
+        .map(|c| c.value().clone())?;
+    if !(-64..320).contains(&pos.0.y) {
+        return Some(0);
+    }
+    let guard = chunk.read().await;
+    Some(block_state_in_chunk(
+        &guard,
+        pos.0.x & 15,
+        pos.0.y,
+        pos.0.z & 15,
+    ))
+}
+
+#[inline]
+fn has_support_at_y(
+    state_id: u16,
+    block_x: i32,
+    block_y: i32,
+    block_z: i32,
+    pos_x: f64,
+    foot_y: f64,
+    pos_z: f64,
+) -> bool {
+    if state_id == 0 {
+        return false;
+    }
+    let Some(shapes) = collision_shapes(state_id) else {
+        return false;
+    };
+    let min_top = foot_y - 0.05;
+    let bx = block_x as f64;
+    let by = block_y as f64;
+    let bz = block_z as f64;
+    shapes.iter().any(|s| {
+        by + s.max[1] >= min_top
+            && pos_x + CART_HALF_WIDTH > bx + s.min[0]
+            && pos_x - CART_HALF_WIDTH < bx + s.max[0]
+            && pos_z + CART_HALF_WIDTH > bz + s.min[2]
+            && pos_z - CART_HALF_WIDTH < bz + s.max[2]
+    })
+}
+
+/// Zero-allocation, single-chunk-fast-path collision visitor over loaded chunks.
+/// Returns `false` if any overlapped chunk is unloaded (never loads chunks).
+async fn visit_loaded_boxes(
+    world: &crate::world::World,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    min_z: f64,
+    max_z: f64,
+    mut f: impl FnMut(f64, f64, f64, f64, f64, f64),
+) -> bool {
+    let bx0 = min_x.floor() as i32;
+    let bx1 = max_x.floor() as i32;
+    let bz0 = min_z.floor() as i32;
+    let bz1 = max_z.floor() as i32;
+    let by0 = (min_y.floor() as i32 - 1).max(-64);
+    let by1 = (max_y.floor() as i32).min(319);
+    let cx0 = bx0 >> 4;
+    let cx1 = bx1 >> 4;
+    let cz0 = bz0 >> 4;
+    let cz1 = bz1 >> 4;
+
+    if cx0 == cx1 && cz0 == cz1 {
+        let Some(chunk) = world
+            .level
+            .try_get_chunk(Vector2::new(cx0, cz0))
+            .map(|c| c.value().clone())
+        else {
+            return false;
+        };
+        if by0 <= by1 {
+            let guard = chunk.read().await;
+            for x in bx0..=bx1 {
+                let rx = x & 15;
+                for z in bz0..=bz1 {
+                    let rz = z & 15;
+                    for y in by0..=by1 {
+                        let state = block_state_in_chunk(&guard, rx, y, rz);
+                        if state == 0 {
+                            continue;
+                        }
+                        if let Some(shapes) = collision_shapes(state) {
+                            let xf = x as f64;
+                            let yf = y as f64;
+                            let zf = z as f64;
+                            for s in shapes.iter() {
+                                f(
+                                    xf + s.min[0],
+                                    xf + s.max[0],
+                                    yf + s.min[1],
+                                    yf + s.max[1],
+                                    zf + s.min[2],
+                                    zf + s.max[2],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    for cx in cx0..=cx1 {
+        for cz in cz0..=cz1 {
+            let Some(chunk) = world
+                .level
+                .try_get_chunk(Vector2::new(cx, cz))
+                .map(|c| c.value().clone())
+            else {
+                return false;
+            };
+            if by0 <= by1 {
+                let guard = chunk.read().await;
+                let x0 = bx0.max(cx * 16);
+                let x1 = bx1.min(cx * 16 + 15);
+                let z0 = bz0.max(cz * 16);
+                let z1 = bz1.min(cz * 16 + 15);
+                for x in x0..=x1 {
+                    let rx = x & 15;
+                    for z in z0..=z1 {
+                        let rz = z & 15;
+                        for y in by0..=by1 {
+                            let state = block_state_in_chunk(&guard, rx, y, rz);
+                            if state == 0 {
+                                continue;
+                            }
+                            if let Some(shapes) = collision_shapes(state) {
+                                let xf = x as f64;
+                                let yf = y as f64;
+                                let zf = z as f64;
+                                for s in shapes.iter() {
+                                    f(
+                                        xf + s.min[0],
+                                        xf + s.max[0],
+                                        yf + s.min[1],
+                                        yf + s.max[1],
+                                        zf + s.min[2],
+                                        zf + s.max[2],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    let Some((b, s)) = rail else {
-        r.velocity = (0., 0.);
-        return;
+    true
+}
+
+async fn off_rail_cart(
+    world: &crate::world::World,
+    e: &Entity,
+    r: &mut Ride,
+    p: Option<&Arc<Player>>,
+    pos: Vector3<f64>,
+    in_water: bool,
+    knock: Vector3<f64>,
+) -> CartOutcome {
+    let (mut vx, mut vz) = r.velocity;
+    let mut vy = r.vy;
+    vx += knock.x;
+    vy += knock.y;
+    vz += knock.z;
+    if let Some(player) = p
+        && player.controls.load(Relaxed) & 1 != 0
+        && vx.hypot(vz) < 0.1
+    {
+        let yaw = f64::from(player.living_entity.entity.yaw.load()).to_radians();
+        vx -= yaw.sin() * 0.05;
+        vz += yaw.cos() * 0.05;
+    }
+    if r.fuel > 0 {
+        r.fuel -= 1;
+    }
+    let horiz_speed = vx.hypot(vz);
+    if horiz_speed > 0.4 {
+        let scale = 0.4 / horiz_speed;
+        vx *= scale;
+        vz *= scale;
+    }
+
+    if in_water {
+        r.fall_distance = 0.0;
+        vy = (vy - CART_WATER_GRAVITY) * 0.8;
+    } else {
+        vy = (vy - CART_GRAVITY) * 0.98;
+    }
+    vy = vy.clamp(-3.92, 3.92);
+
+    // 1. Resolve Y axis first (prevents tunneling through slabs/floors at high fall speed).
+    let mut next_y = pos.y + vy;
+    let mut hit_ground = false;
+    let mut hit_ceiling = false;
+    let y_min = pos.y.min(next_y);
+    let y_max = pos.y.max(next_y) + CART_HEIGHT;
+    let loaded = visit_loaded_boxes(
+        world,
+        pos.x - CART_HALF_WIDTH,
+        pos.x + CART_HALF_WIDTH,
+        y_min,
+        y_max,
+        pos.z - CART_HALF_WIDTH,
+        pos.z + CART_HALF_WIDTH,
+        |bmin_x, bmax_x, bmin_y, bmax_y, bmin_z, bmax_z| {
+            if pos.x + CART_HALF_WIDTH <= bmin_x
+                || pos.x - CART_HALF_WIDTH >= bmax_x
+                || pos.z + CART_HALF_WIDTH <= bmin_z
+                || pos.z - CART_HALF_WIDTH >= bmax_z
+            {
+                return;
+            }
+            if vy < 0.0 {
+                if bmax_y <= pos.y + 1e-6 && bmax_y > next_y {
+                    next_y = bmax_y;
+                    hit_ground = true;
+                }
+            } else if vy > 0.0
+                && bmin_y >= pos.y + CART_HEIGHT - 1e-6
+                && bmin_y - CART_HEIGHT < next_y
+            {
+                next_y = bmin_y - CART_HEIGHT;
+                hit_ceiling = true;
+            }
+        },
+    )
+    .await;
+    if !loaded {
+        r.velocity = (0.0, 0.0);
+        r.vy = 0.0;
+        return CartOutcome::Normal;
+    }
+
+    if hit_ground {
+        let fell = (pos.y - next_y).max(0.0) as f32;
+        let landed_in_water = in_water
+            || loaded_block_state(world, BlockPos::floored(pos.x, next_y + 0.2, pos.z))
+                .await
+                .and_then(get_block_id_by_state_id)
+                == Some(Block::WATER.id);
+        if !landed_in_water {
+            r.fall_distance += fell;
+            if e.entity_type == EntityType::TNT_MINECART && r.fall_distance >= 3.0 {
+                r.fall_impact = (f64::from(r.fall_distance) / 10.0).min(5.0);
+                r.tnt_fuse = Some(0);
+            }
+        }
+        r.fall_distance = 0.0;
+        vy = 0.0;
+        e.on_ground.store(true, Relaxed);
+    } else {
+        if hit_ceiling {
+            vy = 0.0;
+        }
+        e.on_ground.store(false, Relaxed);
+        if in_water {
+            r.fall_distance = 0.0;
+        } else if next_y < pos.y {
+            r.fall_distance += (pos.y - next_y) as f32;
+        } else if next_y > pos.y {
+            r.fall_distance = 0.0;
+        }
+    }
+
+    // 2. Resolve X and Z axes only when horizontally moving.
+    let mut next_x = pos.x;
+    let mut next_z = pos.z;
+    let mut hit_wall = false;
+    let pre_impact_speed = vx.hypot(vz);
+
+    if vx != 0.0 {
+        let mut target_x = pos.x + vx;
+        let x_min = pos.x.min(target_x) - CART_HALF_WIDTH;
+        let x_max = pos.x.max(target_x) + CART_HALF_WIDTH;
+        let ok = visit_loaded_boxes(
+            world,
+            x_min,
+            x_max,
+            next_y + 1e-4,
+            next_y + CART_HEIGHT,
+            pos.z - CART_HALF_WIDTH,
+            pos.z + CART_HALF_WIDTH,
+            |bmin_x, bmax_x, bmin_y, bmax_y, bmin_z, bmax_z| {
+                if next_y + CART_HEIGHT <= bmin_y
+                    || next_y + 1e-4 >= bmax_y
+                    || pos.z + CART_HALF_WIDTH <= bmin_z
+                    || pos.z - CART_HALF_WIDTH >= bmax_z
+                {
+                    return;
+                }
+                if vx > 0.0 {
+                    if bmin_x >= pos.x + CART_HALF_WIDTH - 1e-6
+                        && bmin_x - CART_HALF_WIDTH < target_x
+                    {
+                        target_x = bmin_x - CART_HALF_WIDTH;
+                        hit_wall = true;
+                    }
+                } else if bmax_x <= pos.x - CART_HALF_WIDTH + 1e-6
+                    && bmax_x + CART_HALF_WIDTH > target_x
+                {
+                    target_x = bmax_x + CART_HALF_WIDTH;
+                    hit_wall = true;
+                }
+            },
+        )
+        .await;
+        if !ok {
+            r.velocity = (0.0, 0.0);
+            r.vy = 0.0;
+            return CartOutcome::Normal;
+        }
+        next_x = target_x;
+        if hit_wall {
+            vx = 0.0;
+        }
+    }
+
+    if vz != 0.0 {
+        let mut target_z = pos.z + vz;
+        let mut hit_z = false;
+        let z_min = pos.z.min(target_z) - CART_HALF_WIDTH;
+        let z_max = pos.z.max(target_z) + CART_HALF_WIDTH;
+        let ok = visit_loaded_boxes(
+            world,
+            next_x - CART_HALF_WIDTH,
+            next_x + CART_HALF_WIDTH,
+            next_y + 1e-4,
+            next_y + CART_HEIGHT,
+            z_min,
+            z_max,
+            |bmin_x, bmax_x, bmin_y, bmax_y, bmin_z, bmax_z| {
+                if next_y + CART_HEIGHT <= bmin_y
+                    || next_y + 1e-4 >= bmax_y
+                    || next_x + CART_HALF_WIDTH <= bmin_x
+                    || next_x - CART_HALF_WIDTH >= bmax_x
+                {
+                    return;
+                }
+                if vz > 0.0 {
+                    if bmin_z >= pos.z + CART_HALF_WIDTH - 1e-6
+                        && bmin_z - CART_HALF_WIDTH < target_z
+                    {
+                        target_z = bmin_z - CART_HALF_WIDTH;
+                        hit_z = true;
+                    }
+                } else if bmax_z <= pos.z - CART_HALF_WIDTH + 1e-6
+                    && bmax_z + CART_HALF_WIDTH > target_z
+                {
+                    target_z = bmax_z + CART_HALF_WIDTH;
+                    hit_z = true;
+                }
+            },
+        )
+        .await;
+        if !ok {
+            r.velocity = (0.0, 0.0);
+            r.vy = 0.0;
+            return CartOutcome::Normal;
+        }
+        next_z = target_z;
+        if hit_z {
+            vz = 0.0;
+            hit_wall = true;
+        }
+    }
+
+    if hit_wall && e.entity_type == EntityType::TNT_MINECART && pre_impact_speed >= 0.1 {
+        r.tnt_fuse = Some(0);
+        r.fall_impact = r.fall_impact.max(pre_impact_speed);
+    }
+
+    if next_y < CART_VOID_Y {
+        return CartOutcome::Void;
+    }
+
+    let drag = if in_water {
+        0.8
+    } else if hit_ground {
+        0.5
+    } else {
+        0.95
     };
+    vx *= drag;
+    vz *= drag;
+    if vx.abs() < 1e-4 {
+        vx = 0.0;
+    }
+    if vz.abs() < 1e-4 {
+        vz = 0.0;
+    }
+    r.velocity = (vx, vz);
+    r.vy = vy;
+
+    let next = Vector3::new(next_x, next_y, next_z);
+    if next != pos {
+        let yaw = if vx != 0.0 || vz != 0.0 {
+            (-vx).atan2(vz).to_degrees() as f32
+        } else {
+            e.yaw.load()
+        };
+        if pumpkin_config::advanced_config().minecart_improvements {
+            let movement = next.sub(&pos);
+            e.set_pos(next);
+            e.set_rotation(yaw, 0.);
+            e.tracked(
+                world,
+                &pumpkin_protocol::client::play::tracking::CMinecartSteps {
+                    id: e.entity_id.into(),
+                    count: 1.into(),
+                    position: super::sync::coords(next),
+                    motion: super::sync::coords(movement),
+                    yaw: (yaw * 256. / 360.).floor().rem_euclid(256.) as u8,
+                    pitch: 0,
+                    weight: (movement.length() as f32).max(1e-4),
+                },
+            )
+            .await;
+        } else {
+            e.sync_motion(next, Vector3::new(vx, vy, vz), yaw, 0.).await;
+        }
+    }
+    CartOutcome::Normal
+}
+
+async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) -> CartOutcome {
+    let world = e.world.read().await.clone();
+    let pos = e.pos.load();
+    let mut at = e.block_pos.load();
+    let chunk_key = Vector2::new(at.0.x >> 4, at.0.z >> 4);
+    let Some(chunk) = world
+        .level
+        .try_get_chunk(chunk_key)
+        .map(|c| c.value().clone())
+    else {
+        r.velocity = (0., 0.);
+        r.vy = 0.;
+        return CartOutcome::Normal;
+    };
+
+    // Single chunk read lock: detect nearby rail, water and off-rail support in one pass.
+    let rx = at.0.x & 15;
+    let rz = at.0.z & 15;
+    let below_y = (pos.y - 0.05).floor() as i32;
+    let (rail_match, in_water, supported_below) = {
+        let guard = chunk.read().await;
+        let mut found = None;
+        let candidates: &[BlockPos] = if r.vy < -0.05 {
+            &[at]
+        } else {
+            &[at, at.down(), at.up()]
+        };
+        for &cpos in candidates {
+            let sid = block_state_in_chunk(&guard, rx, cpos.0.y, rz);
+            if sid != 0
+                && get_block_id_by_state_id(sid).is_some_and(is_rail_block_id)
+                && let (Some(b), Some(s)) = (get_block_by_state_id(sid), get_state_by_state_id(sid))
+            {
+                found = Some((cpos, b, s));
+                break;
+            }
+        }
+        let water_y = (pos.y + 0.2).floor() as i32;
+        let water_sid = block_state_in_chunk(&guard, rx, water_y, rz);
+        let in_water =
+            water_sid != 0 && get_block_id_by_state_id(water_sid) == Some(Block::WATER.id);
+        let below_sid = block_state_in_chunk(&guard, rx, below_y, rz);
+        let supported = has_support_at_y(below_sid, at.0.x, below_y, at.0.z, pos.x, pos.y, pos.z);
+        (found, in_water, supported)
+    };
+
+    let Some((rail_pos, b, s)) = rail_match else {
+        let knock = e.velocity.swap(Vector3::new(0., 0., 0.));
+        let rider_push = p.is_some_and(|pl| pl.controls.load(Relaxed) & 1 != 0);
+        // Ultra-fast O(1) idle sleep for parked off-rail minecarts on solid ground.
+        if e.on_ground.load(Relaxed)
+            && supported_below
+            && !in_water
+            && r.velocity == (0.0, 0.0)
+            && r.vy == 0.0
+            && knock.x == 0.0
+            && knock.y == 0.0
+            && knock.z == 0.0
+            && r.fuel == 0
+            && !rider_push
+        {
+            return CartOutcome::Normal;
+        }
+        return off_rail_cart(&world, e, r, p, pos, in_water, knock).await;
+    };
+
+    at = rail_pos;
+    if e.entity_type == EntityType::TNT_MINECART && r.fall_distance >= 3.0 {
+        r.fall_impact = (f64::from(r.fall_distance) / 10.0).min(5.0);
+        r.tnt_fuse = Some(0);
+        r.fall_distance = 0.0;
+        r.vy = 0.0;
+        return CartOutcome::Normal;
+    }
+    r.fall_distance = 0.0;
+    r.fall_impact = 0.0;
+    r.vy = 0.0;
+    e.on_ground.store(true, Relaxed);
     if e.entity_type == EntityType::TNT_MINECART
         && r.tnt_fuse.is_none()
         && b.name == "activator_rail"
@@ -744,10 +1309,9 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
                         at.0.y as f64,
                         at.0.z as f64 + 0.5 + dz * dir,
                     );
-                    if world
-                        .get_block_state(&block)
+                    if loaded_block_state(&world, block)
                         .await
-                        .is_ok_and(|s| !s.collision_shapes.is_empty())
+                        .is_some_and(|sid| !collision_shapes(sid).unwrap_or_default().is_empty())
                     {
                         speed = -dir * 0.02;
                         break;
@@ -765,28 +1329,25 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
     speed = speed.clamp(-0.4, 0.4);
     if speed.abs() < 0.001 {
         r.velocity = (0., 0.);
-        return;
+        return CartOutcome::Normal;
     }
     let origin = at.0.to_f64();
-    let pos = e.pos.load();
     let d = (pos.x - origin.x - ax) * dx + (pos.z - origin.z - az) * dz + speed;
     let next = origin.add_raw(
         ax + d * dx,
         0.0625 + if slope < 0. { 1. - d } else { slope * d },
         az + d * dz,
     );
-    let ahead = world
-        .get_block_state(&BlockPos::floored(next.x, next.y + 0.5, next.z))
-        .await;
+    let ahead = loaded_block_state(&world, BlockPos::floored(next.x, next.y + 0.5, next.z)).await;
     // Missing terrain can stop a cart, but only a confirmed impact can ignite it.
-    if !ahead.as_ref().is_ok_and(|s| s.collision_shapes.is_empty()) {
-        if ahead.is_ok() && e.entity_type == EntityType::TNT_MINECART && speed.abs() >= 0.1 {
+    if !ahead.is_some_and(|sid| collision_shapes(sid).unwrap_or_default().is_empty()) {
+        if ahead.is_some() && e.entity_type == EntityType::TNT_MINECART && speed.abs() >= 0.1 {
             r.tnt_fuse = Some(0);
             r.velocity = (speed * dx, speed * dz);
         } else {
             r.velocity = (0., 0.);
         }
-        return;
+        return CartOutcome::Normal;
     }
     speed *= if e.entity_type == EntityType::CHEST_MINECART {
         // Empty storage carts coast farther. Use the same 0..15 fill level as a comparator.
@@ -833,6 +1394,7 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
     } else {
         e.teleport(next, yaw, 0.).await;
     }
+    CartOutcome::Normal
 }
 
 pub(crate) async fn spawn_vehicle(
