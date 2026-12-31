@@ -4,6 +4,8 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
+- **Phase 16.4:** `checkpoint::finish` snapshots the final saves on clean shutdown. Recovery verifies the restored files before marking the original generation clean. Keep both paths under their existing world barriers.
+
 - **Phase 16.3:** Use `pumpkin/src/entity/components.rs` for supported protocol 769 stack overrides. Keep custom cooldown groups per player. Late TNT cart tracking replays status 10 without resetting the fuse. Owner visual verification remains pending.
 
 - **Scheduled block ticks:** Keep deadlines relative to block tick advances. Both zero and one run on the next advance. Preserve insertion order for equal priorities and keep the first insertion when coalescing duplicates. Save remaining delays in insertion order per chunk and compare them again after disk I/O before eviction. Both indexes in `pumpkin-world/src/level/block_ticks.rs` must change under the same lock.

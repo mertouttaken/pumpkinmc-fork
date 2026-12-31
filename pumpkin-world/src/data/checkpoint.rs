@@ -155,6 +155,16 @@ fn publish(root: &Path, head: &Manifest) -> io::Result<()> {
 
 /// The caller must hold the simulation and chunk-save barriers for the full copy.
 pub fn commit(root: &Path) -> io::Result<()> {
+    snapshot(root, true)
+}
+
+// On shutdown the last region flush and the final sidecar writes can differ
+// from the periodic checkpoint. Publish their hashes and clean flag together.
+pub fn finish(root: &Path) -> io::Result<()> {
+    snapshot(root, false)
+}
+
+fn snapshot(root: &Path, running: bool) -> io::Result<()> {
     let slot = read_head(root)?.map_or(0, |old| 1 - old.slot);
     let dest = folder(root, slot)?;
     let entries = list(root)?;
@@ -181,27 +191,37 @@ pub fn commit(root: &Path) -> io::Result<()> {
         })
         .collect();
     let files: BTreeMap<String, [u8; 32]> = hashed?.into_iter().collect();
-    publish(
-        root,
-        &Manifest {
-            slot,
-            running: true,
-            files,
-        },
-    )
+    let head = Manifest {
+        slot,
+        running,
+        files,
+    };
+    // Detect a new or removed region/profile during the parallel snapshot.
+    check_file_set(root, &head)?;
+    publish(root, &head)
 }
 
-/// A clean stop allows intentional offline edits before the next baseline.
-pub fn finish(root: &Path) -> io::Result<()> {
-    if let Some(mut head) = read_head(root)? {
-        head.running = false;
-        publish(root, &head)?;
+fn check_file_set(root: &Path, head: &Manifest) -> io::Result<()> {
+    let names = list(root)?;
+    if names.len() != head.files.len() || names.iter().any(|name| !head.files.contains_key(name)) {
+        return Err(invalid("World file set changed during checkpoint"));
     }
     Ok(())
 }
 
+fn verify_files(root: &Path, head: &Manifest) -> io::Result<()> {
+    head.files.par_iter().try_for_each(|(name, expected)| {
+        if transfer(&root.join(name), io::sink())? != *expected {
+            return Err(invalid(&format!(
+                "Checkpoint verification failed for {name}"
+            )));
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn recover(root: &Path) -> io::Result<()> {
-    let Some(head) = read_head(root)? else {
+    let Some(mut head) = read_head(root)? else {
         return Ok(());
     };
     if !head.running {
@@ -209,12 +229,7 @@ pub(crate) fn recover(root: &Path) -> io::Result<()> {
     }
     let source = folder(root, head.slot)?;
     // Verify everything across CPU cores before touching even one live world file.
-    head.files.par_iter().try_for_each(|(name, expected)| {
-        if transfer(&source.join(name), io::sink())? != *expected {
-            return Err(invalid("Damaged checkpoint. Live world left untouched"));
-        }
-        Ok(())
-    })?;
+    verify_files(&source, &head)?;
     let current = list(root)?;
     let archive = root
         .join(STORE)
@@ -241,10 +256,16 @@ pub(crate) fn recover(root: &Path) -> io::Result<()> {
             copy(&source.join(name), &dst, Some(*hash))?;
         }
     }
+    // Keep the original slot replayable until every restored live file has
+    // been verified, including files previously skipped as unchanged.
+    check_file_set(root, &head)?;
+    verify_files(root, &head)?;
+    head.running = false;
+    publish(root, &head)?;
     log::warn!(
         "Recovered checkpoint {}. Interrupted files retained in {}",
         head.slot,
         archive.display()
     );
-    finish(root)
+    Ok(())
 }

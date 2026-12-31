@@ -60,7 +60,14 @@ Remaining minor vanilla 1.21.4 gaps inside Skyblock scope (source-reviewed; game
 | `debug_stick_state` | Creative operators at level 2 or higher select a property with left click and cycle it with right click. Sneaking reverses the order. Preserve per-block selections on the same stack. |
 
 - [ ] **Client visual/animation timing:** Live client verification of late-tracking TNT minecart fuse animations, Totem/Elder Guardian visuals, Llama/Pig/Strider client sync and container lid counts.
-- [ ] **Separate persistence transactions:** Region chunks and sidecar JSON stores are coordinated via `.pumpkin-checkpoints-v1/` crash recovery, not a single atomic database transaction.
+
+#### 16.4 — World checkpoint consistency
+
+- [x] Clean shutdown snapshots the final world files into the inactive slot. The atomic manifest update selects that generation and marks it clean together. Intentional offline edits remain supported.
+- [x] Before publishing a checkpoint, compare the managed file set with the captured names. A changed file set aborts publication.
+- [x] Recovery validates the source generation before restoring files, then checks the live file set and hashes before marking recovery complete. A failed verification leaves the running generation available for retry.
+- [ ] Region chunks, player profiles and JSON sidecars remain separate files coordinated by the checkpoint manifest. Shutdown now incurs an additional snapshot pass. Crash recovery and clean restart still need owner verification.
+
 - [ ] **Full Spigot Java plugin API compatibility:** Out of scope for the native Rust plugin bus.
 
 
