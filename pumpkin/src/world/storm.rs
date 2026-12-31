@@ -70,8 +70,11 @@ impl World {
     }
 
     /// Vanilla 1.21.4 regional difficulty special multiplier (`0.0..=1.0`) derived
-    /// from difficulty, world day time and moon phase (chunk inhabited time is 0).
-    pub(crate) async fn regional_difficulty(&self) -> (Difficulty, f32) {
+    /// from difficulty, world day time, moon phase and per-chunk `InhabitedTime`.
+    pub(crate) async fn regional_difficulty_at(
+        &self,
+        pos: pumpkin_util::math::vector3::Vector3<f64>,
+    ) -> (Difficulty, f32) {
         let difficulty = self.current_difficulty();
         let diff_id = match difficulty {
             Difficulty::Peaceful => return (difficulty, 0.0),
@@ -79,11 +82,34 @@ impl World {
             Difficulty::Normal => 2.0_f32,
             Difficulty::Hard => 3.0_f32,
         };
+        let inhabited = {
+            let chunk_key = Vector2::new(pos.x.floor() as i32 >> 4, pos.z.floor() as i32 >> 4);
+            if let Some(chunk) = self
+                .level
+                .try_get_chunk(chunk_key)
+                .map(|c| c.value().clone())
+            {
+                chunk
+                    .read()
+                    .await
+                    .inhabited_time
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .max(0)
+            } else {
+                0
+            }
+        };
         let day_time = self.level_time.lock().await.time_of_day;
         const MOON: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
         let moon = MOON[day_time.div_euclid(24_000).rem_euclid(8) as usize];
         let day_factor = ((day_time as f32 - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
-        let mut bonus = (moon * 0.25).min(day_factor);
+        let mut bonus = (inhabited as f32 / 3_600_000.0).clamp(0.0, 1.0)
+            * if matches!(difficulty, Difficulty::Hard) {
+                1.0
+            } else {
+                0.75
+            };
+        bonus += (moon * 0.25).min(day_factor);
         if matches!(difficulty, Difficulty::Easy) {
             bonus *= 0.5;
         }

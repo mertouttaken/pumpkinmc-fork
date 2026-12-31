@@ -499,6 +499,8 @@ impl Default for EntityTrackingRange {
 pub struct Performance {
     pub spawn_animals: bool,
     pub spawn_monsters: bool,
+    pub spawn_water_animals: bool,
+    pub spawn_ambient: bool,
     pub trident_despawn_rate: u32,
     pub max_unacked_chunk_batches: u8,
     pub mob_spawner_tick_rate: u16,
@@ -517,6 +519,8 @@ impl Default for Performance {
         Self {
             spawn_animals: true,
             spawn_monsters: true,
+            spawn_water_animals: true,
+            spawn_ambient: true,
             trident_despawn_rate: 1200,
             max_unacked_chunk_batches: 10,
             mob_spawner_tick_rate: 1,
@@ -595,12 +599,16 @@ impl Default for ChunkGc {
 pub struct TicksPer {
     pub animal_spawns: u32,
     pub monster_spawns: u32,
+    pub water_spawns: u32,
+    pub ambient_spawns: u32,
 }
 impl Default for TicksPer {
     fn default() -> Self {
         Self {
             animal_spawns: 400,
             monster_spawns: 1,
+            water_spawns: 40,
+            ambient_spawns: 20,
         }
     }
 }
@@ -610,12 +618,18 @@ impl Default for TicksPer {
 pub struct SpawnLimits {
     pub animals: usize,
     pub monsters: usize,
+    pub water_animals: usize,
+    pub water_ambient: usize,
+    pub ambient: usize,
 }
 impl Default for SpawnLimits {
     fn default() -> Self {
         Self {
             animals: 10,
             monsters: 70,
+            water_animals: 5,
+            water_ambient: 20,
+            ambient: 15,
         }
     }
 }
@@ -727,6 +741,8 @@ pub struct MobAiConfig {
     pub boss_and_ghast_griefing: bool,
     /// Enable Ender Dragon, Wither, and Warden boss AI and BossBar synchronization.
     pub boss_ai_enabled: bool,
+    /// Enable the Warden AI system (vibration sensing, sniffing, Darkness, anger, Sonic Boom, burrowing).
+    pub warden_ai_enabled: bool,
     /// Enable Warden wall-penetrating Sonic Boom attack and Darkness pulse.
     pub warden_sonic_boom: bool,
     /// Enable workstation-based Villager professions and XP trade leveling.
@@ -750,6 +766,7 @@ impl Default for MobAiConfig {
             blaze_volley_count: 3,
             boss_and_ghast_griefing: true,
             boss_ai_enabled: true,
+            warden_ai_enabled: true,
             warden_sonic_boom: true,
             villager_professions_and_leveling: true,
             villager_trade_rebalance: false,

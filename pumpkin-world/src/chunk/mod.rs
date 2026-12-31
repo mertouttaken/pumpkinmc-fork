@@ -120,6 +120,7 @@ pub struct ChunkData {
     pub dirty: bool,
     pub block_ticks: Vec<ScheduledTick>,
     pub fluid_ticks: Vec<ScheduledTick>,
+    pub inhabited_time: std::sync::atomic::AtomicI64,
 }
 
 /// Represents pure block data for a chunk.

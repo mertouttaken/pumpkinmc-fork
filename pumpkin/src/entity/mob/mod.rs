@@ -178,6 +178,8 @@ impl EntityBase for MobEntity {
                 living.entity.release_leash(None).await;
                 if super::riding::vehicle(living.entity.entity_type.resource_name)
                     || super::animals::horse(living.entity.entity_type.resource_name)
+                    || super::animals::llama(living.entity.entity_type.resource_name)
+                    || super::animals::steerable(living.entity.entity_type.resource_name)
                 {
                     self.end_ride().await;
                 }
@@ -217,12 +219,33 @@ impl EntityBase for MobEntity {
                     .await;
                     return;
                 }
+                let surviving_gear: Vec<_> = {
+                    let animal = self.animal.lock().await;
+                    self.natural_gear
+                        .iter()
+                        .filter_map(|(slot, stack)| {
+                            if let Some(idx) = armor_slot_index(*slot) {
+                                if (animal.natural_broken & (1 << idx)) != 0 {
+                                    return None;
+                                }
+                                let wear = animal.natural_wear[idx];
+                                if wear > 0 {
+                                    let mut worn = stack.clone();
+                                    let cur = super::survival::get_item_damage(&worn);
+                                    super::survival::set_item_damage(&mut worn, cur.max(wear));
+                                    return Some((*slot, worn));
+                                }
+                            }
+                            Some((*slot, stack.clone()))
+                        })
+                        .collect()
+                };
                 drops::spawn(
                     &living.entity,
                     living.player_hit_ticks.load(Relaxed) > 0,
                     living.looting.load(Relaxed),
                     living.burning.load(Relaxed) > 0,
-                    &self.natural_gear,
+                    &surviving_gear,
                     self.from_spawner.load(Relaxed),
                     sheared,
                 )
@@ -503,7 +526,7 @@ pub(super) async fn from_entity_reserving(
 ) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
     let world = entity.world.read().await.clone();
-    let (difficulty, current_special) = world.regional_difficulty().await;
+    let (difficulty, current_special) = world.regional_difficulty_at(entity.pos.load()).await;
     let special_multiplier = saved_regional
         .filter(|v| v.is_finite())
         .map_or(current_special, |v| v.clamp(0.0, 1.0));
@@ -624,6 +647,16 @@ impl MobEntity {
         };
         let damage = super::survival::after_armor(raw, defense, toughness, breach) * multiplier;
         let hit = living.apply_mitigated_damage(damage, kind).await;
+        if hit
+            && !closed
+            && !super::survival::bypasses_armor(kind)
+            && defense > 0.0
+            && pumpkin_config::advanced_config()
+                .survival
+                .vanilla_armor_formula
+        {
+            self.damage_worn_armor(raw).await;
+        }
         if shulker && hit && living.health.load() < 15. && rand::random::<u8>() % 4 == 0 {
             self.shell.escape.store(true, Relaxed);
         }
@@ -631,42 +664,161 @@ impl MobEntity {
     }
 
     async fn worn_armor(&self) -> (f32, f32) {
-        use pumpkin_protocol::client::play::EquipmentSlot::{Chest, Feet, Head, Legs};
-        if self.living_entity.entity.entity_type == EntityType::HORSE {
+        use pumpkin_protocol::client::play::EquipmentSlot::{
+            Body, Chest, Feet, Head, Legs, MainHand, OffHand,
+        };
+        let entity = &self.living_entity.entity;
+        let name = entity.entity_type.resource_name;
+        let base_armor = super::survival::intrinsic_mob_armor(
+            name,
+            entity.spawn_data.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let mut def = super::survival::ArmorAccum::new();
+        let mut tough = super::survival::ArmorAccum::new();
+
+        if entity.entity_type == EntityType::HORSE {
             // Read the equipped slot, not the last equipment packet sent to viewers.
-            let Some(storage) = self.ride.lock().await.storage.clone() else {
-                return (0., 0.);
-            };
-            let menu = storage.lock().await;
-            return match menu
-                .all_slots_ref()
-                .get(1)
-                .and_then(|s| *s)
-                .map(|s| s.item.registry_key)
-            {
-                Some("leather_horse_armor") => (3., 0.),
-                Some("iron_horse_armor") => (5., 0.),
-                Some("golden_horse_armor") => (7., 0.),
-                Some("diamond_horse_armor") => (11., 2.),
-                _ => (0., 0.),
-            };
+            if let Some(storage) = self.ride.lock().await.storage.clone() {
+                let menu = storage.lock().await;
+                if let Some(stack) = menu.all_slots_ref().get(1).and_then(|s| *s) {
+                    super::survival::accumulate_item_armor(stack, Body, &mut def, &mut tough);
+                }
+            }
+            return (def.finish(base_armor, 30.0), tough.finish(0.0, 20.0));
         }
-        let mut stats = (0., 0.);
-        if accepts_armor(self.living_entity.entity.entity_type.resource_name) {
+
+        let broken = {
             let animal = self.animal.lock().await;
-            for stack in animal.gear[2..].iter().flatten() {
-                let (armor, toughness) = super::survival::armor_stats(stack.item.registry_key);
-                stats.0 += armor;
-                stats.1 += toughness;
+            if accepts_armor(name) {
+                const SLOTS: [pumpkin_protocol::client::play::EquipmentSlot; 6] =
+                    [MainHand, OffHand, Feet, Legs, Chest, Head];
+                for (idx, slot) in SLOTS.into_iter().enumerate() {
+                    if let Some(stack) = &animal.gear[idx]
+                        && (idx >= 2 || !stack.patch.added.is_empty())
+                    {
+                        super::survival::accumulate_item_armor(stack, slot, &mut def, &mut tough);
+                    }
+                }
             }
-        }
+            animal.natural_broken
+        };
         for (slot, stack) in &self.natural_gear {
-            if matches!(slot, Feet | Legs | Chest | Head) {
-                let (armor, toughness) = super::survival::armor_stats(stack.item.registry_key);
-                stats.0 += armor;
-                stats.1 += toughness;
+            if let Some(idx) = armor_slot_index(*slot)
+                && (broken & (1 << idx)) != 0
+            {
+                continue;
+            }
+            if matches!(slot, Feet | Legs | Chest | Head) || !stack.patch.added.is_empty() {
+                super::survival::accumulate_item_armor(stack, *slot, &mut def, &mut tough);
             }
         }
-        stats
+        (def.finish(base_armor, 30.0), tough.finish(0.0, 20.0))
+    }
+
+    async fn damage_worn_armor(&self, raw: f32) {
+        use pumpkin_protocol::client::play::EquipmentSlot::{Chest, Feet, Head, Legs};
+        let name = self.living_entity.entity.entity_type.resource_name;
+        let has_gear_slots = accepts_armor(name);
+        if !has_gear_slots && self.natural_gear.is_empty() {
+            return;
+        }
+        let amount = (raw / 4.0).floor().max(1.0) as u32;
+        let mut broken_slots: Vec<pumpkin_protocol::client::play::EquipmentSlot> = Vec::new();
+        {
+            let mut animal = self.animal.lock().await;
+            let roll_wear = |stack: &pumpkin_world::item::ItemStack, cur: u32, max: u32| -> u32 {
+                let unbreaking = super::enchanting::level(stack, "unbreaking");
+                if unbreaking == 0 {
+                    return amount;
+                }
+                use rand::Rng;
+                let mut rng = rand::thread_rng();
+                let mut actual = 0u32;
+                let remaining = max.saturating_sub(cur);
+                for _ in 0..amount {
+                    if rng.gen_ratio(3, 5) || rng.gen_ratio(1, u32::from(unbreaking) + 1) {
+                        actual += 1;
+                        if actual >= remaining {
+                            break;
+                        }
+                    }
+                }
+                actual
+            };
+
+            if has_gear_slots {
+                const ARMOR_SLOTS: [(usize, pumpkin_protocol::client::play::EquipmentSlot); 4] =
+                    [(2, Feet), (3, Legs), (4, Chest), (5, Head)];
+                for (gear_idx, slot) in ARMOR_SLOTS {
+                    if let Some(stack) = animal.gear[gear_idx].as_mut()
+                        && super::survival::item_provides_armor(stack, slot)
+                        && let Some(max) = super::survival::durability_limit(stack)
+                    {
+                        let cur = super::survival::get_item_damage(stack);
+                        let actual = roll_wear(stack, cur, max);
+                        if actual > 0 {
+                            let next = cur.saturating_add(actual);
+                            if next >= max {
+                                animal.gear[gear_idx] = None;
+                                broken_slots.push(slot);
+                            } else {
+                                super::survival::set_item_damage(stack, next);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (slot, stack) in &self.natural_gear {
+                let Some(idx) = armor_slot_index(*slot) else {
+                    continue;
+                };
+                if (animal.natural_broken & (1 << idx)) != 0 {
+                    continue;
+                }
+                if !super::survival::item_provides_armor(stack, *slot) {
+                    continue;
+                }
+                let Some(max) = super::survival::durability_limit(stack) else {
+                    continue;
+                };
+                let cur = super::survival::get_item_damage(stack).max(animal.natural_wear[idx]);
+                let actual = roll_wear(stack, cur, max);
+                if actual > 0 {
+                    let next = cur.saturating_add(actual);
+                    if next >= max {
+                        animal.natural_broken |= 1 << idx;
+                        broken_slots.push(*slot);
+                    } else {
+                        animal.natural_wear[idx] = next;
+                    }
+                }
+            }
+        }
+        if !broken_slots.is_empty() {
+            let air = pumpkin_world::item::ItemStack::new(0, pumpkin_data::item::Item::AIR);
+            let changes: Vec<_> = broken_slots
+                .into_iter()
+                .map(|slot| (slot, air.clone()))
+                .collect();
+            self.living_entity.send_equipment_changes(&changes).await;
+            self.living_entity
+                .entity
+                .play_sound(pumpkin_data::sound::Sound::EntityItemBreak)
+                .await;
+        }
+    }
+}
+
+pub(crate) const fn armor_slot_index(
+    slot: pumpkin_protocol::client::play::EquipmentSlot,
+) -> Option<usize> {
+    use pumpkin_protocol::client::play::EquipmentSlot::*;
+    match slot {
+        Feet => Some(0),
+        Legs => Some(1),
+        Chest => Some(2),
+        Head => Some(3),
+        _ => None,
     }
 }

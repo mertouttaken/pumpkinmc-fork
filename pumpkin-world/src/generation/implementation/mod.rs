@@ -79,6 +79,7 @@ impl WorldGenerator for VanillaGenerator {
             dirty: true,
             block_ticks: Default::default(),
             fluid_ticks: Default::default(),
+            inhabited_time: std::sync::atomic::AtomicI64::new(0),
         }
     }
 }

@@ -970,6 +970,10 @@ pub fn chunk_to_bytes(chunk_data: &ChunkData) -> Result<Vec<u8>, ChunkSerializin
         status: ChunkStatus::Full,
         heightmaps: chunk_data.heightmap.clone(),
         sections,
+        inhabited_time: chunk_data
+            .inhabited_time
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(0),
         block_ticks: {
             chunk_data
                 .block_ticks

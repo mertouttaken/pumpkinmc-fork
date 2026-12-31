@@ -1085,15 +1085,15 @@ async fn special(
                 return Some((true, None));
             }
             if name == "chest"
-                && matches!(kind, "donkey" | "mule")
+                && (matches!(kind, "donkey" | "mule") || crate::entity::animals::llama(kind))
                 && a.owner.is_some()
                 && a.age >= 0
                 && !a.chest
                 && a.gear[1].is_none()
             {
                 let mut ride = m.ride.lock().await;
-                let old = ride.menu(kind, false);
-                // Do not detach a live horse inventory from its viewers.
+                let old = ride.menu_for(e, false);
+                // Do not detach a live horse/llama inventory from its viewers.
                 if w.open_containers
                     .read()
                     .await
@@ -1102,20 +1102,64 @@ async fn special(
                 {
                     return fail;
                 }
-                let mut expanded = pumpkin_inventory::HorseMenu::new(false, true);
+                let is_llama = crate::entity::animals::llama(kind);
+                let cols = if is_llama {
+                    crate::entity::animals::llama_columns(e)
+                } else {
+                    5
+                };
+                let mut expanded = if is_llama {
+                    pumpkin_inventory::HorseMenu::llama(cols)
+                } else {
+                    pumpkin_inventory::HorseMenu::new(false, true)
+                };
                 let mut previous = old.lock().await;
-                if previous.all_slots_ref()[1].is_some() {
+                if !is_llama && previous.all_slots_ref()[1].is_some() {
                     return fail;
                 }
-                *expanded.all_slots()[0] = previous.all_slots()[0].take();
+                if is_llama {
+                    *expanded.all_slots()[1] = previous.all_slots()[1].take();
+                } else {
+                    *expanded.all_slots()[0] = previous.all_slots()[0].take();
+                }
                 ride.storage = Some(Arc::new(tokio::sync::Mutex::new(Box::new(expanded))));
                 a.gear[1] = Some(s.clone());
                 a.chest = true;
                 drop(previous);
                 drop(ride);
                 drop(a);
-                e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
+                if is_llama {
+                    e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
+                        .await;
+                    e.send_meta_data(&[Metadata::new(
+                        19,
+                        MetaDataType::Integer,
+                        pumpkin_protocol::codec::var_int::VarInt(i32::from(cols)),
+                    )])
                     .await;
+                    e.play_sound(Sound::EntityLlamaChest).await;
+                } else {
+                    e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
+                        .await;
+                }
+                return Some((true, None));
+            }
+            if name == "saddle"
+                && crate::entity::animals::steerable(kind)
+                && a.age >= 0
+                && !a.saddle
+            {
+                a.saddle = true;
+                drop(a);
+                let meta_index = if kind == "pig" { 17 } else { 19 };
+                e.send_meta_data(&[Metadata::new(meta_index, MetaDataType::Boolean, true)])
+                    .await;
+                e.play_sound(if kind == "pig" {
+                    Sound::EntityPigSaddle
+                } else {
+                    Sound::EntityStriderSaddle
+                })
+                .await;
                 return Some((true, None));
             }
             if name == "shears" && kind == "sheep" && a.age >= 0 && a.sheared == 0 {

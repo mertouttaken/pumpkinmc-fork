@@ -109,11 +109,27 @@ fn live_mob(m: &dyn EntityBase) -> bool {
     m.mob().is_some() && m.get_living_entity().is_some_and(|l| l.health.load() > 0.)
 }
 
-fn in_category(name: &str, passive: bool) -> bool {
-    if passive {
-        animal_kind(name)
-    } else {
-        hostile(name)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpawnCategory {
+    Animals,
+    Monsters,
+    WaterCreatures,
+    WaterAmbient,
+    Ambient,
+}
+
+fn in_category(name: &str, category: SpawnCategory) -> bool {
+    match category {
+        SpawnCategory::Animals => animal_kind(name),
+        SpawnCategory::Monsters => hostile(name),
+        SpawnCategory::WaterCreatures => matches!(name, "squid" | "dolphin"),
+        SpawnCategory::WaterAmbient => {
+            matches!(
+                name,
+                "cod" | "salmon" | "tropical_fish" | "pufferfish" | "glow_squid"
+            )
+        }
+        SpawnCategory::Ambient => name == "bat",
     }
 }
 
@@ -344,8 +360,42 @@ fn pick_hostile_species(
     Some(chosen)
 }
 
+fn pick_water_species(biome: &str, y: i32, ambient: bool) -> Option<&'static str> {
+    if ambient {
+        if y <= 30 {
+            return Some("glow_squid");
+        }
+        if !(45..=63).contains(&y) {
+            return None;
+        }
+        return match biome {
+            "warm_ocean" => pick_weighted(&[("tropical_fish", 25), ("pufferfish", 15)]),
+            "lukewarm_ocean" | "deep_lukewarm_ocean" => {
+                pick_weighted(&[("tropical_fish", 25), ("pufferfish", 5), ("cod", 15)])
+            }
+            "river" | "frozen_river" => Some("salmon"),
+            "cold_ocean" | "deep_cold_ocean" | "frozen_ocean" | "deep_frozen_ocean" => {
+                pick_weighted(&[("cod", 15), ("salmon", 15)])
+            }
+            _ => pick_weighted(&[("cod", 10), ("salmon", 5)]),
+        };
+    }
+    if !(45..=63).contains(&y) {
+        return None;
+    }
+    match biome {
+        "warm_ocean" | "lukewarm_ocean" | "deep_lukewarm_ocean" | "ocean" | "deep_ocean" => {
+            pick_weighted(&[("squid", 3), ("dolphin", 1)])
+        }
+        _ => Some("squid"),
+    }
+}
+
 pub(crate) enum MobSource {
-    Natural { passive: bool, limit: usize },
+    Natural {
+        category: SpawnCategory,
+        limit: usize,
+    },
     Spawner(BlockPos),
     Village(Vector3<f64>),
 }
@@ -440,7 +490,15 @@ impl World {
         point: Vector3<f64>,
         source: MobSource,
     ) -> bool {
-        let allow_water = kind == EntityType::IRON_GOLEM || matches!(source, MobSource::Village(_));
+        let allow_water = kind == EntityType::IRON_GOLEM
+            || matches!(
+                source,
+                MobSource::Village(_)
+                    | MobSource::Natural {
+                        category: SpawnCategory::WaterCreatures | SpawnCategory::WaterAmbient,
+                        ..
+                    }
+            );
         let Some(bounds) = self.spawn_space(kind, point, allow_water).await else {
             return false;
         };
@@ -513,8 +571,8 @@ impl World {
                     return false;
                 }
                 match source {
-                    MobSource::Natural { passive, limit }
-                        if in_category(e.entity_type.resource_name, passive) =>
+                    MobSource::Natural { category, limit }
+                        if in_category(e.entity_type.resource_name, category) =>
                     {
                         count += 1;
                         if count >= limit {
@@ -825,31 +883,51 @@ impl World {
             return;
         }
         let moon = self.moon_brightness().await;
-        for (passive, enabled, interval, limit) in [
+        for (category, enabled, interval, limit) in [
             (
-                true,
+                SpawnCategory::Animals,
                 perf.spawn_animals,
                 cfg.ticks_per.animal_spawns,
                 cfg.spawn_limits.animals,
             ),
             (
-                false,
+                SpawnCategory::Monsters,
                 perf.spawn_monsters,
                 cfg.ticks_per.monster_spawns,
                 cfg.spawn_limits.monsters,
+            ),
+            (
+                SpawnCategory::WaterCreatures,
+                perf.spawn_water_animals,
+                cfg.ticks_per.water_spawns,
+                cfg.spawn_limits.water_animals,
+            ),
+            (
+                SpawnCategory::WaterAmbient,
+                perf.spawn_water_animals,
+                cfg.ticks_per.water_spawns,
+                cfg.spawn_limits.water_ambient,
+            ),
+            (
+                SpawnCategory::Ambient,
+                perf.spawn_ambient,
+                cfg.ticks_per.ambient_spawns,
+                cfg.spawn_limits.ambient,
             ),
         ] {
             if !enabled || interval == 0 || limit == 0 || tick % i64::from(interval) != 0 {
                 continue;
             }
-            if !passive && self.current_difficulty() == Difficulty::Peaceful {
+            if category == SpawnCategory::Monsters
+                && self.current_difficulty() == Difficulty::Peaceful
+            {
                 continue;
             }
             if entities
                 .iter()
                 .filter(|e| {
                     live_mob(e.as_ref())
-                        && in_category(e.get_entity().entity_type.resource_name, passive)
+                        && in_category(e.get_entity().entity_type.resource_name, category)
                 })
                 .take(limit)
                 .count()
@@ -885,6 +963,147 @@ impl World {
             }
             let rx = x.rem_euclid(16);
             let rz = z.rem_euclid(16);
+            if matches!(
+                category,
+                SpawnCategory::WaterCreatures | SpawnCategory::WaterAmbient
+            ) {
+                let water_y = {
+                    let guard = chunk.read().await;
+                    let mut hit = None;
+                    for y in (min_y..=max_y.min(63)).rev() {
+                        let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                            Vector3::new(rx, y, rz),
+                        );
+                        let Some(id) = guard.blocks.get_block(rel) else {
+                            continue;
+                        };
+                        if pumpkin_world::block::registry::get_block_id_by_state_id(id)
+                            == Some(pumpkin_data::block::Block::WATER.id)
+                        {
+                            let above_ok = y + 1 < 320
+                                && guard
+                                    .blocks
+                                    .get_block(
+                                        pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                            Vector3::new(rx, y + 1, rz),
+                                        ),
+                                    )
+                                    .is_some_and(|aid| {
+                                        aid == 0
+                                            || pumpkin_world::block::registry::get_block_id_by_state_id(aid)
+                                                == Some(pumpkin_data::block::Block::WATER.id)
+                                    });
+                            if above_ok {
+                                hit = Some(y);
+                                break;
+                            }
+                        }
+                    }
+                    hit
+                };
+                let Some(y) = water_y else {
+                    continue;
+                };
+                let spawn_cell = BlockPos::new(x, y, z);
+                let point = spawn_cell.0.to_f64().add_raw(0.5, 0., 0.5);
+                let info = &self.level.level_info;
+                let (sx, sz) = self
+                    .custom_spawn
+                    .load()
+                    .map_or((info.spawn_x, info.spawn_z), |(pos, _)| (pos.0.x, pos.0.z));
+                if (point.x - f64::from(sx)).powi(2) + (point.z - f64::from(sz)).powi(2) < 576.
+                    || origin.squared_distance_to_vec(point) > 16384.
+                    || players
+                        .iter()
+                        .any(|p| p.position().squared_distance_to_vec(point) < 576.)
+                    || entities.iter().any(|e| {
+                        live_mob(e.as_ref())
+                            && e.get_entity().pos.load().squared_distance_to_vec(point) < 2.
+                    })
+                {
+                    continue;
+                }
+                let biome = self.biome_name_at(spawn_cell).await;
+                let Some(species) =
+                    pick_water_species(biome, y, category == SpawnCategory::WaterAmbient)
+                else {
+                    continue;
+                };
+                if species == "glow_squid"
+                    && crate::block::blocks::frosted_ice::block_light_at_least(self, spawn_cell, 1)
+                        .await
+                {
+                    continue;
+                }
+                if let Some(kind) = EntityType::from_name(species) {
+                    self.spawn_checked_mob(kind, point, MobSource::Natural { category, limit })
+                        .await;
+                }
+                continue;
+            }
+            if category == SpawnCategory::Ambient {
+                let cave_y = {
+                    let guard = chunk.read().await;
+                    let mut hit = None;
+                    for y in (min_y..=max_y.min(62)).rev() {
+                        let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                            Vector3::new(rx, y, rz),
+                        );
+                        if guard.blocks.get_block(rel) != Some(0) {
+                            continue;
+                        }
+                        let above = guard.blocks.get_block(
+                            pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                Vector3::new(rx, y + 1, rz),
+                            ),
+                        );
+                        if above.is_some_and(is_spawnable_surface) {
+                            hit = Some(y);
+                            break;
+                        }
+                    }
+                    hit
+                };
+                let Some(y) = cave_y else {
+                    continue;
+                };
+                let spawn_cell = BlockPos::new(x, y, z);
+                let point = spawn_cell.0.to_f64().add_raw(0.5, 0., 0.5);
+                let info = &self.level.level_info;
+                let (sx, sz) = self
+                    .custom_spawn
+                    .load()
+                    .map_or((info.spawn_x, info.spawn_z), |(pos, _)| (pos.0.x, pos.0.z));
+                if (point.x - f64::from(sx)).powi(2) + (point.z - f64::from(sz)).powi(2) < 576.
+                    || origin.squared_distance_to_vec(point) > 16384.
+                    || players
+                        .iter()
+                        .any(|p| p.position().squared_distance_to_vec(point) < 576.)
+                    || entities.iter().any(|e| {
+                        live_mob(e.as_ref())
+                            && e.get_entity().pos.load().squared_distance_to_vec(point) < 2.
+                    })
+                {
+                    continue;
+                }
+                let dark =
+                    !crate::block::blocks::frosted_ice::block_light_at_least(self, spawn_cell, 1)
+                        .await
+                        && !crate::block::blocks::frosted_ice::sky_light_at_least(
+                            self, spawn_cell, 4,
+                        )
+                        .await;
+                if dark {
+                    self.spawn_checked_mob(
+                        EntityType::BAT,
+                        point,
+                        MobSource::Natural { category, limit },
+                    )
+                    .await;
+                }
+                continue;
+            }
+            let passive = category == SpawnCategory::Animals;
             let candidates = {
                 let guard = chunk.read().await;
                 let mut sky_blocked = false;
@@ -991,7 +1210,7 @@ impl World {
                     continue;
                 }
                 if let Some(kind) = EntityType::from_name(species) {
-                    self.spawn_checked_mob(kind, point, MobSource::Natural { passive, limit })
+                    self.spawn_checked_mob(kind, point, MobSource::Natural { category, limit })
                         .await;
                 }
                 break;

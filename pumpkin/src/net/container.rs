@@ -378,15 +378,21 @@ impl Player {
             }
 
             if let Some(armor) = menu.horse_armor() {
+                let is_llama = menu.is_llama_menu();
                 let valid =
                     matches!(click.click_type, ClickType::MouseClick(_))
                         && self.carried_item.lock().await.as_ref().is_none_or(|s| {
                             match packet.slot {
-                                0 => s.item.id == Item::SADDLE.id && s.item_count == 1,
+                                0 => !is_llama && s.item.id == Item::SADDLE.id && s.item_count == 1,
                                 1 => {
-                                    armor
-                                        && s.item.registry_key.ends_with("_horse_armor")
-                                        && s.item_count == 1
+                                    if is_llama {
+                                        s.item.registry_key.ends_with("_carpet")
+                                            && s.item_count == 1
+                                    } else {
+                                        armor
+                                            && s.item.registry_key.ends_with("_horse_armor")
+                                            && s.item_count == 1
+                                    }
                                 }
                                 _ => true,
                             }

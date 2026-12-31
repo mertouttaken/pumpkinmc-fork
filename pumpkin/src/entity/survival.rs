@@ -125,6 +125,180 @@ pub(super) fn armor_stats(key: &str) -> (f32, f32) {
     }
 }
 
+pub(super) fn horse_armor_stats(key: &str) -> (f32, f32) {
+    match key {
+        "leather_horse_armor" => (3.0, 0.0),
+        "iron_horse_armor" => (5.0, 0.0),
+        "golden_horse_armor" => (7.0, 0.0),
+        "diamond_horse_armor" => (11.0, 2.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Vanilla 1.21.4 intrinsic base armor points per mob species (excluding closed Shulker's 20).
+pub(super) fn intrinsic_mob_armor(name: &str, spawn_data: i32) -> f32 {
+    match name {
+        "zombie" | "zombie_villager" | "husk" | "drowned" | "zombified_piglin" => 2.0,
+        "wither" => 4.0,
+        "magma_cube" => f32::from(spawn_data.clamp(1, 4) as u8) * 3.0,
+        "rabbit" if spawn_data == 99 => 8.0,
+        _ => 0.0,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ArmorAccum {
+    add: f32,
+    mult_base: f32,
+    mult_total: f32,
+}
+
+impl ArmorAccum {
+    pub(super) const fn new() -> Self {
+        Self {
+            add: 0.0,
+            mult_base: 0.0,
+            mult_total: 1.0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn add(&mut self, value: f32) {
+        self.add += value;
+    }
+
+    #[inline]
+    fn apply(&mut self, op: u32, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        match op {
+            0 => self.add += value,
+            1 => self.mult_base += value,
+            2 => self.mult_total *= (1.0 + value).max(0.0),
+            _ => {}
+        }
+    }
+
+    #[inline]
+    pub(super) fn finish(self, base: f32, max: f32) -> f32 {
+        let total = (base + self.add) * (1.0 + self.mult_base).max(0.0) * self.mult_total;
+        if total.is_finite() {
+            total.clamp(0.0, max)
+        } else {
+            0.0
+        }
+    }
+}
+
+fn read_varint_u32(cur: &mut &[u8]) -> Option<u32> {
+    let mut value = 0u32;
+    for shift in (0..=28).step_by(7) {
+        let (&b, rest) = cur.split_first()?;
+        *cur = rest;
+        if shift == 28 && b > 7 {
+            return None;
+        }
+        value |= u32::from(b & 127) << shift;
+        if b < 128 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn slot_group_matches(group: u32, slot: pumpkin_protocol::client::play::EquipmentSlot) -> bool {
+    use pumpkin_protocol::client::play::EquipmentSlot::*;
+    match group {
+        0 => true,
+        1 => matches!(slot, MainHand),
+        2 => matches!(slot, OffHand),
+        3 => matches!(slot, MainHand | OffHand),
+        4 => matches!(slot, Feet),
+        5 => matches!(slot, Legs),
+        6 => matches!(slot, Chest),
+        7 => matches!(slot, Head),
+        8 => matches!(slot, Feet | Legs | Chest | Head),
+        9 => matches!(slot, Body),
+        _ => false,
+    }
+}
+
+/// Accumulates armor and armor_toughness from an equipped item, honoring custom
+/// Protocol 769 `minecraft:attribute_modifiers` (component 13) overrides/removals.
+pub(super) fn accumulate_item_armor(
+    stack: &pumpkin_world::item::ItemStack,
+    slot: pumpkin_protocol::client::play::EquipmentSlot,
+    armor: &mut ArmorAccum,
+    toughness: &mut ArmorAccum,
+) {
+    use pumpkin_protocol::client::play::EquipmentSlot::*;
+    if !stack.patch.removed.is_empty() && stack.patch.removed.contains(&13) {
+        return;
+    }
+    if !stack.patch.added.is_empty()
+        && let Some((_, bytes)) = stack.patch.added.iter().find(|(k, _)| *k == 13)
+    {
+        let mut cur = bytes.as_slice();
+        let Some(count) = read_varint_u32(&mut cur) else {
+            return;
+        };
+        for _ in 0..count.min(256) {
+            let Some(attr_id) = read_varint_u32(&mut cur) else {
+                break;
+            };
+            let Some(id_len) = read_varint_u32(&mut cur) else {
+                break;
+            };
+            let id_len = id_len as usize;
+            if cur.len() < id_len + 8 {
+                break;
+            }
+            cur = &cur[id_len..];
+            let amount = f64::from_be_bytes([
+                cur[0], cur[1], cur[2], cur[3], cur[4], cur[5], cur[6], cur[7],
+            ]);
+            cur = &cur[8..];
+            let Some(op) = read_varint_u32(&mut cur) else {
+                break;
+            };
+            let Some(group) = read_varint_u32(&mut cur) else {
+                break;
+            };
+            if !amount.is_finite() || !slot_group_matches(group, slot) {
+                continue;
+            }
+            match attr_id {
+                0 => armor.apply(op, amount as f32),
+                1 => toughness.apply(op, amount as f32),
+                _ => {}
+            }
+        }
+        return;
+    }
+    let (d, t) = match slot {
+        Feet | Legs | Chest | Head => armor_stats(stack.item.registry_key),
+        Body => horse_armor_stats(stack.item.registry_key),
+        MainHand | OffHand => (0.0, 0.0),
+    };
+    if d != 0.0 {
+        armor.add(d);
+    }
+    if t != 0.0 {
+        toughness.add(t);
+    }
+}
+
+pub(super) fn item_provides_armor(
+    stack: &pumpkin_world::item::ItemStack,
+    slot: pumpkin_protocol::client::play::EquipmentSlot,
+) -> bool {
+    let mut armor = ArmorAccum::new();
+    let mut toughness = ArmorAccum::new();
+    accumulate_item_armor(stack, slot, &mut armor, &mut toughness);
+    armor.finish(0.0, 30.0) > 0.0
+}
+
 pub(super) fn after_armor(amount: f32, defense: f32, toughness: f32, breach: u8) -> f32 {
     if defense <= 0.0 {
         return amount;
@@ -388,44 +562,66 @@ impl Player {
 
         self.enchanted_movement().await;
         let entity = &self.living_entity.entity;
-        let check_dolphins = tick % 10 == 0 && entity.sprinting.load(Relaxed);
+        let swimming_pose = matches!(
+            entity.pose.load(),
+            pumpkin_data::entity::EntityPose::Swimming
+        );
+        let check_dolphins = tick % 10 == 0 && (swimming_pose || entity.sprinting.load(Relaxed));
         if gm == GameMode::Creative && !check_dolphins {
             return;
         }
         let world = self.world().await;
         let sneaking = entity.sneaking.load(Relaxed);
-        let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
+        let eye_y = pos.y
+            + if swimming_pose {
+                0.4
+            } else if sneaking {
+                1.27
+            } else {
+                1.62
+            };
         let head_pos = BlockPos::floored(pos.x, eye_y, pos.z);
         let feet_pos = BlockPos::floored(pos.x, pos.y + 0.1, pos.z);
         let below_pos = BlockPos::floored(pos.x, pos.y - 0.1, pos.z);
 
         // 1. Air supply & drowning
         let head_block_state = world.get_block_and_block_state(&head_pos).await.ok();
-        let in_water_head = head_block_state
+        let head_in_water = head_block_state
             .as_ref()
-            .is_some_and(|(b, _)| b.id == Block::WATER.id);
-
-        // Java clients apply the water drag change from the effect packet.
-        // Reuse the submerged sprint check and avoid scanning unrelated mobs.
-        if check_dolphins
+            .is_some_and(|(b, s)| crate::block::fixtures::contains_water(b, s.id));
+        let in_water_head = head_in_water
             && head_block_state
                 .as_ref()
-                .is_some_and(|(b, s)| crate::block::fixtures::contains_water(b, s.id))
-        {
-            let nearby = {
-                let entities = world.entities.read().await;
-                entities.dolphins().iter().any(|id| {
-                    entities.get(id).is_some_and(|d| {
-                        let dolphin = d.get_entity();
-                        dolphin.pos.load().squared_distance_to_vec(pos) <= 100.
-                            && !dolphin.item_traits.get().is_some_and(|t| t.no_ai)
-                            && d.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+                .is_none_or(|(b, _)| b.id != Block::BUBBLE_COLUMN.id);
+
+        // Java clients apply the water drag change from the effect packet.
+        // Honor waterlogged cells and 1-block-deep swimming (Swimming pose or submerged feet/head).
+        if check_dolphins {
+            let submerged = head_in_water
+                || (feet_pos != head_pos
+                    && crate::entity::ai::path::loaded_state(&world, feet_pos)
+                        .await
+                        .and_then(|id| {
+                            pumpkin_world::block::registry::get_block_by_state_id(id)
+                                .map(|b| (b, id))
+                        })
+                        .is_some_and(|(b, id)| crate::block::fixtures::contains_water(&b, id)));
+            if submerged {
+                let nearby = {
+                    let entities = world.entities.read().await;
+                    entities.dolphins().iter().any(|id| {
+                        entities.get(id).is_some_and(|d| {
+                            let dolphin = d.get_entity();
+                            dolphin.pos.load().squared_distance_to_vec(pos) <= 100.
+                                && !dolphin.item_traits.get().is_some_and(|t| t.no_ai)
+                                && d.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+                        })
                     })
-                })
-            };
-            if nearby {
-                self.receive_effect(EffectType::DolphinsGrace, 100, 0, 1.)
-                    .await;
+                };
+                if nearby {
+                    self.receive_effect(EffectType::DolphinsGrace, 100, 0, 1.)
+                        .await;
+                }
             }
         }
 
@@ -723,16 +919,22 @@ impl Player {
         ) {
             amount = self.living_entity.damage_after_cooldown(amount)?;
         }
-        // Armor defense + toughness + specialized enchantments
+        // Armor defense + toughness + specialized enchantments (honoring component 13 modifiers)
         let (defense, toughness, epf) = {
+            use pumpkin_protocol::client::play::EquipmentSlot::{
+                Chest, Feet, Head, Legs, MainHand, OffHand,
+            };
             let inv = self.inventory.lock().await;
-            let mut def = 0.0f32;
-            let mut tough = 0.0f32;
+            let mut def = ArmorAccum::new();
+            let mut tough = ArmorAccum::new();
             let mut epf = 0u32;
-            for stack in inv.armor_slots().iter().flatten() {
-                let (d, t) = armor_stats(stack.item.registry_key);
-                def += d;
-                tough += t;
+            const ARMOR_SLOTS: [pumpkin_protocol::client::play::EquipmentSlot; 4] =
+                [Head, Chest, Legs, Feet];
+            for (slot_kind, stack) in ARMOR_SLOTS.into_iter().zip(inv.armor_slots().iter()) {
+                let Some(stack) = stack else {
+                    continue;
+                };
+                accumulate_item_armor(stack, slot_kind, &mut def, &mut tough);
                 if !matches!(
                     damage_type,
                     DamageType::OUT_OF_WORLD
@@ -762,7 +964,16 @@ impl Player {
                     }
                 }
             }
-            (def, tough, epf.min(20))
+            for (slot_kind, hand_stack) in
+                [(MainHand, inv.held_item()), (OffHand, inv.offhand_slot())]
+            {
+                if let Some(stack) = hand_stack
+                    && !stack.patch.added.is_empty()
+                {
+                    accumulate_item_armor(stack, slot_kind, &mut def, &mut tough);
+                }
+            }
+            (def.finish(0.0, 30.0), tough.finish(0.0, 20.0), epf.min(20))
         };
 
         if cfg.vanilla_armor_formula && !bypasses_armor(damage_type) && defense > 0.0 {
@@ -873,8 +1084,19 @@ impl Player {
             if expected.is_some_and(|s| s != stack) {
                 return;
             }
-            if is_armor && armor_stats(stack.item.registry_key).0 == 0.0 {
-                return;
+            if is_armor {
+                use pumpkin_inventory::player::{SLOT_BOOT, SLOT_CHEST, SLOT_HELM, SLOT_LEG};
+                use pumpkin_protocol::client::play::EquipmentSlot::{Chest, Feet, Head, Legs};
+                let equip_slot = match slot {
+                    SLOT_HELM => Some(Head),
+                    SLOT_CHEST => Some(Chest),
+                    SLOT_LEG => Some(Legs),
+                    SLOT_BOOT => Some(Feet),
+                    _ => None,
+                };
+                if !equip_slot.is_some_and(|s| item_provides_armor(stack, s)) {
+                    return;
+                }
             }
             let Some(max) = durability_limit(stack) else {
                 return;

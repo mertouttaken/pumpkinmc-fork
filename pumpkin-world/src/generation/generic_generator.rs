@@ -80,6 +80,7 @@ impl<B: BiomeGenerator, T: PerlinTerrainGenerator> WorldGenerator for GenericGen
             dirty: true,
             block_ticks: vec![],
             fluid_ticks: vec![],
+            inhabited_time: std::sync::atomic::AtomicI64::new(0),
         }
     }
 }

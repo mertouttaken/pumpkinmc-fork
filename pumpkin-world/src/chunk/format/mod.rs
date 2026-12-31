@@ -164,6 +164,7 @@ impl ChunkData {
             dirty: false,
             block_ticks: parse_ticks(&chunk_data.block_ticks)?,
             fluid_ticks: parse_ticks(&chunk_data.fluid_ticks)?,
+            inhabited_time: std::sync::atomic::AtomicI64::new(chunk_data.inhabited_time.max(0)),
         })
     }
 }
@@ -229,4 +230,6 @@ struct ChunkNbt {
     block_ticks: Vec<SerializedScheduledTick>,
     #[serde(rename = "fluid_ticks")]
     fluid_ticks: Vec<SerializedScheduledTick>,
+    #[serde(default)]
+    inhabited_time: i64,
 }

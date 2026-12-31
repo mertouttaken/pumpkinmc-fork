@@ -198,22 +198,127 @@ impl LivingEntity {
 
 impl World {
     async fn social_villagers(&self) -> Vec<(Villager, Vector3<f64>)> {
-        self.entities
-            .read()
-            .await
-            .values()
-            .filter_map(|mob| {
+        let entities = self.entities.read().await;
+        entities
+            .villagers()
+            .iter()
+            .filter_map(|uuid| {
+                let mob = entities.get(uuid)?;
                 let e = mob.get_entity();
-                (e.entity_type == EntityType::VILLAGER
-                    && mob.get_living_entity()?.health.load() > 0.)
+                (mob.get_living_entity()?.health.load() > 0.)
                     .then(|| (mob.clone(), e.pos.load().add_raw(0., 1.5, 0.)))
             })
             .collect()
     }
 
+    async fn loaded_bells_near(
+        &self,
+        center: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> Vec<BlockPos> {
+        use pumpkin_data::block::Block;
+        use pumpkin_world::chunk::SubchunkRef;
+        let Some((first, last)) = Block::BELL.states.first().zip(Block::BELL.states.last()) else {
+            return Vec::new();
+        };
+        let range = first.id..=last.id;
+        let mut bells = Vec::new();
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let key = pumpkin_util::math::vector2::Vector2::new(center.x + dx, center.z + dz);
+                let Some(chunk) = self.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+                    continue;
+                };
+                let guard = chunk.read().await;
+                for sec in 0..pumpkin_world::chunk::SUBCHUNKS_COUNT {
+                    match guard.blocks.subchunk(sec) {
+                        SubchunkRef::Homogeneous(id) => {
+                            if range.contains(&id) {
+                                bells.push(BlockPos::new(
+                                    key.x * 16 + 8,
+                                    sec as i32 * 16 - 64,
+                                    key.z * 16 + 8,
+                                ));
+                            }
+                        }
+                        SubchunkRef::Heterogeneous(arr) => {
+                            let base_y = sec as i32 * 16 - 64;
+                            for (idx, &id) in arr.iter().enumerate() {
+                                if range.contains(&id) {
+                                    let ly = (idx / 256) as i32;
+                                    let rem = idx % 256;
+                                    let lz = (rem / 16) as i32;
+                                    let lx = (rem % 16) as i32;
+                                    bells.push(BlockPos::new(
+                                        key.x * 16 + lx,
+                                        base_y + ly,
+                                        key.z * 16 + lz,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bells
+    }
+
     pub(super) async fn tick_reputation(&self, age: i64, day_time: i64) {
         let mut pairs = Vec::new();
         let hour = day_time.rem_euclid(24000);
+        // During vanilla meeting hours (9000..12000), idle adult villagers walk toward a nearby loaded bell.
+        if age % 100 == 0 && (9000..12000).contains(&hour) {
+            let villagers = self.social_villagers().await;
+            if !villagers.is_empty() {
+                let mut bell_cache: HashMap<
+                    pumpkin_util::math::vector2::Vector2<i32>,
+                    Vec<BlockPos>,
+                > = HashMap::new();
+                for (v, eye_pos) in villagers {
+                    let e = v.get_entity();
+                    if e.item_traits.get().is_some_and(|t| t.no_ai) {
+                        continue;
+                    }
+                    let Some(mob) = v.mob() else {
+                        continue;
+                    };
+                    if !mob.animal.try_lock().is_ok_and(|a| a.age >= 0) {
+                        continue;
+                    }
+                    let pos = e.pos.load();
+                    let chunk = e.chunk_pos.load();
+                    let bells = if let Some(cached) = bell_cache.get(&chunk) {
+                        cached
+                    } else {
+                        let found = self.loaded_bells_near(chunk).await;
+                        bell_cache.entry(chunk).or_insert(found)
+                    };
+                    let mut best: Option<(Vector3<f64>, f64)> = None;
+                    for &bell in bells {
+                        let bpos = bell.0.to_f64().add_raw(0.5, 0., 0.5);
+                        if (bpos.x - pos.x).abs() <= 16.
+                            && (bpos.z - pos.z).abs() <= 16.
+                            && (bpos.y - pos.y).abs() <= 4.
+                        {
+                            let d = pos.squared_distance_to_vec(bpos);
+                            if d > 4. && best.is_none_or(|(_, bd)| d < bd) {
+                                best = Some((bpos, d));
+                            }
+                        }
+                    }
+                    if let Some((dest, _)) = best
+                        && let Ok(mut nav) = mob.navigator.try_lock()
+                        && nav.is_idle()
+                    {
+                        nav.set_progress(crate::entity::ai::path::NavigatorGoal {
+                            current_progress: Vector3::new(pos.x, eye_pos.y - 1.5, pos.z),
+                            destination: dest,
+                            speed: 0.16,
+                        });
+                    }
+                }
+            }
+        }
         // Adults socialize while idle or meeting, never during work or rest.
         if age % 1200 == 0 && (hour < 2000 || (9000..12000).contains(&hour)) {
             let mut villagers = self.social_villagers().await;

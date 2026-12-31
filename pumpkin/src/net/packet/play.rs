@@ -2157,6 +2157,13 @@ impl Player {
                 self.new_map(slot, &held).await;
                 return;
             }
+            if matches!(
+                held.item.registry_key,
+                "carrot_on_a_stick" | "warped_fungus_on_a_stick"
+            ) && self.boost_steerable(slot, &held).await
+            {
+                return;
+            }
             if held.item.id == Item::FISHING_ROD.id {
                 self.fish(slot, &held).await;
                 return;

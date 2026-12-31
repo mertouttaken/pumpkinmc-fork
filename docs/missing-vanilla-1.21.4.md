@@ -15,7 +15,7 @@ The separate local report `missing-enchantments-1.21.4.md` describes the origina
 
 | Area | Implemented behavior | Owner gameplay checks pending |
 |---|---|---|
-| Dolphin’s Grace | Every 10 ticks, a submerged sprinting player within 10 blocks of a living AI-enabled dolphin can receive 100 ticks. Java applies the swimming drag change. | Enter and leave range, stop swimming and compare waterlogged cells. The server uses submerged sprinting as its swimming approximation. |
+| Dolphin’s Grace | Every 10 ticks, a player in `EntityPose::Swimming` (`0.4` eye height) or submerged sprinting (including waterlogged cells and 1-block-deep water) within 10 blocks of a living AI-enabled dolphin receives 100 ticks. Bubble columns are excluded from drowning. | Enter and leave range, swim in 1-block-deep water, stop swimming and compare waterlogged slabs/stairs/kelp. |
 | Pufferfish | Successful consumption applies Nausea I and Hunger III for 15 seconds and Poison II for 60 seconds. | Cancel eating, consume once, then clear with milk. |
 | Health Boost | Adds four maximum health points per level. Regeneration, food and instant healing honor the cap. Expiration and clearing clamp excess health. | Compare stronger and weaker applications, totem saves, milk and natural expiry. |
 | Chest minecart | Existing 27-slot storage, drops and saves now support fill-dependent drag and block hopper transfers. The move event runs before commit and the cart and slots are revalidated. | Compare empty and full coasting, push and pull, two viewers, cancelled moves and destruction during transfer. |
@@ -25,6 +25,26 @@ The separate local report `missing-enchantments-1.21.4.md` describes the origina
 | Connected blocks | Recalculate stair corners and rail direction on neighbor changes. Ordinary rails can curve. Elevated connections update the lower rail when membership changes. Walls, panes, bars, gates and fences update their connections without resetting waterlogged fences. | Compare mixed stair materials, inverted steps, blocked corners, slopes built in both orders and straight wall runs. Complex powered junction switching and exact partial-shape support coverage remain unverified. |
 | Container lids | Both chest halves receive viewer counts on opening and closing. Trapped chests update both redstone positions. Personal ender inventories share a lid at the same position. | Open either half, open with two players, disconnect, close the last viewer, then break one half during use. |
 | Cart availability | [Seven independent switches](settings-1.21.4.md#minecart-switches) default to enabled. Disabled records remain dormant across saves. | Disable a loaded cart, save twice and re-enable. Verify inventory and timer continuity. |
+| Mob intrinsic armor & gear wear | Intrinsic species armor (Zombie family `2.0`, Wither `4.0`, Magma Cube `size*3`, Killer Bunny `8.0`), worn mob armor durability wear/shatter with Unbreaking + `CSetEquipment`, and Protocol 769 component `13` (`minecraft:attribute_modifiers`) armor/toughness evaluation for players and mobs. | Hit armored zombies/skeletons until gear breaks, compare damage against unarmored zombies/withers, and test custom component `13` armor/hand items. |
+| Warden sensing & toggle | Added projectile distraction vibrations, non-player living mob sensing/anger/melee/Sonic Boom, periodic `EntityPose::Sniffing` (6H×20V), 60s calm `EntityPose::Digging` burrowing (persistent/named exempt) and `[mob_ai] warden_ai_enabled` config kill-switch. | Throw snowballs near a Warden, let a mob walk nearby, test sniffing through a wall, observe 60s calm burrowing, and toggle `warden_ai_enabled = false`. |
+| Llama cargo & Pig/Strider riding | Tamed llamas support 1–5 column (`3..=15` slot) `CHorseScreen` cargo menus, carpets in slot 1, dispenser chest equipping and death drops. Saddled pigs (`carrot_on_a_stick`, wear 7) and striders (`warped_fungus_on_a_stick`, wear 1, lava-walking) support riding, steering, right-click boost, `fishing_rod` break remainder and saddle persistence/drops. | Tame and chest a llama, store items/carpet, kill it to verify drops; saddle and boost a pig and a strider across lava until the stick breaks into a fishing rod. |
+| Chunk `InhabitedTime` & aquatic/ambient spawns | Persisted `InhabitedTime` (`AtomicI64` in `ChunkData` / Anvil NBT, incremented on watched chunks) wired into vanilla `regional_difficulty_at`, plus `WaterCreatures`, `WaterAmbient` and `Ambient` (`bat`) natural spawn categories with `[spawn_limits]`/`[ticks_per]`/`[performance]` controls. | Verify natural fish/squid/dolphin/glow_squid/bat spawns by biome/depth/light and check regional difficulty scaling after chunk inhabit time accumulates. |
+| Villager meeting walk | During vanilla meeting hours (`9000..12000`), idle adult villagers scan loaded chunks for nearby `bell` blocks (`±16H / ±4V`) and walk toward them before gossiping. | Place a bell near idle villagers, set time to `9000`, and verify they gather around the bell and exchange gossip. |
+
+### Open Skyblock Edge-Case Backlog
+
+Remaining minor vanilla 1.21.4 gaps inside Skyblock scope (source-reviewed; gameplay verification separate):
+
+#### 2. Block, plant & redstone edge cases
+- [ ] **Bone meal / plant growth details:** Exact vanilla tree/mushroom/moss template parity, underwater coral garden generation, `glow_lichen` spread and `pitcher_crop` growth.
+- [ ] **Complex rail junctions & partial supports:** Complex redstone-switched T-junction rail transitions and full partial-shape support coverage on connected/attached blocks.
+- [ ] **Ice melt & unloaded light boundaries:** Unloaded-chunk light boundaries beyond the loaded 3×3 neighborhood remain open/dark until loaded; `frosted_ice` thaw remains timer-weighted rather than full light/neighbor aging.
+
+#### 3. Component, NBT & client sync subtleties
+- [ ] **Runtime gameplay overrides for imported components:** Imported `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` and `debug_stick_state` payloads are preserved on storage/transport, while runtime gameplay still reads base item defaults (`attribute_modifiers` armor/toughness is active). Unsupported nested NBT stacks remain in `archived-slots.json`.
+- [ ] **Client visual/animation timing:** Live client verification of late-tracking TNT minecart fuse animations, Totem/Elder Guardian visuals, Llama/Pig/Strider client sync and container lid counts.
+- [ ] **Separate persistence transactions:** Region chunks and sidecar JSON stores are coordinated via `.pumpkin-checkpoints-v1/` crash recovery, not a single atomic database transaction.
+- [ ] **Full Spigot Java plugin API compatibility:** Out of scope for the native Rust plugin bus.
 
 
 ---

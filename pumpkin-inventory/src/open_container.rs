@@ -393,18 +393,30 @@ menu!(Cartography, CartographyTable, 3);
 pub struct HorseMenu {
     slots: Vec<Option<ItemStack>>,
     armor: bool,
+    llama: bool,
 }
 impl HorseMenu {
     pub fn new(armor: bool, chest: bool) -> Self {
         Self {
             slots: vec![None; if chest { 17 } else { 2 }],
             armor,
+            llama: false,
+        }
+    }
+    pub fn llama(columns: u8) -> Self {
+        Self {
+            slots: vec![None; 2 + 3 * usize::from(columns.min(5))],
+            armor: false,
+            llama: true,
         }
     }
 }
 impl Container for HorseMenu {
     fn horse_armor(&self) -> Option<bool> {
         Some(self.armor)
+    }
+    fn is_llama_menu(&self) -> bool {
+        self.llama
     }
     fn window_type(&self) -> &'static WindowType {
         &WindowType::Generic9x3

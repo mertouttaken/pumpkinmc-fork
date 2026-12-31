@@ -14,7 +14,7 @@ use pumpkin_world::block::registry::collision_shapes;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use pumpkin_data::{
-    entity::{EffectType, EntityType},
+    entity::{EffectType, EntityPose, EntityType},
     sound::Sound,
 };
 use pumpkin_protocol::client::play::{EquipmentSlot, MetaDataType, Metadata};
@@ -37,6 +37,12 @@ struct Focus {
     warden_listen: u8,
     warden_search: u8,
     warden_display: u8,
+    warden_sniff_cd: u16,
+    warden_sniff_ticks: u8,
+    warden_idle_ticks: u16,
+    warden_dig_ticks: u8,
+    warden_mob_target: Option<uuid::Uuid>,
+    warden_mob_last_pos: std::collections::HashMap<uuid::Uuid, Vector3<f64>>,
 }
 
 pub struct TargetGoal {
@@ -247,7 +253,13 @@ async fn vibration_reaches(world: &World, eye: Vector3<f64>, at: Vector3<f64>) -
 #[async_trait]
 impl Goal for TargetGoal {
     async fn can_start(&self, mob: &MobEntity) -> bool {
-        let world = mob.get_entity().world.read().await.clone();
+        let e = mob.get_entity();
+        if e.entity_type.resource_name == "warden"
+            && !pumpkin_config::advanced_config().mob_ai.warden_ai_enabled
+        {
+            return false;
+        }
+        let world = e.world.read().await.clone();
         world_difficulty(&world) != Difficulty::Peaceful
     }
     async fn should_continue(&self, mob: &MobEntity) -> bool {
@@ -259,6 +271,9 @@ impl Goal for TargetGoal {
             mob.get_entity()
                 .send_meta_data(&[Metadata::new(16, MetaDataType::Integer, VarInt(0))])
                 .await;
+        }
+        if previous.warden_sniff_ticks > 0 || previous.warden_dig_ticks > 0 {
+            mob.get_entity().set_pose(EntityPose::Standing).await;
         }
         mob.navigator.lock().await.cancel();
         if mob.fuse.swap(0, Relaxed) > 0 && mob.get_entity().entity_type == EntityType::CREEPER {
@@ -278,7 +293,9 @@ impl Goal for TargetGoal {
         let diff = world_difficulty(&world);
         let name = attacker.entity_type.resource_name;
         let ai_cfg = &pumpkin_config::advanced_config().mob_ai;
-        if !ai_cfg.boss_ai_enabled && matches!(name, "ender_dragon" | "wither" | "warden") {
+        if (!ai_cfg.boss_ai_enabled && matches!(name, "ender_dragon" | "wither" | "warden"))
+            || (name == "warden" && !ai_cfg.warden_ai_enabled)
+        {
             return;
         }
         let ranged = matches!(
@@ -333,9 +350,11 @@ impl Goal for TargetGoal {
             focus.warden_recovery = focus.warden_recovery.saturating_sub(1);
             focus.warden_listen = focus.warden_listen.saturating_sub(1);
             focus.warden_search = focus.warden_search.saturating_sub(1);
+            focus.warden_sniff_cd = focus.warden_sniff_cd.saturating_sub(1);
             if focus.warden_search == 0
                 && focus.warden_investigate.take().is_some()
                 && focus.id.is_none()
+                && focus.warden_mob_target.is_none()
             {
                 mob.navigator.lock().await.cancel();
             }
@@ -348,6 +367,104 @@ impl Goal for TargetGoal {
                     }
                 }
             }
+            // Active burrowing countdown (aborted if any anger/vibration/hit arrives).
+            if focus.warden_dig_ticks > 0 {
+                if !focus.warden_anger.is_empty()
+                    || focus.warden_investigate.is_some()
+                    || mob.living_entity.player_hit_ticks.load(Relaxed) > 0
+                {
+                    focus.warden_dig_ticks = 0;
+                    focus.warden_idle_ticks = 0;
+                    attacker.set_pose(EntityPose::Standing).await;
+                } else {
+                    focus.warden_dig_ticks -= 1;
+                    if focus.warden_dig_ticks == 0 {
+                        attacker.remove().await;
+                    }
+                    return;
+                }
+            }
+            // Active sniffing countdown: scent-detect closest living target within 6H x 20V.
+            if focus.warden_sniff_ticks > 0 {
+                focus.warden_sniff_ticks -= 1;
+                if focus.warden_sniff_ticks == 0 {
+                    attacker.set_pose(EntityPose::Standing).await;
+                    let mut best: Option<(uuid::Uuid, Vector3<f64>, f64)> = None;
+                    for p in world.get_nearby_players(pos, 24.).await.into_values() {
+                        if !eligible(&p) || p.abilities.lock().await.invulnerable {
+                            continue;
+                        }
+                        let at = p.position();
+                        let dx = at.x - pos.x;
+                        let dz = at.z - pos.z;
+                        if dx * dx + dz * dz <= 36. && (at.y - pos.y).abs() <= 20. {
+                            let d = pos.squared_distance_to_vec(at);
+                            if best.is_none_or(|(_, _, bd)| d < bd) {
+                                best = Some((p.gameprofile.id, at, d));
+                            }
+                        }
+                    }
+                    if best.is_none() {
+                        let entities = world.entities.read().await;
+                        for ent in entities.values() {
+                            let ee = ent.get_entity();
+                            if ee.entity_uuid == attacker.entity_uuid
+                                || !warden_living_target(ee.entity_type.resource_name)
+                            {
+                                continue;
+                            }
+                            if !ent
+                                .get_living_entity()
+                                .is_some_and(|l| l.health.load() > 0.)
+                            {
+                                continue;
+                            }
+                            let at = ee.pos.load();
+                            let dx = at.x - pos.x;
+                            let dz = at.z - pos.z;
+                            if dx * dx + dz * dz <= 36. && (at.y - pos.y).abs() <= 20. {
+                                let d = pos.squared_distance_to_vec(at);
+                                if best.is_none_or(|(_, _, bd)| d < bd) {
+                                    best = Some((ee.entity_uuid, at, d));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((uid, at, _)) = best {
+                        let entry = focus.warden_anger.entry(uid).or_insert(0);
+                        let was_angry = *entry >= 80;
+                        *entry = entry.saturating_add(35).min(150);
+                        let anger = *entry;
+                        focus.warden_investigate = Some(at);
+                        focus.warden_search = 100;
+                        focus.warden_idle_ticks = 0;
+                        if !was_angry && anger >= 80 {
+                            attacker.play_sound(Sound::EntityWardenRoar).await;
+                        }
+                    }
+                }
+            }
+            // Track calm idle ticks for natural burrowing (60s = 1200 ticks, persistent/named exempt).
+            if focus.id.is_none()
+                && focus.warden_mob_target.is_none()
+                && focus.warden_anger.is_empty()
+                && focus.warden_investigate.is_none()
+                && focus.warden_sniff_ticks == 0
+                && !attacker.persistent.load(Relaxed)
+                && attacker.custom_name_clone().is_none()
+            {
+                focus.warden_idle_ticks = focus.warden_idle_ticks.saturating_add(1);
+                if focus.warden_idle_ticks >= 1200 {
+                    focus.warden_dig_ticks = 100;
+                    focus.warden_idle_ticks = 0;
+                    mob.navigator.lock().await.cancel();
+                    attacker.set_pose(EntityPose::Digging).await;
+                    attacker.play_sound(Sound::EntityWardenDig).await;
+                    return;
+                }
+            } else {
+                focus.warden_idle_ticks = 0;
+            }
         }
         // Idle acquisition runs on ticks 1, 11, ... . Decay must also run on tick 20.
         if name == "warden" && focus.ticks % 20 == 0 {
@@ -356,7 +473,11 @@ impl Goal for TargetGoal {
                 *v > 0
             });
         }
-        if focus.id.is_none() && focus.ticks % 10 != 1 && mob.fuse.load(Relaxed) == 0 {
+        if focus.id.is_none()
+            && focus.warden_mob_target.is_none()
+            && focus.ticks % 10 != 1
+            && mob.fuse.load(Relaxed) == 0
+        {
             return;
         }
         let mut candidates: Vec<_> = world
@@ -427,12 +548,92 @@ impl Goal for TargetGoal {
                     focus.warden_investigate = Some(at);
                     focus.warden_search = 100;
                     focus.warden_listen = 40;
+                    focus.warden_idle_ticks = 0;
+                    if focus.warden_sniff_ticks > 0 {
+                        focus.warden_sniff_ticks = 0;
+                        attacker.set_pose(EntityPose::Standing).await;
+                    }
                     if !was_angry && anger >= 80 {
                         attacker.play_sound(Sound::EntityWardenRoar).await;
                     } else if anger >= 40 {
                         attacker.play_sound(Sound::EntityWardenListeningAngry).await;
                     } else {
                         attacker.play_sound(Sound::EntityWardenListening).await;
+                    }
+                } else if sample && focus.warden_listen == 0 {
+                    // Sample nearby moving projectiles (distractions) and non-player living mobs.
+                    let mut mob_positions = std::collections::HashMap::new();
+                    let mut proj_candidate: Option<Vector3<f64>> = None;
+                    let mut mob_candidate: Option<(uuid::Uuid, Vector3<f64>)> = None;
+                    {
+                        let entities = world.entities.read().await;
+                        for ent in entities.values() {
+                            let ee = ent.get_entity();
+                            if ee.entity_uuid == attacker.entity_uuid {
+                                continue;
+                            }
+                            let at = ee.pos.load();
+                            let d = pos.squared_distance_to_vec(at);
+                            if d > 256. {
+                                continue;
+                            }
+                            let kind = ee.entity_type.resource_name;
+                            if warden_projectile(kind) {
+                                let moved = focus
+                                    .warden_mob_last_pos
+                                    .get(&ee.entity_uuid)
+                                    .is_none_or(|old| old.squared_distance_to_vec(at) > 0.02);
+                                mob_positions.insert(ee.entity_uuid, at);
+                                if moved && proj_candidate.is_none() {
+                                    proj_candidate = Some(at);
+                                }
+                            } else if warden_living_target(kind)
+                                && ent
+                                    .get_living_entity()
+                                    .is_some_and(|l| l.health.load() > 0.)
+                            {
+                                let moved = focus
+                                    .warden_mob_last_pos
+                                    .get(&ee.entity_uuid)
+                                    .is_some_and(|old| old.squared_distance_to_vec(at) > 0.04);
+                                mob_positions.insert(ee.entity_uuid, at);
+                                if (d <= 2.25 || moved) && mob_candidate.is_none() {
+                                    mob_candidate = Some((ee.entity_uuid, at));
+                                }
+                            }
+                        }
+                    }
+                    focus.warden_mob_last_pos = mob_positions;
+                    if let Some(at) = proj_candidate
+                        && vibration_reaches(&world, eye, at).await
+                    {
+                        focus.warden_investigate = Some(at);
+                        focus.warden_search = 100;
+                        focus.warden_listen = 40;
+                        focus.warden_idle_ticks = 0;
+                        attacker.play_sound(Sound::EntityWardenListening).await;
+                    } else if let Some((mid, at)) = mob_candidate
+                        && vibration_reaches(&world, eye, at).await
+                    {
+                        let entry = focus.warden_anger.entry(mid).or_insert(0);
+                        let was_angry = *entry >= 80;
+                        *entry = entry.saturating_add(35).min(150);
+                        let anger = *entry;
+                        focus.warden_investigate = Some(at);
+                        focus.warden_search = 100;
+                        focus.warden_listen = 40;
+                        focus.warden_idle_ticks = 0;
+                        if focus.warden_sniff_ticks > 0 {
+                            focus.warden_sniff_ticks = 0;
+                            attacker.set_pose(EntityPose::Standing).await;
+                        }
+                        if !was_angry && anger >= 80 {
+                            attacker.play_sound(Sound::EntityWardenRoar).await;
+                        } else if anger >= 40 {
+                            attacker.play_sound(Sound::EntityWardenListeningAngry).await;
+                        } else {
+                            attacker.play_sound(Sound::EntityWardenListening).await;
+                        }
                     }
                 }
             }
@@ -557,29 +758,196 @@ impl Goal for TargetGoal {
             }
         }
         let Some((target, dist, seen)) = selected else {
-            focus.warden_charge = 0;
             if focus.id.take().is_some() {
+                focus.warden_charge = 0;
                 mob.navigator.lock().await.cancel();
             }
             focus.lost = 0;
             focus.last_seen = None;
-            // Warden investigates suspicious vibrations (anger 40..79) even before full aggro.
-            if name == "warden"
-                && let Some(vib_pos) = focus.warden_investigate
-            {
-                if pos.squared_distance_to_vec(vib_pos) < 4.0 {
-                    focus.warden_investigate = None;
-                } else {
-                    let mut nav = mob.navigator.lock().await;
-                    nav.set_progress(NavigatorGoal {
-                        current_progress: pos,
-                        destination: vib_pos,
-                        speed: 0.22,
-                    });
+            if name == "warden" {
+                // Attack highest-anger non-player living mob (>= 80) when no angry player is selected.
+                let angry_mob: Option<(Arc<dyn EntityBase>, f64)> = {
+                    let entities = world.entities.read().await;
+                    let mut chosen: Option<(Arc<dyn EntityBase>, u8, f64)> = None;
+                    for (&uid, &anger) in &focus.warden_anger {
+                        if anger < 80 {
+                            continue;
+                        }
+                        if let Some(ent) = entities.get(&uid)
+                            && warden_living_target(ent.get_entity().entity_type.resource_name)
+                            && ent
+                                .get_living_entity()
+                                .is_some_and(|l| l.health.load() > 0.)
+                        {
+                            let d = pos.squared_distance_to_vec(ent.get_entity().pos.load());
+                            if d <= self.range * self.range
+                                && chosen.as_ref().is_none_or(|(_, ba, bd)| {
+                                    anger > *ba || (anger == *ba && d < *bd)
+                                })
+                            {
+                                chosen = Some((ent.clone(), anger, d));
+                            }
+                        }
+                    }
+                    chosen.map(|(ent, _, d)| (ent, d))
+                };
+                if let Some((mob_target, mdist)) = angry_mob {
+                    let te = mob_target.get_entity();
+                    let tpos = te.pos.load();
+                    focus.warden_mob_target = Some(te.entity_uuid);
+                    if focus.warden_sniff_ticks > 0 {
+                        focus.warden_sniff_ticks = 0;
+                        attacker.set_pose(EntityPose::Standing).await;
+                    }
+                    if focus.ticks % 4 == 1 {
+                        let mut nav = mob.navigator.lock().await;
+                        nav.set_progress(NavigatorGoal {
+                            current_progress: pos,
+                            destination: tpos,
+                            speed: 0.32,
+                        });
+                    }
+                    let delta = tpos.sub(&pos);
+                    let in_range =
+                        delta.x * delta.x + delta.z * delta.z <= 225. && delta.y.abs() <= 20.;
+                    let reach = 1.1
+                        + f64::from(
+                            attacker.bounding_box_size.load().width
+                                + te.bounding_box_size.load().width,
+                        ) * 0.5;
+                    let melee = mdist <= reach * reach
+                        && visible(
+                            &world,
+                            eye,
+                            tpos.add_raw(0., f64::from(te.standing_eye_height), 0.),
+                        )
+                        .await;
+                    if !ai_cfg.warden_sonic_boom || !in_range {
+                        if focus.warden_charge != 0 {
+                            focus.warden_charge = 0;
+                            focus.warden_recovery = 40;
+                        }
+                    } else if focus.warden_charge > 0 {
+                        focus.warden_charge -= 1;
+                        if focus.warden_charge == 0 {
+                            focus.warden_recovery = 66;
+                            self.cooldown.store(27, Relaxed);
+                            attacker.play_sound(Sound::EntityWardenSonicBoom).await;
+                            let start = pos.add_raw(0., 1.6, 0.);
+                            let ray = tpos
+                                .add_raw(0., f64::from(te.standing_eye_height), 0.)
+                                .sub(&start);
+                            let direction = ray * (1. / ray.length().max(0.001));
+                            let steps = (ray.length().ceil() as u32).clamp(1, 27);
+                            let viewers = world.get_nearby_players(pos, 48.).await;
+                            for step in 1..=steps {
+                                let point = start.add(&(direction * f64::from(step)));
+                                for viewer in viewers.values() {
+                                    viewer
+                                        .spawn_particle(
+                                            point,
+                                            Vector3::new(0., 0., 0.),
+                                            0.,
+                                            1,
+                                            pumpkin_data::particle::Particle::SonicBoom,
+                                        )
+                                        .await;
+                                }
+                            }
+                            if mob_target
+                                .damage(scaled_damage(10., &diff), DamageType::SONIC_BOOM)
+                                .await
+                                && mob_target
+                                    .get_living_entity()
+                                    .is_some_and(|l| l.health.load() > 0.)
+                            {
+                                let velocity =
+                                    te.velocity.load().add(&direction.multiply(2.5, 0.5, 2.5));
+                                world
+                                    .broadcast_packet_all(&CEntityVelocity::new(
+                                        te.entity_id.into(),
+                                        velocity,
+                                    ))
+                                    .await;
+                            }
+                        }
+                        return;
+                    } else if !melee
+                        && focus.warden_recovery == 0
+                        && self.cooldown.load(Relaxed) <= 1
+                    {
+                        focus.warden_charge = 34;
+                        attacker.play_sound(Sound::EntityWardenSonicCharge).await;
+                        return;
+                    }
+                    if melee && self.cooldown.load(Relaxed) == 0 {
+                        self.cooldown.store(36, Relaxed);
+                        focus.warden_recovery = 40;
+                        world
+                            .broadcast_packet_all(&CEntityAnimation::new(
+                                attacker.entity_id.into(),
+                                Animation::SwingMainArm as u8,
+                            ))
+                            .await;
+                        let _ = mob_target
+                            .damage(scaled_damage(30., &diff), DamageType::MOB_ATTACK)
+                            .await;
+                    }
+                    return;
+                }
+                if focus.warden_mob_target.take().is_some() {
+                    focus.warden_charge = 0;
+                    mob.navigator.lock().await.cancel();
+                }
+                // Periodic scent sniffing when idle/investigating without an active target.
+                if focus.warden_sniff_ticks == 0 && focus.warden_sniff_cd == 0 {
+                    let has_nearby = !world.get_nearby_players(pos, 24.).await.is_empty() || {
+                        let entities = world.entities.read().await;
+                        entities.values().any(|ent| {
+                            let ee = ent.get_entity();
+                            ee.entity_uuid != attacker.entity_uuid
+                                && warden_living_target(ee.entity_type.resource_name)
+                                && ent
+                                    .get_living_entity()
+                                    .is_some_and(|l| l.health.load() > 0.)
+                                && pos.squared_distance_to_vec(ee.pos.load()) <= 576.
+                        })
+                    };
+                    if has_nearby {
+                        focus.warden_sniff_ticks = 84;
+                        focus.warden_sniff_cd = 200;
+                        mob.navigator.lock().await.cancel();
+                        attacker.set_pose(EntityPose::Sniffing).await;
+                        attacker.play_sound(Sound::EntityWardenSniff).await;
+                        return;
+                    }
+                    focus.warden_sniff_cd = 60;
+                }
+                // Warden investigates suspicious vibrations (anger 40..79) even before full aggro.
+                if focus.warden_sniff_ticks == 0
+                    && let Some(vib_pos) = focus.warden_investigate
+                {
+                    if pos.squared_distance_to_vec(vib_pos) < 4.0 {
+                        focus.warden_investigate = None;
+                    } else {
+                        let mut nav = mob.navigator.lock().await;
+                        nav.set_progress(NavigatorGoal {
+                            current_progress: pos,
+                            destination: vib_pos,
+                            speed: 0.22,
+                        });
+                    }
                 }
             }
             return;
         };
+        if name == "warden" {
+            focus.warden_mob_target = None;
+            if focus.warden_sniff_ticks > 0 {
+                focus.warden_sniff_ticks = 0;
+                attacker.set_pose(EntityPose::Standing).await;
+            }
+        }
         let dest = focus.last_seen.unwrap_or(pos);
         let victim = target.get_entity();
         if focus.ticks % 4 == 1 {
@@ -1097,4 +1465,27 @@ pub(crate) async fn detonate(mob: &MobEntity, server: &crate::server::Server) {
             charged,
         )
         .await;
+}
+
+fn warden_projectile(name: &str) -> bool {
+    matches!(
+        name,
+        "arrow"
+            | "spectral_arrow"
+            | "trident"
+            | "snowball"
+            | "egg"
+            | "ender_pearl"
+            | "potion"
+            | "experience_bottle"
+            | "wind_charge"
+            | "fireball"
+            | "small_fireball"
+            | "firework_rocket"
+    )
+}
+
+fn warden_living_target(name: &str) -> bool {
+    !matches!(name, "warden" | "armor_stand" | "end_crystal" | "player")
+        && !crate::entity::riding::vehicle(name)
 }

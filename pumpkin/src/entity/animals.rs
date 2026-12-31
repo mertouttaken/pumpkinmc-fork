@@ -40,6 +40,8 @@ pub struct Animal {
     pub rotation: i32,
     pub love: u32,
     pub gear: [Option<ItemStack>; 6],
+    pub(crate) natural_wear: [u32; 4],
+    pub(crate) natural_broken: u8,
     pub last: Option<(i32, i32)>,
     pub saddle: bool,
     pub chest: bool,
@@ -50,6 +52,15 @@ pub fn horse(name: &str) -> bool {
         name,
         "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse"
     )
+}
+pub fn llama(name: &str) -> bool {
+    matches!(name, "llama" | "trader_llama")
+}
+pub fn steerable(name: &str) -> bool {
+    matches!(name, "pig" | "strider")
+}
+pub fn llama_columns(e: &super::Entity) -> u8 {
+    1 + (e.entity_uuid.as_bytes()[0] % 5)
 }
 pub fn animal_kind(n: &str) -> bool {
     horse(n)
@@ -114,7 +125,8 @@ fn food(name: &str, key: &str) -> bool {
             "golden_apple" | "golden_carrot" | "enchanted_golden_apple"
         ),
         "fox" => matches!(key, "sweet_berries" | "glow_berries"),
-        "llama" => key == "hay_block",
+        "llama" | "trader_llama" => key == "hay_block",
+        "strider" => key == "warped_fungus",
         "panda" => key == "bamboo",
         "camel" => key == "cactus",
         "turtle" => key == "seagrass",
@@ -658,8 +670,32 @@ impl Player {
                     .await;
                 return;
             }
+            if steerable(name)
+                && key == "saddle"
+                && !animal.saddle
+                && animal.age >= 0
+                && self.consume_one(*slot, stack, None).await
+            {
+                animal.saddle = true;
+                let meta_index = if name == "pig" { 17 } else { 19 };
+                e.send_meta_data(&[Metadata::new(meta_index, MetaDataType::Boolean, true)])
+                    .await;
+                e.play_sound(if name == "pig" {
+                    Sound::EntityPigSaddle
+                } else {
+                    Sound::EntityStriderSaddle
+                })
+                .await;
+                return;
+            }
             if food(name, key) && name != "parrot" {
-                if (horse(name) || matches!(name, "wolf" | "cat")) && animal.owner.is_none() {
+                if (horse(name) || llama(name) || matches!(name, "wolf" | "cat"))
+                    && animal.owner.is_none()
+                {
+                    if llama(name) && self.consume_one(*slot, stack, None).await {
+                        animal.temper = animal.temper.saturating_add(6).min(100);
+                        m.living_entity.heal(10.).await;
+                    }
                     return;
                 }
                 if animal.age > 0 || animal.love > 0 {
@@ -699,7 +735,11 @@ impl Player {
             .await;
             return;
         }
-        if horse(name) || super::riding::vehicle(name) {
+        if horse(name)
+            || llama(name)
+            || (steerable(name) && animal.saddle)
+            || super::riding::vehicle(name)
+        {
             self.mount_or_equip(server, m, &mut animal, held).await;
             return;
         }

@@ -29,6 +29,9 @@ pub trait Container: Sync + Send {
     fn horse_armor(&self) -> Option<bool> {
         None
     }
+    fn is_llama_menu(&self) -> bool {
+        false
+    }
     fn window_type(&self) -> &'static WindowType;
 
     fn window_name(&self) -> &'static str;

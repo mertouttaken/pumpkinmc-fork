@@ -1,6 +1,6 @@
 use super::{
     Entity,
-    animals::{Animal, horse},
+    animals::{Animal, horse, llama, llama_columns, steerable},
     mob::{self, MobEntity},
     player::Player,
 };
@@ -42,6 +42,8 @@ pub struct Ride {
     pub(crate) tnt_fuse: Option<u32>,
     fuse_announced: bool,
     jumping: bool,
+    pub(crate) boost_ticks: u32,
+    pub(crate) boost_total: u32,
 }
 pub fn boat(n: &str) -> bool {
     n.ends_with("_boat") || n.ends_with("_raft")
@@ -72,6 +74,12 @@ impl Ride {
             .get_or_insert_with(|| {
                 let menu: Box<dyn Container> = if horse(name) {
                     Box::new(pumpkin_inventory::HorseMenu::new(name == "horse", chest))
+                } else if llama(name) {
+                    Box::new(pumpkin_inventory::HorseMenu::llama(if chest {
+                        3
+                    } else {
+                        0
+                    }))
                 } else if name == "hopper_minecart" {
                     Box::<Hopper>::default()
                 } else {
@@ -81,13 +89,28 @@ impl Ride {
             })
             .clone()
     }
+    pub(crate) fn menu_for(&mut self, e: &Entity, chest: bool) -> Storage {
+        let name = e.entity_type.resource_name;
+        if llama(name) {
+            let cols = if chest { llama_columns(e) } else { 0 };
+            return self
+                .storage
+                .get_or_insert_with(|| {
+                    let menu: Box<dyn Container> =
+                        Box::new(pumpkin_inventory::HorseMenu::llama(cols));
+                    Arc::new(Mutex::new(menu))
+                })
+                .clone();
+        }
+        self.menu(name, chest)
+    }
     async fn open(&mut self, p: &Player, server: &Server, e: &Entity, chest: bool) {
         if p.open_container.load().is_some() {
             return;
         }
         let name = e.entity_type.resource_name;
         let hopper = name == "hopper_minecart";
-        let storage = self.menu(name, chest);
+        let storage = self.menu_for(e, chest);
         let id = u64::from(server.new_container_id());
         server
             .open_containers
@@ -95,15 +118,22 @@ impl Ride {
             .await
             .insert(id, OpenContainer::vehicle(p.entity_id(), storage.clone()));
         p.open_container.store(Some(id));
-        if horse(name) {
+        if horse(name) || llama(name) {
             let mut menu = storage.lock().await;
             let mut inv = p.inventory().lock().await;
             inv.increment_state_id();
             inv.total_opened_containers = inv.total_opened_containers % 100 + 1;
+            let cols = if !chest {
+                0
+            } else if llama(name) {
+                i32::from(llama_columns(e))
+            } else {
+                5
+            };
             p.client
                 .enqueue_packet(&pumpkin_protocol::client::play::CHorseScreen {
                     window: inv.total_opened_containers.into(),
-                    columns: (if chest { 5 } else { 0 }).into(),
+                    columns: cols.into(),
                     entity: e.entity_id,
                 })
                 .await;
@@ -226,7 +256,7 @@ impl Player {
         {
             let name = t.get_entity().entity_type.resource_name;
             let a = m.animal.lock().await;
-            if cargo(name) || (horse(name) && a.owner.is_some()) {
+            if cargo(name) || ((horse(name) || llama(name)) && a.owner.is_some()) {
                 m.ride
                     .lock()
                     .await
@@ -300,6 +330,70 @@ impl Player {
                     return;
                 }
             }
+        } else if llama(n) {
+            if sneak && a.owner.is_some() {
+                ride.open(self, server, e, a.chest).await;
+                return;
+            }
+            if let Some((slot, s)) = held {
+                let k = s.item.registry_key;
+                if matches!(k, "wheat" | "hay_block") {
+                    if self.consume_one(slot, &s, None).await {
+                        a.temper = a.temper.saturating_add(6).min(100);
+                        m.living_entity
+                            .heal(if k == "hay_block" { 10. } else { 2. })
+                            .await;
+                    }
+                    return;
+                }
+                if a.owner.is_none() {
+                    return;
+                }
+                if k == "chest" && !a.chest {
+                    let old = ride.menu_for(e, false);
+                    if server
+                        .open_containers
+                        .read()
+                        .await
+                        .values()
+                        .any(|v| Arc::ptr_eq(&v.contents(), &old))
+                    {
+                        return;
+                    }
+                    if !self.consume_one(slot, &s, None).await {
+                        return;
+                    }
+                    let cols = llama_columns(e);
+                    let mut expanded = pumpkin_inventory::HorseMenu::llama(cols);
+                    *expanded.all_slots()[1] = old.lock().await.all_slots()[1].take();
+                    ride.storage = Some(Arc::new(Mutex::new(Box::new(expanded))));
+                    a.chest = true;
+                    a.gear[1] = Some(ItemStack::new(1, Item::CHEST));
+                    e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
+                        .await;
+                    e.send_meta_data(&[Metadata::new(
+                        19,
+                        MetaDataType::Integer,
+                        pumpkin_protocol::codec::var_int::VarInt(i32::from(cols)),
+                    )])
+                    .await;
+                    e.play_sound(pumpkin_data::sound::Sound::EntityLlamaChest)
+                        .await;
+                    return;
+                }
+                if k.ends_with("_carpet") {
+                    let storage = ride.menu_for(e, a.chest);
+                    let mut menu = storage.lock().await;
+                    if menu.all_slots_ref()[1].is_none() && self.consume_one(slot, &s, None).await {
+                        *menu.all_slots()[1] = Some(ItemStack { item_count: 1, ..s });
+                    }
+                    return;
+                }
+            }
+        } else if steerable(n) {
+            if !a.saddle {
+                return;
+            }
         } else if n == "furnace_minecart" {
             if let Some((slot, s)) = held
                 && matches!(s.item.registry_key, "coal" | "charcoal")
@@ -313,7 +407,9 @@ impl Player {
             }
             return;
         }
-        if (cargo(n) || a.chest) && (sneak || n.ends_with("minecart") || !ride.seats.is_empty()) {
+        if (cargo(n) || (a.chest && !llama(n)))
+            && (sneak || n.ends_with("minecart") || !ride.seats.is_empty())
+        {
             ride.open(self, server, e, a.chest).await;
             return;
         }
@@ -506,11 +602,121 @@ impl Player {
             self.correct_vehicle(e).await;
         }
     }
+
+    pub(crate) async fn boost_steerable(&self, slot: usize, stack: &ItemStack) -> bool {
+        let id = self.riding.load(Relaxed);
+        if id < 0 || self.gamemode.load() == GameMode::Spectator {
+            return false;
+        }
+        let world = self.world().await;
+        let Some(target) = world.get_entity_by_id(id).await else {
+            return false;
+        };
+        let Some(m) = target.mob() else {
+            return false;
+        };
+        let e = target.get_entity();
+        let kind = e.entity_type.resource_name;
+        let wear_amount = match (kind, stack.item.registry_key) {
+            ("pig", "carrot_on_a_stick") => 7u32,
+            ("strider", "warped_fungus_on_a_stick") => 1u32,
+            _ => return false,
+        };
+        {
+            let a = m.animal.lock().await;
+            if !a.saddle || m.living_entity.health.load() <= 0. {
+                return false;
+            }
+            let mut r = m.ride.lock().await;
+            if r.seats.first() != Some(&self.entity_id()) || r.boost_ticks > 0 {
+                return false;
+            }
+            let total = 140 + (rand::random::<u32>() % 841);
+            r.boost_ticks = total;
+            r.boost_total = total;
+            drop(r);
+            drop(a);
+            let boost_meta = if kind == "pig" { 18 } else { 17 };
+            e.send_meta_data(&[Metadata::new(
+                boost_meta,
+                MetaDataType::Integer,
+                pumpkin_protocol::codec::var_int::VarInt(total as i32),
+            )])
+            .await;
+        }
+        if self.gamemode.load() != GameMode::Creative {
+            let mut broke = false;
+            let sync = {
+                let mut inv = self.inventory.lock().await;
+                if let Ok(cell) = inv.get_slot(slot)
+                    && let Some(cur_stack) = cell.as_mut()
+                    && cur_stack == stack
+                    && let Some(max) = super::survival::durability_limit(cur_stack)
+                {
+                    let cur = super::survival::get_item_damage(cur_stack);
+                    let unbreaking = super::enchanting::level(cur_stack, "unbreaking");
+                    let mut actual = wear_amount;
+                    if unbreaking > 0 {
+                        use rand::Rng;
+                        let mut rng = rand::thread_rng();
+                        actual = 0;
+                        for _ in 0..wear_amount {
+                            if rng.gen_ratio(1, u32::from(unbreaking) + 1) {
+                                actual += 1;
+                                if actual >= max.saturating_sub(cur) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if actual > 0 {
+                        let next = cur.saturating_add(actual);
+                        if next >= max {
+                            *cell = Some(ItemStack::new(1, Item::FISHING_ROD));
+                            broke = true;
+                        } else {
+                            super::survival::set_item_damage(cur_stack, next);
+                        }
+                        let data = pumpkin_protocol::codec::slot::Slot::from(cell.as_ref());
+                        inv.increment_state_id();
+                        Some((inv.state_id as i32, data))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((state_id, data)) = sync {
+                self.client
+                    .enqueue_packet(&pumpkin_protocol::client::play::CSetContainerSlot::new(
+                        0,
+                        state_id,
+                        slot as i16,
+                        &data,
+                    ))
+                    .await;
+            }
+            if broke {
+                world
+                    .play_sound(
+                        pumpkin_data::sound::Sound::EntityItemBreak,
+                        pumpkin_data::sound::SoundCategory::Players,
+                        &self.position(),
+                    )
+                    .await;
+            }
+        }
+        true
+    }
 }
 impl MobEntity {
     pub async fn end_ride(&self) {
         let e = &self.living_entity.entity;
         let w = e.world.read().await.clone();
+        let n = e.entity_type.resource_name;
+        // Lock `animal` before `ride` to preserve the global lock order (`animal -> ride`).
+        let drop_saddle = steerable(n) && std::mem::take(&mut self.animal.lock().await.saddle);
         let mut r = self.ride.lock().await;
         for id in r.seats.drain(..) {
             if let Some(p) = w.get_player_by_id(id).await {
@@ -519,11 +725,14 @@ impl MobEntity {
         }
         self.has_riders.store(false, Relaxed);
         r.sync(e).await;
-        let n = e.entity_type.resource_name;
         if vehicle(n)
             && let Some(item) = Item::from_registry_key(n)
         {
             crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, item)).await;
+        }
+        if drop_saddle {
+            crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, Item::SADDLE))
+                .await;
         }
         if let Some(menu) = r.storage.take() {
             let viewer_ids: Vec<(u64, Vec<i32>)> = {
@@ -586,7 +795,7 @@ impl MobEntity {
     pub async fn ride_tick(&self, server: &Server) -> bool {
         let e = &self.living_entity.entity;
         let n = e.entity_type.resource_name;
-        if !vehicle(n) && !horse(n) {
+        if !vehicle(n) && !horse(n) && !llama(n) && !steerable(n) {
             return false;
         }
         let w = e.world.read().await.clone();
@@ -606,11 +815,11 @@ impl MobEntity {
                 r.sync(e).await;
             }
         }
-        if horse(n) {
+        if horse(n) || llama(n) {
             if let Some(storage) = r.storage.clone() {
                 let menu = storage.lock().await;
                 let slots = menu.all_slots_ref();
-                let saddle = slots[0].is_some();
+                let saddle = !llama(n) && slots[0].is_some();
                 let armor = slots[1].cloned();
                 drop(slots);
                 drop(menu);
@@ -631,7 +840,7 @@ impl MobEntity {
             let Some(p) = passengers.first() else {
                 return false;
             };
-            if r.jumping {
+            if horse(n) && r.jumping {
                 self.navigator.lock().await.move_body(e, 0.08, true).await;
                 r.jumping = !e.on_ground.load(Relaxed);
                 p.correct_vehicle(e).await;
@@ -658,6 +867,131 @@ impl MobEntity {
                 )
                 .await;
             }
+        } else if steerable(n) {
+            let is_strider = n == "strider";
+            let mut strider_on_lava = false;
+            if is_strider {
+                let p_now = e.pos.load();
+                let feet_cell = BlockPos::floored(p_now.x, p_now.y, p_now.z);
+                let below_cell = BlockPos::floored(p_now.x, p_now.y - 0.1, p_now.z);
+                let feet_lava = loaded_block_state(&w, feet_cell)
+                    .await
+                    .and_then(get_block_id_by_state_id)
+                    == Some(Block::LAVA.id);
+                let below_lava = loaded_block_state(&w, below_cell)
+                    .await
+                    .and_then(get_block_id_by_state_id)
+                    == Some(Block::LAVA.id);
+                let in_lava = feet_lava || below_lava;
+                strider_on_lava = in_lava;
+                if in_lava {
+                    let lava_y = if feet_lava {
+                        f64::from(feet_cell.0.y) + 0.875
+                    } else {
+                        f64::from(below_cell.0.y) + 0.875
+                    };
+                    if p_now.y < lava_y {
+                        e.on_ground.store(true, Relaxed);
+                        e.teleport(
+                            Vector3::new(p_now.x, lava_y, p_now.z),
+                            e.yaw.load(),
+                            e.pitch.load(),
+                        )
+                        .await;
+                    }
+                }
+                if r.ticks % 20 == 0 {
+                    e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, !in_lava)])
+                        .await;
+                }
+            }
+            let Some(p) = passengers.first() else {
+                if r.boost_ticks > 0 {
+                    r.boost_ticks = 0;
+                }
+                // Keep unridden lava-floating striders from being pulled down by ground gravity.
+                return strider_on_lava;
+            };
+            let stick_key = if is_strider {
+                "warped_fungus_on_a_stick"
+            } else {
+                "carrot_on_a_stick"
+            };
+            let holding_stick = {
+                let inv = p.inventory.lock().await;
+                inv.held_item()
+                    .is_some_and(|s| s.item.registry_key == stick_key)
+                    || inv
+                        .offhand_slot()
+                        .is_some_and(|s| s.item.registry_key == stick_key)
+            };
+            if a.saddle && holding_stick {
+                let yaw_deg = p.living_entity.entity.yaw.load();
+                let yaw_rad = f64::from(yaw_deg).to_radians();
+                let mut speed = if is_strider {
+                    if strider_on_lava { 0.20 } else { 0.11 }
+                } else {
+                    0.11
+                };
+                if r.boost_ticks > 0 {
+                    let elapsed = r.boost_total.saturating_sub(r.boost_ticks);
+                    let progress = if r.boost_total > 0 {
+                        f64::from(elapsed) / f64::from(r.boost_total)
+                    } else {
+                        1.0
+                    };
+                    speed *= 1.0 + 1.15 * (std::f64::consts::PI * progress).sin().max(0.0);
+                    r.boost_ticks -= 1;
+                }
+                let pos = e.pos.load();
+                let dx = -yaw_rad.sin() * speed;
+                let dz = yaw_rad.cos() * speed;
+                let nx = pos.x + dx;
+                let nz = pos.z + dz;
+                let target_cell = BlockPos::floored(nx, pos.y + 0.1, nz);
+                let head_cell = BlockPos::floored(nx, pos.y + 1.1, nz);
+                // Halt cleanly at unloaded chunk boundaries instead of falling through unloaded terrain.
+                if let Some(target_id) = loaded_block_state(&w, target_cell).await {
+                    let blocked = collision_shapes(target_id).is_some_and(|s| !s.is_empty());
+                    let next_pos = if !blocked {
+                        let below = BlockPos::floored(nx, pos.y - 0.15, nz);
+                        loaded_block_state(&w, below).await.map(|below_state| {
+                            let lava_floor = is_strider
+                                && get_block_id_by_state_id(below_state) == Some(Block::LAVA.id);
+                            let solid_floor = lava_floor
+                                || collision_shapes(below_state).is_some_and(|s| !s.is_empty());
+                            let ny = if solid_floor {
+                                pos.y
+                            } else {
+                                (pos.y - 0.25).max(-64.0)
+                            };
+                            Vector3::new(nx, ny, nz)
+                        })
+                    } else {
+                        // 1-block step-up if space above obstacle is clear.
+                        let step_clear = loaded_block_state(&w, head_cell)
+                            .await
+                            .is_some_and(|id| collision_shapes(id).is_none_or(|s| s.is_empty()));
+                        step_clear.then(|| Vector3::new(nx, pos.y.floor() + 1.0, nz))
+                    };
+                    if let Some(np) = next_pos {
+                        e.teleport(np, yaw_deg, 0.0).await;
+                    }
+                }
+            }
+            drop(r);
+            drop(a);
+            let y_off = if is_strider { 1.3 } else { 0.6 };
+            for p in passengers {
+                let old = p.living_entity.entity.chunk_pos.load();
+                p.living_entity
+                    .entity
+                    .set_pos(e.pos.load().add_raw(0., y_off, 0.));
+                if p.living_entity.entity.chunk_pos.load() != old {
+                    crate::world::chunker::update_position(&p).await;
+                }
+            }
+            return true;
         } else if n.ends_with("minecart") {
             let before = r.tnt_fuse;
             let impact_speed = r.velocity.0.hypot(r.velocity.1);
@@ -779,7 +1113,13 @@ impl MobEntity {
             let old = p.living_entity.entity.chunk_pos.load();
             p.living_entity.entity.set_pos(e.pos.load().add_raw(
                 0.,
-                if horse(n) { 1.2 } else { 0.35 },
+                if horse(n) {
+                    1.2
+                } else if llama(n) {
+                    1.25
+                } else {
+                    0.35
+                },
                 0.,
             ));
             if p.living_entity.entity.chunk_pos.load() != old {

@@ -48,6 +48,10 @@ pub(crate) async fn loaded_state(world: &crate::world::World, at: BlockPos) -> O
 }
 
 impl Navigator {
+    pub fn is_idle(&self) -> bool {
+        self.current_goal.is_none()
+    }
+
     pub fn set_progress(&mut self, goal: NavigatorGoal) {
         self.current_goal = Some(goal);
     }

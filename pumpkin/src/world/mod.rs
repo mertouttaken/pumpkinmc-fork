@@ -903,6 +903,41 @@ impl World {
             .record_phase(TimingsPhase::PressurePlates, t_plates.elapsed());
 
         // Entity ticks
+        if tick % 200 == 0 && !active_players.is_empty() {
+            // Advance per-chunk InhabitedTime for player-occupied watched chunks using read locks only.
+            let mut visited: Vec<Vector2<i32>> = Vec::with_capacity(active_players.len());
+            for p in &active_players {
+                let cpos = p.living_entity.entity.chunk_pos.load();
+                if !visited.contains(&cpos) {
+                    visited.push(cpos);
+                }
+            }
+            let mark_dirty = tick % 6000 == 0;
+            for cpos in visited {
+                if let Some(chunk) = self.level.try_get_chunk(cpos).map(|c| c.value().clone()) {
+                    if mark_dirty {
+                        if let Ok(mut guard) = chunk.try_write() {
+                            guard
+                                .inhabited_time
+                                .fetch_add(200, std::sync::atomic::Ordering::Relaxed);
+                            guard.dirty = true;
+                        } else {
+                            chunk
+                                .read()
+                                .await
+                                .inhabited_time
+                                .fetch_add(200, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    } else {
+                        chunk
+                            .read()
+                            .await
+                            .inhabited_time
+                            .fetch_add(200, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+        }
         let t_spawn = Instant::now();
         self.natural_spawns(tick, &active_players, &entities_to_tick)
             .await;

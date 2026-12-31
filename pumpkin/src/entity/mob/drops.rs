@@ -119,9 +119,11 @@ fn gear_rewards(
         }
         let mut item = stack.clone();
         if let Some(max) = crate::entity::survival::durability_limit(&item) {
+            let existing = crate::entity::survival::get_item_damage(&item);
             let upper = rng.gen_range(0..max.saturating_sub(3).max(1));
             let left = (3 + rng.gen_range(0..=upper)).min(max);
-            crate::entity::survival::set_item_damage(&mut item, max - left);
+            let dmg = (max - left).max(existing).min(max.saturating_sub(1));
+            crate::entity::survival::set_item_damage(&mut item, dmg);
         }
         drops.push(item);
     }

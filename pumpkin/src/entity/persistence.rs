@@ -88,6 +88,8 @@ pub(crate) struct Saved {
     hive_cooldown: u16,
     love: u32,
     temper: u8,
+    #[serde(default)]
+    saddle: bool,
     gear: [Option<Stack>; 6],
     cargo: Option<Vec<Option<Stack>>>,
     fuel: u32,
@@ -195,6 +197,7 @@ impl World {
                 hive_cooldown: a.hive_cooldown,
                 love: a.love,
                 temper: a.temper,
+                saddle: a.saddle,
                 gear: a.gear.each_ref().map(|s| s.as_ref().map(Stack::save)),
                 cargo,
                 fuel: r.fuel,
@@ -350,17 +353,19 @@ impl World {
                 hive_cooldown: s.hive_cooldown,
                 love: s.love,
                 temper: s.temper,
+                saddle: s.saddle,
                 ..Default::default()
             };
             for (slot, saved) in a.gear.iter_mut().zip(s.gear) {
                 *slot = saved.map(Stack::load).transpose()?;
             }
-            a.chest = matches!(n, "donkey" | "mule") && a.gear[1].is_some();
+            a.chest =
+                (matches!(n, "donkey" | "mule") || super::animals::llama(n)) && a.gear[1].is_some();
             let mut r = m.ride.lock().await;
             r.fuel = s.fuel;
             r.tnt_fuse = s.tnt_fuse;
             if let Some(slots) = s.cargo {
-                let storage = r.menu(n, a.chest);
+                let storage = r.menu_for(target.get_entity(), a.chest);
                 let mut menu = storage.lock().await;
                 let current = menu.all_slots();
                 if current.len() != slots.len() {
@@ -371,6 +376,8 @@ impl World {
                 }
                 if horse(n) {
                     a.saddle = menu.all_slots_ref()[0].is_some();
+                    r.armor = menu.all_slots_ref()[1].cloned();
+                } else if super::animals::llama(n) {
                     r.armor = menu.all_slots_ref()[1].cloned();
                 }
             }
@@ -410,6 +417,9 @@ impl MobEntity {
         let mut equipment: Vec<_> = self
             .natural_gear
             .iter()
+            .filter(|(slot, _)| {
+                mob::armor_slot_index(*slot).is_none_or(|idx| (a.natural_broken & (1 << idx)) == 0)
+            })
             .map(|(slot, item)| (*slot, Slot::from(item)))
             .collect();
         if let Some(name) = e.custom_name_clone() {
@@ -540,6 +550,31 @@ impl MobEntity {
             if let Some(armor) = &self.ride.lock().await.armor {
                 equipment.push((EquipmentSlot::Body, Slot::from(armor)));
             }
+        } else if super::animals::llama(n) {
+            meta(
+                &mut buf,
+                17,
+                MetaDataType::Byte,
+                if a.owner.is_some() { 2i8 } else { 0 },
+            );
+            if a.chest {
+                meta(&mut buf, 18, MetaDataType::Boolean, true);
+            }
+            meta(
+                &mut buf,
+                19,
+                MetaDataType::Integer,
+                pumpkin_protocol::codec::var_int::VarInt(i32::from(super::animals::llama_columns(
+                    e,
+                ))),
+            );
+            if let Some(carpet) = &self.ride.lock().await.armor {
+                equipment.push((EquipmentSlot::Body, Slot::from(carpet)));
+            }
+        } else if n == "pig" && a.saddle {
+            meta(&mut buf, 17, MetaDataType::Boolean, true);
+        } else if n == "strider" && a.saddle {
+            meta(&mut buf, 19, MetaDataType::Boolean, true);
         } else if n == "painting" {
             meta(
                 &mut buf,
