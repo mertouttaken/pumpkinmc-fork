@@ -126,12 +126,16 @@ pub fn other_half(b: &Block, id: u16, pos: BlockPos) -> Option<BlockPos> {
     }
     Some(pos.offset(d.to_offset()))
 }
+pub(crate) mod direction;
+
 pub struct PlacementDirection {
     pub look: D,
     pub face: D,
     pub yaw: f32,
     pub pitch: f32,
-    pub hit_y: f32,
+    pub hit: Vector3<f32>,
+    pub sneaking: bool,
+    pub water_source: bool,
 }
 
 pub async fn placement(
@@ -146,10 +150,12 @@ pub async fn placement(
         face,
         yaw,
         pitch,
-        hit_y,
+        hit,
+        sneaking,
+        water_source,
     } = direction;
     let vertical = matches!(face, D::Up | D::Down);
-    let half = if face == D::Down || (!vertical && hit_y > 0.5) {
+    let half = if face == D::Down || (!vertical && hit.y > 0.5) {
         "top"
     } else {
         "bottom"
@@ -158,6 +164,43 @@ pub async fn placement(
     let mut result = id;
     let mut other = None;
     match b.name {
+        n if n.ends_with("_door") => {
+            let hinge = direction::hinge(w, b, pos, look, hit.x, hit.z).await;
+            result = state(b, id, &[("facing", &facing(look)), ("hinge", hinge)]);
+        }
+        "crafter" | "jigsaw" => {
+            let front = if b.name == "jigsaw" {
+                face
+            } else {
+                direction::nearest(look, yaw, pitch).opposite()
+            };
+            let top = if front.is_horizontal() {
+                D::Up
+            } else if b.name == "jigsaw" || front == D::Down {
+                look.opposite()
+            } else {
+                look
+            };
+            result = state(
+                b,
+                id,
+                &[("orientation", &format!("{}_{}", facing(front), facing(top)))],
+            );
+        }
+        "vine" | "glow_lichen" | "resin_clump" => {
+            if b.name == "vine" && face == D::Up {
+                return None;
+            }
+            result = state(b, id, &[(&facing(face.opposite()), "true")]);
+        }
+        n if n.ends_with("rail") => {
+            let shape = if matches!(look, D::East | D::West) {
+                "east_west"
+            } else {
+                "north_south"
+            };
+            result = state(b, id, &[("shape", shape)]);
+        }
         // The anvil model's long axis runs across its facing direction.
         "anvil" | "chipped_anvil" | "damaged_anvil" => {
             result = state(b, id, &[("facing", &facing(look.rotate_clockwise()))])
@@ -178,20 +221,15 @@ pub async fn placement(
             );
         }
         "barrel"
+        | "piston"
+        | "sticky_piston"
         | "dispenser"
         | "dropper"
         | "observer"
         | "command_block"
         | "chain_command_block"
         | "repeating_command_block" => {
-            // Choose the dominant component of the view vector, including pitch.
-            let (x, z) = yaw.to_radians().sin_cos();
-            let (y, horizontal) = pitch.to_radians().sin_cos();
-            let nearest = if y.abs() > horizontal.abs() * x.abs().max(z.abs()) {
-                if y > 0. { D::Down } else { D::Up }
-            } else {
-                look
-            };
+            let nearest = direction::nearest(look, yaw, pitch);
             let d = if b.name == "observer" {
                 nearest
             } else {
@@ -203,10 +241,29 @@ pub async fn placement(
             result = state(b, id, &[("facing", &facing(look))])
         }
         "carved_pumpkin" | "jack_o_lantern" | "chiseled_bookshelf" | "end_portal_frame"
-        | "pink_petals" | "big_dripleaf" | "small_dripleaf" => {
+        | "pink_petals" | "big_dripleaf" | "small_dripleaf" | "vault" => {
             result = state(b, id, &[("facing", &front)])
         }
         n if n.ends_with("_glazed_terracotta") => result = state(b, id, &[("facing", &front)]),
+        "ladder" | "tripwire_hook" if vertical => {
+            let mut support = None;
+            for d in [
+                look,
+                look.rotate_clockwise(),
+                look.rotate_clockwise().opposite(),
+                look.opposite(),
+            ] {
+                if let Some(id) =
+                    crate::entity::ai::path::loaded_state(w, pos.offset(d.to_offset())).await
+                    && let Some(other) = Block::from_state_id(id)
+                    && direction::sturdy_neighbor(&other, id, d)
+                {
+                    support = Some(d.opposite());
+                    break;
+                }
+            }
+            result = state(b, id, &[("facing", &facing(support?))]);
+        }
         "ladder" | "tripwire_hook" if !vertical => {
             result = state(b, id, &[("facing", &facing(face))])
         }
@@ -271,16 +328,48 @@ pub async fn placement(
             let d = if vertical { look.opposite() } else { face };
             result = state(b, id, &[("facing", &facing(d)), ("half", half)]);
         }
+        n if n.ends_with("_wall_hanging_sign") => {
+            let d = if look == face || look == face.opposite() {
+                face.rotate_clockwise()
+            } else {
+                look.opposite()
+            };
+            result = state(b, id, &[("facing", &facing(d))]);
+        }
+        n if n.ends_with("_wall_sign")
+            || n.ends_with("_wall_banner")
+            || n.ends_with("_wall_skull")
+            || n.ends_with("_wall_head")
+            || n.ends_with("_coral_wall_fan") =>
+        {
+            result = state(b, id, &[("facing", &facing(face))]);
+        }
         n if n.ends_with("_sign")
             || n.ends_with("_banner")
             || n.ends_with("_head")
             || n.ends_with("_skull") =>
         {
-            // The dragon head path already selects a wall state on side clicks.
-            if !n.contains("_wall_") && !(n == "dragon_head" && !vertical) {
-                let rotation = ((yaw.rem_euclid(360.) / 22.5 + 0.5).floor() as i32 + 8) % 16;
-                result = state(b, id, &[("rotation", &rotation.to_string())]);
+            let mut rotation = ((yaw.rem_euclid(360.) / 22.5 + 0.5).floor() as i32 + 8) % 16;
+            if n.ends_with("_hanging_sign") {
+                let attached = sneaking
+                    || w.get_block_state(&pos.up())
+                        .await
+                        .is_ok_and(|s| !s.collision_shapes.is_empty() && !direction::full(s.id));
+                if !attached {
+                    rotation = match look.opposite() {
+                        D::South => 0,
+                        D::West => 4,
+                        D::North => 8,
+                        _ => 12,
+                    };
+                }
+                result = state(
+                    b,
+                    id,
+                    &[("attached", if attached { "true" } else { "false" })],
+                );
             }
+            result = state(b, result, &[("rotation", &rotation.to_string())]);
         }
         "pointed_dripstone" => {
             let down = face == D::Down;
@@ -331,9 +420,22 @@ pub async fn placement(
         }
         "bell" => {
             let (attach, d) = match face {
-                D::Up => ("floor", look.opposite()),
-                D::Down => ("ceiling", look.opposite()),
-                _ => ("single_wall", face.opposite()),
+                D::Up => ("floor", look),
+                D::Down => ("ceiling", look),
+                _ => {
+                    let opposite_support =
+                        crate::entity::ai::path::loaded_state(w, pos.offset(face.to_offset()))
+                            .await
+                            .is_some_and(direction::full);
+                    (
+                        if opposite_support {
+                            "double_wall"
+                        } else {
+                            "single_wall"
+                        },
+                        face.opposite(),
+                    )
+                }
             };
             result = state(b, id, &[("attachment", attach), ("facing", &facing(d))]);
         }
@@ -356,16 +458,27 @@ pub async fn placement(
             | "ender_chest"
             | "ladder"
             | "chain"
+            | "big_dripleaf"
+            | "small_dripleaf"
+            | "glow_lichen"
+            | "resin_clump"
             | "amethyst_cluster"
             | "large_amethyst_bud"
             | "medium_amethyst_bud"
             | "small_amethyst_bud"
     ) || b.name.ends_with("_stairs")
         || b.name.ends_with("_trapdoor")
+        || b.name.ends_with("_wall")
+        || b.name.ends_with("glass_pane")
+        || b.name == "iron_bars"
+        || b.name.ends_with("_fence")
         || b.name.ends_with("_slab")
         || b.name.ends_with("_sign")
+        || b.name.ends_with("rail")
+        || b.name.ends_with("_coral_fan")
+        || b.name.ends_with("_coral_wall_fan")
     {
-        let wet = w.get_block_state_id(&pos).await.ok()? == Block::WATER.default_state_id;
+        let wet = water_source;
         result = state(
             b,
             result,
@@ -375,7 +488,7 @@ pub async fn placement(
             result = state(b, result, &[("lit", "false")]);
         }
     }
-    Some((result, other))
+    Some((direction::connected(w, b, result, pos).await, other))
 }
 
 impl World {

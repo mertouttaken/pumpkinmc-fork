@@ -2474,7 +2474,7 @@ impl Player {
         world.spawn_entity(mob).await
     }
 
-    fn get_player_direction(&self) -> HorizontalFacing {
+    pub(crate) fn get_player_direction(&self) -> HorizontalFacing {
         let adjusted_yaw = (self.living_entity.entity.yaw.load() % 360.0 + 360.0) % 360.0; // Normalize yaw to [0, 360)
 
         match adjusted_yaw {
@@ -2532,6 +2532,11 @@ impl Player {
             _ => {}
         }
 
+        let Some(block) =
+            crate::block::fixtures::direction::mounted_block(block, stack.item.registry_key, *face)
+        else {
+            return Ok(());
+        };
         let final_block_pos = location.offset(face.to_offset());
         let final_face = &face.opposite();
         let current = world.get_block_state(&final_block_pos).await?;
@@ -2567,38 +2572,6 @@ impl Player {
                 new_state,
                 &[("facing", &format!("{final_face:?}").to_lowercase())],
             )
-        } else if block.name == "dragon_head" || block.name == "dragon_wall_head" {
-            let rotation = ((entity.yaw.load() / 22.5).round() as i32 + 8).rem_euclid(16);
-            if !matches!(face, BlockDirection::Up | BlockDirection::Down) {
-                crate::block::fixtures::state(
-                    &Block::DRAGON_WALL_HEAD,
-                    Block::DRAGON_WALL_HEAD.default_state_id,
-                    &[("facing", &format!("{face:?}").to_lowercase())],
-                )
-            } else {
-                crate::block::fixtures::state(
-                    &Block::DRAGON_HEAD,
-                    Block::DRAGON_HEAD.default_state_id,
-                    &[("rotation", &rotation.to_string())],
-                )
-            }
-        } else if matches!(block.name, "piston" | "sticky_piston") {
-            use pumpkin_data::block::{BlockProperties, StickyPistonLikeProperties};
-            let mut props = StickyPistonLikeProperties::from_state_id(new_state, &block);
-            let pos = self.position();
-            let y = pos.y + f64::from(self.living_entity.entity.standing_eye_height)
-                - f64::from(final_block_pos.0.y);
-            if (pos.x - f64::from(final_block_pos.0.x) - 0.5).abs() < 2.0
-                && (pos.z - f64::from(final_block_pos.0.z) - 0.5).abs() < 2.0
-            {
-                if y > 2.0 {
-                    props.facing = BlockDirection::Up.to_facing();
-                }
-                if y < 0.0 {
-                    props.facing = BlockDirection::Down.to_facing();
-                }
-            }
-            props.to_state_id(&block)
         } else {
             new_state
         };
@@ -2614,7 +2587,9 @@ impl Player {
                 face: *face,
                 yaw: entity.yaw.load(),
                 pitch: entity.pitch.load(),
-                hit_y: use_item_on.cursor_pos.y,
+                hit: use_item_on.cursor_pos,
+                sneaking: entity.sneaking.load(std::sync::atomic::Ordering::Relaxed),
+                water_source: current.id == Block::WATER.default_state_id,
             },
         )
         .await
@@ -2745,27 +2720,19 @@ impl Player {
                     world.update_neighbors(&final_block_pos, None).await;
                 }
             }
-            self.send_sign_packet(block, final_block_pos, face).await;
+            self.send_sign_packet(block, final_block_pos).await;
         }
         Ok(())
     }
 
     /// Checks if the block placed was a sign, then opens a dialog.
-    async fn send_sign_packet(
-        &self,
-        block: Block,
-        block_position: BlockPos,
-        selected_face: &BlockDirection,
-    ) {
+    async fn send_sign_packet(&self, block: Block, block_position: BlockPos) {
         if block.states.iter().any(|state| {
             state.get_state().block_entity_type == Some(block_entity!("sign"))
                 || state.get_state().block_entity_type == Some(block_entity!("hanging_sign"))
         }) {
             self.client
-                .enqueue_packet(&COpenSignEditor::new(
-                    block_position,
-                    selected_face.to_offset().z == 1,
-                ))
+                .enqueue_packet(&COpenSignEditor::new(block_position, true))
                 .await;
         }
     }

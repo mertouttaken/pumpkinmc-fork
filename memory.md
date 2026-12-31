@@ -4,7 +4,7 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
-- **Placement and storage:** Derive facing in `block/fixtures.rs` before collision and payment. Keep anvil facing through wear. Send lid actions for both positions after releasing the menu registry writer. Count all ender chest viewers at a position without sharing inventories.
+- **Placement and storage:** Derive facing in `block/fixtures.rs` before collision and payment. Keep anvil facing through wear. Resolve shared wall items before placement and preserve unrelated block properties on neighbor changes. Only rail membership changes propagate to diagonal neighbors. Send lid actions for both positions after releasing the menu registry writer. Count all ender chest viewers at a position without sharing inventories.
 - **Skyblock effects and carts:** Keep the [minecart switches](docs/settings-1.21.4.md#minecart-switches) independent of the movement protocol. Preserve disabled carts, inventories and paused TNT fuses on every save. Release ride locks before explosions and revalidate hopper transfers after plugin callbacks. Health Boost changes the healing cap and must be cleared on expiry, death, milk and totem use. Gameplay checks remain with the owner.
 
 - **Target:** `master` branch of the Pumpkin fork, targeting **Minecraft Java Edition 1.21.4 (protocol 769)**.

@@ -18,7 +18,9 @@ use crate::server::Server;
 use crate::world::World;
 
 fn connects_to(from: &Block, to: &Block, to_state_id: u16, direction: BlockDirection) -> bool {
-    if from.id == to.id {
+    if from.id == to.id
+        || crate::block::fixtures::direction::sturdy_neighbor(to, to_state_id, direction)
+    {
         return true;
     }
 
@@ -100,15 +102,28 @@ pub fn register_fence_blocks(manager: &mut BlockRegistry) {
 
             async fn get_state_for_neighbor_update(
                 &self,
-                world: &World,
+                _world: &World,
                 block: &Block,
-                _state: u16,
-                block_pos: &BlockPos,
-                _direction: &BlockDirection,
+                state: u16,
+                _block_pos: &BlockPos,
+                direction: &BlockDirection,
                 _neighbor_pos: &BlockPos,
-                _neighbor_state: u16,
+                neighbor_state: u16,
             ) -> u16 {
-                fence_state(world, block, block_pos).await
+                let mut props = FenceLikeProperties::from_state_id(state, block);
+                let Some(other) = Block::from_state_id(neighbor_state) else {
+                    return state;
+                };
+                let join =
+                    Boolean::from_bool(connects_to(block, &other, neighbor_state, *direction));
+                match direction {
+                    BlockDirection::North => props.north = join,
+                    BlockDirection::South => props.south = join,
+                    BlockDirection::West => props.west = join,
+                    BlockDirection::East => props.east = join,
+                    _ => return state,
+                }
+                props.to_state_id(block)
             }
         }
 

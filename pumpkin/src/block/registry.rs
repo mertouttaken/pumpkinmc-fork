@@ -279,6 +279,11 @@ impl BlockRegistry {
                 )
                 .await;
         }
+        if direction.is_horizontal()
+            || *direction == BlockDirection::Up && block.name.ends_with("_wall")
+        {
+            return super::fixtures::direction::connected(world, block, state, *block_pos).await;
+        }
         state
     }
 

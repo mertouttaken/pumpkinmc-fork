@@ -2815,6 +2815,27 @@ impl World {
                 self.block_registry
                     .update_neighbors(self, position, &new_block, new_flags)
                     .await;
+                // Slopes also connect to rails diagonally above/below. Only
+                // membership changes need this pass, never shape-only writes.
+                if old_block.name.ends_with("rail") != new_block.name.ends_with("rail") {
+                    for side in BlockDirection::horizontal() {
+                        let adjacent = position.offset(side.to_offset());
+                        for at in [adjacent.up(), adjacent.down()] {
+                            if crate::entity::ai::path::loaded_state(self, at)
+                                .await
+                                .and_then(Block::from_state_id)
+                                .is_some_and(|b| b.name.ends_with("rail"))
+                            {
+                                Box::pin(self.replace_with_state_for_neighbor_update(
+                                    &at,
+                                    &side.opposite(),
+                                    new_flags,
+                                ))
+                                .await;
+                            }
+                        }
+                    }
+                }
                 self.block_registry
                     .prepare(self, position, &new_block, block_state_id, new_flags)
                     .await;

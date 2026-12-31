@@ -21,20 +21,27 @@ use pumpkin_data::item::Item;
 
 type FenceGateProperties = pumpkin_data::block::OakFenceGateLikeProperties;
 
-pub async fn toggle_fence_gate(world: &Arc<World>, block_pos: &BlockPos) -> u16 {
-    let (block, state) = world.get_block_and_block_state(block_pos).await.unwrap();
-
-    let mut fence_gate_props = FenceGateProperties::from_state_id(state.id, &block);
-    fence_gate_props.open = fence_gate_props.open.flip();
+async fn toggle_fence_gate(world: &Arc<World>, pos: &BlockPos, player: &Player, expected: &Block) {
+    let Ok((block, state)) = world.get_block_and_block_state(pos).await else {
+        return;
+    };
+    if block.id != expected.id {
+        return;
+    }
+    let mut gate = FenceGateProperties::from_state_id(state.id, &block);
+    let look = player.get_player_direction();
+    if !gate.open.to_bool() && gate.facing == look.opposite() {
+        gate.facing = look;
+    }
+    gate.open = gate.open.flip();
     world
-        .set_block_state(
-            block_pos,
-            fence_gate_props.to_state_id(&block),
+        .replace_block_state(
+            pos,
+            state.id,
+            gate.to_state_id(&block),
             BlockFlags::NOTIFY_LISTENERS,
         )
         .await;
-
-    fence_gate_props.to_state_id(&block)
 }
 
 pub fn register_fence_gate_blocks(manager: &mut BlockRegistry) {
@@ -73,28 +80,44 @@ pub fn register_fence_gate_blocks(manager: &mut BlockRegistry) {
                 fence_gate_props.to_state_id(block)
             }
 
+            async fn get_state_for_neighbor_update(
+                &self,
+                world: &World,
+                block: &Block,
+                state: u16,
+                pos: &BlockPos,
+                direction: &BlockDirection,
+                _neighbor_pos: &BlockPos,
+                _neighbor_state: u16,
+            ) -> u16 {
+                if !direction.is_horizontal() {
+                    return state;
+                }
+                crate::block::fixtures::direction::connected(world, block, state, *pos).await
+            }
+
             async fn use_with_item(
                 &self,
-                _block: &Block,
-                _player: &Player,
+                block: &Block,
+                player: &Player,
                 location: BlockPos,
                 _item: &Item,
                 _server: &Server,
                 world: &Arc<World>,
             ) -> BlockActionResult {
-                toggle_fence_gate(world, &location).await;
+                toggle_fence_gate(world, &location, player, block).await;
                 BlockActionResult::Consume
             }
 
             async fn normal_use(
                 &self,
-                _block: &Block,
-                _player: &Player,
+                block: &Block,
+                player: &Player,
                 location: BlockPos,
                 _server: &Server,
                 world: &Arc<World>,
             ) {
-                toggle_fence_gate(world, &location).await;
+                toggle_fence_gate(world, &location, player, block).await;
             }
         }
 
