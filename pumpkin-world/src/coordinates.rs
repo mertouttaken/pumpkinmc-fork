@@ -1,4 +1,5 @@
 use std::ops::Deref;
+use std::sync::LazyLock;
 
 use derive_more::derive::{AsMut, AsRef, Display, Into};
 use num_traits::{PrimInt, Signed, Unsigned};
@@ -8,6 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::generation::settings::{GENERATION_SETTINGS, GeneratorSetting};
 
+static OVERWORLD_MIN_Y: LazyLock<i32> = LazyLock::new(|| {
+    i32::from(
+        GENERATION_SETTINGS
+            .get(&GeneratorSetting::Overworld)
+            .unwrap()
+            .noise
+            .min_y,
+    )
+});
+
 #[derive(
     Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, AsRef, AsMut, Into, Display,
 )]
@@ -15,23 +26,16 @@ use crate::generation::settings::{GENERATION_SETTINGS, GeneratorSetting};
 pub struct Height(pub i16);
 
 impl Height {
+    #[inline]
     pub fn from_absolute(height: u16) -> Self {
-        // TODO: :crying
-        let surface_config = GENERATION_SETTINGS
-            .get(&GeneratorSetting::Overworld)
-            .unwrap();
-
-        Self((height as i32 + surface_config.noise.min_y as i32) as i16)
+        Self((i32::from(height) + *OVERWORLD_MIN_Y) as i16)
     }
 
     /// Absolute height ranges from `0..WORLD_HEIGHT`
     /// instead of `WORLD_LOWEST_Y..WORLD_MAX_Y`
+    #[inline]
     pub fn get_absolute(self) -> u16 {
-        let surface_config = GENERATION_SETTINGS
-            .get(&GeneratorSetting::Overworld)
-            .unwrap();
-
-        (self.0 as i32 - surface_config.noise.min_y as i32) as u16
+        (i32::from(self.0) - *OVERWORLD_MIN_Y) as u16
     }
 }
 

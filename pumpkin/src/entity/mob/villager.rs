@@ -547,23 +547,33 @@ impl World {
         {
             let (villager_positions, golem_positions): (Vec<Vector3<f64>>, Vec<Vector3<f64>>) = {
                 let entities = self.entities.read().await;
-                let mut v = Vec::new();
-                let mut g = Vec::new();
-                for ent in entities.values() {
-                    let e = ent.get_entity();
-                    if !ent
-                        .get_living_entity()
-                        .is_some_and(|l| l.health.load() > 0.0)
-                    {
-                        continue;
+                if entities.villagers().len() < 3 {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let mut v = Vec::with_capacity(entities.villagers().len());
+                    for uuid in entities.villagers() {
+                        if let Some(ent) = entities.get(uuid)
+                            && ent
+                                .get_living_entity()
+                                .is_some_and(|l| l.health.load() > 0.0)
+                        {
+                            v.push(ent.get_entity().pos.load());
+                        }
                     }
-                    if e.entity_type == EntityType::VILLAGER {
-                        v.push(e.pos.load());
-                    } else if e.entity_type == EntityType::IRON_GOLEM {
-                        g.push(e.pos.load());
+                    let mut g = Vec::with_capacity(entities.iron_golems().len());
+                    if v.len() >= 3 {
+                        for uuid in entities.iron_golems() {
+                            if let Some(ent) = entities.get(uuid)
+                                && ent
+                                    .get_living_entity()
+                                    .is_some_and(|l| l.health.load() > 0.0)
+                            {
+                                g.push(ent.get_entity().pos.load());
+                            }
+                        }
                     }
+                    (v, g)
                 }
-                (v, g)
             };
             if villager_positions.len() >= 3 {
                 for &vp in &villager_positions {

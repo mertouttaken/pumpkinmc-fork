@@ -233,11 +233,11 @@ pub(crate) fn merge_imported_devices(
     }
     let mut added = 0;
     {
-        let mut entries = devices.entries.lock().unwrap();
+        let mut store = devices.entries.lock().unwrap();
         for ([x, y, z], entry) in imported {
             let pos = BlockPos::new(x, y, z);
-            if let std::collections::hash_map::Entry::Vacant(slot) = entries.entry(pos) {
-                slot.insert(entry);
+            if !store.records.contains_key(&pos) {
+                store.insert(pos, entry.0, entry.1);
                 added += 1;
             }
         }
@@ -250,9 +250,75 @@ pub(crate) fn merge_imported_devices(
 mod pending;
 const FILE: &str = "pumpkin-interactive-v1.json";
 type Records = HashMap<BlockPos, (String, Contents)>;
+
+#[derive(Default)]
+struct DeviceStore {
+    records: Records,
+    ticking: std::collections::HashSet<BlockPos>,
+    hives: std::collections::HashSet<BlockPos>,
+    by_chunk: HashMap<pumpkin_util::math::vector2::Vector2<i32>, Vec<BlockPos>>,
+}
+
+impl DeviceStore {
+    fn is_ticking(name: &str, s: &Contents) -> bool {
+        matches!(name, "conduit" | "bee_nest" | "beehive")
+            || (name == "lectern" && s.pulse > 0)
+            || (matches!(name, "campfire" | "soul_campfire") && !s.items.is_empty())
+            || (matches!(name, "suspicious_sand" | "suspicious_gravel")
+                && s.brush.as_ref().is_some_and(|b| b.progress > 0))
+    }
+
+    fn sync_flags(&mut self, pos: BlockPos) {
+        if let Some((name, s)) = self.records.get(&pos) {
+            if Self::is_ticking(name, s) {
+                self.ticking.insert(pos);
+            } else {
+                self.ticking.remove(&pos);
+            }
+            if matches!(name.as_str(), "beehive" | "bee_nest") {
+                self.hives.insert(pos);
+            } else {
+                self.hives.remove(&pos);
+            }
+        } else {
+            self.ticking.remove(&pos);
+            self.hives.remove(&pos);
+        }
+    }
+
+    fn insert(
+        &mut self,
+        pos: BlockPos,
+        name: String,
+        contents: Contents,
+    ) -> Option<(String, Contents)> {
+        let prev = self.records.insert(pos, (name, contents));
+        if prev.is_none() {
+            let chunk = pos.chunk_and_chunk_relative_position().0;
+            self.by_chunk.entry(chunk).or_default().push(pos);
+        }
+        self.sync_flags(pos);
+        prev
+    }
+
+    fn remove(&mut self, pos: &BlockPos) -> Option<(String, Contents)> {
+        let prev = self.records.remove(pos)?;
+        self.ticking.remove(pos);
+        self.hives.remove(pos);
+        let chunk = pos.chunk_and_chunk_relative_position().0;
+        if let Some(list) = self.by_chunk.get_mut(&chunk) {
+            list.retain(|p| p != pos);
+            if list.is_empty() {
+                self.by_chunk.remove(&chunk);
+            }
+        }
+        Some(prev)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Devices {
-    entries: Mutex<Records>,
+    entries: Mutex<DeviceStore>,
     pub(crate) pending: pending::Pending,
     saving: Mutex<()>,
     lecterns: tokio::sync::Mutex<()>,
@@ -279,15 +345,16 @@ impl Devices {
             }
         };
         match serde_json::from_slice::<Vec<(i64, (String, Contents))>>(&bytes) {
-            Ok(records) => Self {
-                entries: Mutex::new(
-                    records
-                        .into_iter()
-                        .map(|(packed, entry)| (BlockPos::from_i64(packed), entry))
-                        .collect(),
-                ),
-                ..Self::default()
-            },
+            Ok(records) => {
+                let mut store = DeviceStore::default();
+                for (packed, (name, contents)) in records {
+                    store.insert(BlockPos::from_i64(packed), name, contents);
+                }
+                Self {
+                    entries: Mutex::new(store),
+                    ..Self::default()
+                }
+            }
             Err(e) => {
                 log::error!("Cannot decode {FILE}: {e}");
                 Self {
@@ -305,9 +372,9 @@ impl Devices {
         }
         let _writer = self.saving.lock().unwrap();
         self.pending.save(path)?;
-        let entries = self.entries.lock().unwrap();
-        let bytes = serde_json::to_vec(&entries.iter().collect::<Vec<_>>())?;
-        drop(entries);
+        let store = self.entries.lock().unwrap();
+        let bytes = serde_json::to_vec(&store.records.iter().collect::<Vec<_>>())?;
+        drop(store);
         pumpkin_world::data::write_bytes_atomic(&path.join(FILE), &bytes)
     }
     pub(crate) fn replace(
@@ -320,26 +387,29 @@ impl Devices {
         if old.id == new.id {
             return None;
         }
-        let mut entries = self.entries.lock().unwrap();
-        let previous = entries.remove(&pos);
+        let mut store = self.entries.lock().unwrap();
+        let previous = store.remove(&pos);
         if let Some(contents) = placed {
-            entries.insert(pos, (new.name.into(), contents));
+            store.insert(pos, new.name.into(), contents);
         } else if matches!(new.name, "conduit" | "beehive" | "bee_nest") {
-            entries.insert(pos, (new.name.into(), Contents::default()));
+            store.insert(pos, new.name.into(), Contents::default());
         }
         previous.filter(|(k, _)| k == old.name).map(|(_, v)| v)
     }
     pub(crate) fn take_initial_slots(&self, pos: BlockPos, name: &str) -> Vec<Option<ItemStack>> {
-        let mut records = self.entries.lock().unwrap();
-        let Some((stored, contents)) = records.get_mut(&pos) else {
+        let mut store = self.entries.lock().unwrap();
+        let Some((stored, contents)) = store.records.get_mut(&pos) else {
             return Vec::new();
         };
         if stored != name || contents.initial_slots.is_empty() {
             return Vec::new();
         }
         let slots = std::mem::take(&mut contents.initial_slots);
-        if !contents.has_data() && contents.items.is_empty() {
-            records.remove(&pos);
+        let empty = !contents.has_data() && contents.items.is_empty();
+        if empty {
+            store.remove(&pos);
+        } else {
+            store.sync_flags(pos);
         }
         slots.into_iter().map(|s| s.and_then(|s| s.get())).collect()
     }
@@ -355,14 +425,14 @@ impl Devices {
         state_id: u16,
         stack: &mut ItemStack,
     ) {
-        let entries = self.entries.lock().unwrap();
-        if let Some((kind, contents)) = entries.get(&pos)
+        let store = self.entries.lock().unwrap();
+        if let Some((kind, contents)) = store.records.get(&pos)
             && kind == block.name
         {
             contents.snapshot_for_pick(block, state_id, &mut stack.patch.added);
             return;
         }
-        drop(entries);
+        drop(store);
         // Even a bee-free beehive with honey > 0 should preserve honey_level on Ctrl+Pick.
         if matches!(block.name, "beehive" | "bee_nest")
             && let Some(props) = block.properties(state_id)
@@ -377,12 +447,14 @@ impl Devices {
         &self,
         chunk: pumpkin_util::math::vector2::Vector2<i32>,
     ) -> Vec<(BlockPos, String, pumpkin_nbt::compound::NbtCompound)> {
-        self.entries
-            .lock()
-            .unwrap()
+        let store = self.entries.lock().unwrap();
+        let Some(positions) = store.by_chunk.get(&chunk) else {
+            return Vec::new();
+        };
+        positions
             .iter()
-            .filter(|(p, _)| p.chunk_and_chunk_relative_position().0 == chunk)
-            .filter_map(|(p, (name, s))| {
+            .filter_map(|p| {
+                let (name, s) = store.records.get(p)?;
                 let nbt = if name.ends_with("campfire") && !s.items.is_empty() {
                     Some(s.campfire_nbt())
                 } else if name == "decorated_pot" {
@@ -400,8 +472,8 @@ impl Devices {
             .collect()
     }
     pub(crate) fn signal(&self, pos: BlockPos) -> u8 {
-        let entries = self.entries.lock().unwrap();
-        let Some((name, data)) = entries.get(&pos) else {
+        let store = self.entries.lock().unwrap();
+        let Some((name, data)) = store.records.get(&pos) else {
             return 0;
         };
         let Some(stack) = data.book() else { return 0 };
@@ -525,14 +597,22 @@ impl World {
         if Block::from_state_id(id)?.name != name || self.devices.failed {
             return None;
         }
-        let mut map = self.devices.entries.lock().unwrap();
-        let (stored, contents) = map
-            .entry(pos)
-            .or_insert_with(|| (name.to_owned(), Contents::default()));
-        if stored != name {
-            return None;
+        let mut store = self.devices.entries.lock().unwrap();
+        let inserted = !store.records.contains_key(&pos);
+        if inserted {
+            store.insert(pos, name.to_owned(), Contents::default());
         }
-        Some(edit(contents, id))
+        let result = {
+            let Some((stored, contents)) = store.records.get_mut(&pos) else {
+                return None;
+            };
+            if stored != name {
+                return None;
+            }
+            edit(contents, id)
+        };
+        store.sync_flags(pos);
+        Some(result)
     }
     async fn show_campfire(&self, pos: BlockPos) {
         self.invalidate_chunk_cache(pos.chunk_and_chunk_relative_position().0);
@@ -593,24 +673,30 @@ impl World {
         if tick % 20 == 0 {
             self.devices.pending.retry(self).await;
         }
-        let entries: Vec<_> = self
-            .devices
-            .entries
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, (name, s))| match name.as_str() {
-                "conduit" => tick % 40 == 0,
-                "bee_nest" | "beehive" => tick % 20 == 0,
-                "lectern" => s.pulse > 0,
-                "campfire" | "soul_campfire" => !s.items.is_empty(),
-                "suspicious_sand" | "suspicious_gravel" => {
-                    s.brush.as_ref().is_some_and(|b| b.progress > 0)
-                }
-                _ => false,
-            })
-            .map(|(p, (name, _))| (*p, name.clone()))
-            .collect();
+        let entries: Vec<_> = {
+            let store = self.devices.entries.lock().unwrap();
+            if store.ticking.is_empty() {
+                return;
+            }
+            store
+                .ticking
+                .iter()
+                .filter_map(|p| {
+                    let (name, s) = store.records.get(p)?;
+                    let due = match name.as_str() {
+                        "conduit" => tick % 40 == 0,
+                        "bee_nest" | "beehive" => tick % 20 == 0,
+                        "lectern" => s.pulse > 0,
+                        "campfire" | "soul_campfire" => !s.items.is_empty(),
+                        "suspicious_sand" | "suspicious_gravel" => {
+                            s.brush.as_ref().is_some_and(|b| b.progress > 0)
+                        }
+                        _ => false,
+                    };
+                    due.then(|| (*p, name.clone()))
+                })
+                .collect()
+        };
         for (pos, name) in entries {
             if self
                 .level
@@ -1351,25 +1437,26 @@ impl crate::entity::mob::MobEntity {
                 destination = Some(p.position().add_raw(0., 1., 0.));
             }
         } else if nectar || shelter(&w, e.block_pos.load()).await {
-            let hive = w
-                .devices
-                .entries
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(_, (name, s))| {
-                    let max_bees = pumpkin_config::advanced_config()
-                        .blocks
-                        .beehive_max_occupants;
-                    matches!(name.as_str(), "beehive" | "bee_nest") && s.bees.len() < max_bees
-                })
-                .map(|(p, (name, _))| (*p, name.clone(), p.to_f64().squared_distance_to_vec(pos)))
-                .filter(|x| x.2 < 1024.)
-                .min_by(|a, b| {
-                    (Some(a.0) != home)
-                        .cmp(&(Some(b.0) != home))
-                        .then(a.2.total_cmp(&b.2))
-                });
+            let hive = {
+                let store = w.devices.entries.lock().unwrap();
+                let max_bees = pumpkin_config::advanced_config()
+                    .blocks
+                    .beehive_max_occupants;
+                store
+                    .hives
+                    .iter()
+                    .filter_map(|p| {
+                        let (name, s) = store.records.get(p)?;
+                        (s.bees.len() < max_bees)
+                            .then(|| (*p, name.clone(), p.to_f64().squared_distance_to_vec(pos)))
+                    })
+                    .filter(|x| x.2 < 1024.)
+                    .min_by(|a, b| {
+                        (Some(a.0) != home)
+                            .cmp(&(Some(b.0) != home))
+                            .then(a.2.total_cmp(&b.2))
+                    })
+            };
             if let Some((p, name, d)) = hive {
                 let Some(state_id) = crate::entity::ai::path::loaded_state(&w, p).await else {
                     return false;

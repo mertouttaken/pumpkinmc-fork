@@ -208,21 +208,17 @@ impl EntityBase for ItemEntity {
                 .load(std::sync::atomic::Ordering::Relaxed)
                 > 0
             {
-                let carts: Vec<_> = world
-                    .entities
-                    .read()
-                    .await
-                    .values()
-                    .filter(|e| {
-                        e.get_entity().entity_type.resource_name == "hopper_minecart"
-                            && e.get_entity()
-                                .pos
-                                .load()
-                                .squared_distance_to_vec(self.entity.pos.load())
-                                < 1.5
-                    })
-                    .cloned()
-                    .collect();
+                let my_pos = self.entity.pos.load();
+                let carts: Vec<_> = {
+                    let entities = world.entities.read().await;
+                    entities
+                        .hopper_minecarts()
+                        .iter()
+                        .filter_map(|uuid| entities.get(uuid))
+                        .filter(|e| e.get_entity().pos.load().squared_distance_to_vec(my_pos) < 1.5)
+                        .cloned()
+                        .collect()
+                };
                 for cart in carts {
                     if let Some(m) = cart.mob()
                         && let Some(storage) = m.ride.lock().await.storage.clone()

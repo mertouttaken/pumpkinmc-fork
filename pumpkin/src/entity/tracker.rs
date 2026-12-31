@@ -60,20 +60,50 @@ impl Entity {
                 .insert(buf[0], buf.to_vec());
         }
     }
-    pub(crate) async fn tracked<P: ClientPacket>(&self, world: &World, packet: &P) {
-        if self.entity_type == EntityType::PLAYER {
-            world.broadcast_packet_all(packet).await;
-            return;
-        }
-        let players: Vec<_> = self
+    #[inline]
+    pub(crate) fn has_viewers(&self) -> bool {
+        !self
             .tracker
             .viewers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
-        if players.is_empty() {
+            .is_empty()
+    }
+
+    pub(crate) async fn tracked_self<P: ClientPacket>(&self, packet: &P) {
+        if self.entity_type == EntityType::PLAYER {
+            let world = self.world.read().await.clone();
+            world.broadcast_packet_all(packet).await;
+            return;
+        }
+        self.send_to_viewers(packet).await;
+    }
+
+    async fn send_to_viewers<P: ClientPacket>(&self, packet: &P) {
+        let mut inline: [Option<Arc<Player>>; 4] = [None, None, None, None];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<Arc<Player>> = Vec::new();
+        {
+            let viewers = self
+                .tracker
+                .viewers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if viewers.is_empty() {
+                return;
+            }
+            for weak in viewers.values() {
+                if let Some(p) = weak.upgrade() {
+                    if inline_len < inline.len() {
+                        inline[inline_len] = Some(p);
+                        inline_len += 1;
+                    } else {
+                        overflow.push(p);
+                    }
+                }
+            }
+        }
+        if inline_len == 0 {
             return;
         }
         let mut raw = Vec::with_capacity(32);
@@ -82,9 +112,20 @@ impl Entity {
             return;
         }
         let data = Bytes::from(raw);
-        for p in players {
+        for p in inline.into_iter().take(inline_len).flatten() {
             p.client.enqueue_packet_data(data.clone()).await;
         }
+        for p in overflow {
+            p.client.enqueue_packet_data(data.clone()).await;
+        }
+    }
+
+    pub(crate) async fn tracked<P: ClientPacket>(&self, world: &World, packet: &P) {
+        if self.entity_type == EntityType::PLAYER {
+            world.broadcast_packet_all(packet).await;
+            return;
+        }
+        self.send_to_viewers(packet).await;
     }
     pub(crate) async fn forget_all(&self) {
         let viewers = std::mem::take(
@@ -352,19 +393,27 @@ impl World {
             return false;
         }
         let e = t.get_entity();
-        let candidates: Vec<_> = self
-            .entities
-            .read()
-            .await
-            .values()
-            .filter(|other| {
-                let o = other.get_entity();
-                o.entity_id != e.entity_id
-                    && o.entity_type == e.entity_type
-                    && o.pos.load().squared_distance_to_vec(e.pos.load()) <= radius * radius
-            })
-            .cloned()
-            .collect();
+        let pos = e.pos.load();
+        let radius_sq = radius * radius;
+        let is_item = t.dropped_item().is_some();
+        let candidates: Vec<_> = {
+            let entities = self.entities.read().await;
+            let bucket = if is_item {
+                entities.items()
+            } else {
+                entities.exp_orbs()
+            };
+            bucket
+                .iter()
+                .filter_map(|uuid| entities.get(uuid))
+                .filter(|other| {
+                    let o = other.get_entity();
+                    o.entity_id != e.entity_id
+                        && o.pos.load().squared_distance_to_vec(pos) <= radius_sq
+                })
+                .cloned()
+                .collect()
+        };
         for other in candidates {
             if let (Some(a), Some(b)) = (other.dropped_item(), t.dropped_item())
                 && a.absorb(b).await

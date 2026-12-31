@@ -170,15 +170,41 @@ impl Default for ChunkHeightmaps {
 }
 
 impl SubchunkBlocks {
-    /// Gets the given block in the chunk
-    pub fn get_block(&self, position: ChunkRelativeBlockCoordinates) -> Option<u16> {
-        match &self {
+    #[inline]
+    fn get_block_at_index(&self, index: usize) -> Option<u16> {
+        match self {
             Self::Homogeneous(block) => Some(*block),
-            Self::Heterogeneous(blocks) => blocks.get(convert_index(position)).copied(),
+            Self::Heterogeneous(blocks) => blocks.get(index).copied(),
         }
     }
 
+    #[inline]
+    fn set_block_at_index(&mut self, index: usize, new_block: u16) {
+        match self {
+            Self::Homogeneous(block) => {
+                if *block != new_block {
+                    let mut blocks = Box::new([*block; SUBCHUNK_VOLUME]);
+                    blocks[index] = new_block;
+                    *self = Self::Heterogeneous(blocks);
+                }
+            }
+            Self::Heterogeneous(blocks) => {
+                blocks[index] = new_block;
+                if blocks.iter().all(|b| *b == new_block) {
+                    *self = Self::Homogeneous(new_block);
+                }
+            }
+        }
+    }
+
+    /// Gets the given block in the chunk
+    #[inline]
+    pub fn get_block(&self, position: ChunkRelativeBlockCoordinates) -> Option<u16> {
+        self.get_block_at_index(convert_index(position))
+    }
+
     /// Sets the given block in the chunk, returning the old block
+    #[inline]
     pub fn set_block(&mut self, position: ChunkRelativeBlockCoordinates, block_id: u16) {
         // TODO @LUK_ESC? update the heightmap
         self.set_block_no_heightmap_update(position, block_id)
@@ -189,28 +215,13 @@ impl SubchunkBlocks {
     ///
     /// Only use this if you know you don't need to update the heightmap
     /// or if you manually set the heightmap in `empty_with_heightmap`
+    #[inline]
     pub fn set_block_no_heightmap_update(
         &mut self,
         position: ChunkRelativeBlockCoordinates,
         new_block: u16,
     ) {
-        match self {
-            Self::Homogeneous(block) => {
-                if *block != new_block {
-                    let mut blocks = Box::new([*block; SUBCHUNK_VOLUME]);
-                    blocks[convert_index(position)] = new_block;
-
-                    *self = Self::Heterogeneous(blocks)
-                }
-            }
-            Self::Heterogeneous(blocks) => {
-                blocks[convert_index(position)] = new_block;
-
-                if blocks.iter().all(|b| *b == new_block) {
-                    *self = Self::Homogeneous(new_block)
-                }
-            }
-        }
+        self.set_block_at_index(convert_index(position), new_block);
     }
 
     pub fn clone_as_array(&self) -> Box<[u16; SUBCHUNK_VOLUME]> {
@@ -223,16 +234,20 @@ impl SubchunkBlocks {
 
 impl ChunkBlocks {
     /// Gets the given block in the chunk
+    #[inline]
     pub fn get_block(&self, position: ChunkRelativeBlockCoordinates) -> Option<u16> {
-        match &self {
+        match self {
             Self::Homogeneous(block) => Some(*block),
-            Self::Subchunks(subchunks) => subchunks
-                .get((position.y.get_absolute() / 16) as usize)
-                .and_then(|subchunk| subchunk.get_block(position)),
+            Self::Subchunks(subchunks) => {
+                let abs_y = position.y.get_absolute();
+                let subchunk = subchunks.get((abs_y >> 4) as usize)?;
+                subchunk.get_block_at_index(subchunk_index(abs_y, *position.x, *position.z))
+            }
         }
     }
 
     /// Sets the given block in the chunk, returning the old block
+    #[inline]
     pub fn set_block(&mut self, position: ChunkRelativeBlockCoordinates, block_id: u16) {
         // TODO @LUK_ESC? update the heightmap
         self.set_block_no_heightmap_update(position, block_id)
@@ -248,20 +263,19 @@ impl ChunkBlocks {
         position: ChunkRelativeBlockCoordinates,
         new_block: u16,
     ) {
+        let abs_y = position.y.get_absolute();
+        let section = (abs_y >> 4) as usize;
+        let idx = subchunk_index(abs_y, *position.x, *position.z);
         match self {
             Self::Homogeneous(block) => {
                 if *block != new_block {
                     let mut subchunks = vec![SubchunkBlocks::Homogeneous(0); SUBCHUNKS_COUNT];
-
-                    subchunks[(position.y.get_absolute() / 16) as usize]
-                        .set_block(position, new_block);
-
+                    subchunks[section].set_block_at_index(idx, new_block);
                     *self = Self::Subchunks(subchunks.try_into().unwrap());
                 }
             }
             Self::Subchunks(subchunks) => {
-                subchunks[(position.y.get_absolute() / 16) as usize].set_block(position, new_block);
-
+                subchunks[section].set_block_at_index(idx, new_block);
                 if subchunks
                     .iter()
                     .all(|subchunk| *subchunk == SubchunkBlocks::Homogeneous(new_block))
@@ -340,9 +354,14 @@ pub enum ChunkParsingError {
     ErrorDeserializingChunk(String),
 }
 
+#[inline]
+fn subchunk_index(abs_y: u16, x: u8, z: u8) -> usize {
+    (usize::from(abs_y) & 15) * CHUNK_AREA + usize::from(z) * 16 + usize::from(x)
+}
+
+#[inline]
 fn convert_index(index: ChunkRelativeBlockCoordinates) -> usize {
-    // % works for negative numbers as intended.
-    (index.y.get_absolute() % 16) as usize * CHUNK_AREA + *index.z as usize * 16 + *index.x as usize
+    subchunk_index(index.y.get_absolute(), *index.x, *index.z)
 }
 #[derive(Error, Debug)]
 pub enum ChunkSerializingError {

@@ -222,11 +222,8 @@ impl Entity {
 
     pub async fn set_velocity(&self, velocity: Vector3<f64>) {
         self.velocity.store(velocity);
-        self.tracked(
-            &**self.world.read().await,
-            &CEntityVelocity::new(self.entity_id.into(), velocity),
-        )
-        .await;
+        self.tracked_self(&CEntityVelocity::new(self.entity_id.into(), velocity))
+            .await;
     }
 
     /// Updates the entity's position, block position, and chunk position.
@@ -462,19 +459,19 @@ impl Entity {
         let category = if self.entity_type == EntityType::PLAYER {
             SoundCategory::Players
         } else {
+            if !self.has_viewers() {
+                return;
+            }
             SoundCategory::Neutral
         };
-        self.tracked(
-            &**self.world.read().await,
-            &pumpkin_protocol::client::play::CEntitySoundEffect::new(
-                pumpkin_protocol::IdOr::Id(sound as u32),
-                category,
-                self.entity_id.into(),
-                1.,
-                1.,
-                rand::random(),
-            ),
-        )
+        self.tracked_self(&pumpkin_protocol::client::play::CEntitySoundEffect::new(
+            pumpkin_protocol::IdOr::Id(sound as u32),
+            category,
+            self.entity_id.into(),
+            1.,
+            1.,
+            rand::random(),
+        ))
         .await;
     }
 
@@ -483,19 +480,20 @@ impl Entity {
         T: Serialize,
     {
         let mut buf = Vec::new();
+        let mut serializer_buf = Vec::new();
         for meta in meta {
-            let mut serializer_buf = Vec::new();
+            serializer_buf.clear();
             let mut serializer = Serializer::new(&mut serializer_buf);
             meta.serialize(&mut serializer).unwrap();
             self.remember(&serializer_buf);
-            buf.extend(serializer_buf);
+            buf.extend_from_slice(&serializer_buf);
+        }
+        if self.entity_type != EntityType::PLAYER && !self.has_viewers() {
+            return;
         }
         buf.put_u8(255);
-        self.tracked(
-            &**self.world.read().await,
-            &CSetEntityMetadata::new(self.entity_id.into(), buf),
-        )
-        .await;
+        self.tracked_self(&CSetEntityMetadata::new(self.entity_id.into(), buf))
+            .await;
     }
 
     pub async fn set_pose(&self, pose: EntityPose) {
