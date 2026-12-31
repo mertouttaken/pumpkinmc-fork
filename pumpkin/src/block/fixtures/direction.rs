@@ -260,7 +260,7 @@ async fn wall_or_pane(w: &World, b: &Block, id: u16, pos: BlockPos) -> u16 {
         let Some(other_id) = loaded_state(w, pos.offset(d.to_offset())).await else {
             // Keep an unavailable edge intact without suppressing updates on the other sides.
             let value = prop(b, id, ["north", "south", "west", "east"][i]);
-            sides[i] = match value.as_str() {
+            sides[i] = match value {
                 "true" => "true",
                 "false" => "false",
                 "low" => "low",

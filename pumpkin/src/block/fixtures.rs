@@ -89,23 +89,16 @@ pub(crate) fn contains_water(block: &Block, id: u16) -> bool {
         && prop(block, id, "waterlogged") == "true")
 }
 
-pub fn prop(b: &Block, id: u16, key: &str) -> String {
-    b.properties(id)
-        .and_then(|v| v.to_props().into_iter().find(|(k, _)| k == key))
-        .map_or_else(String::new, |(_, v)| v)
+#[inline]
+pub fn prop(b: &Block, id: u16, key: &str) -> &'static str {
+    b.property_value(id, key).unwrap_or_default()
 }
+
+#[inline]
 pub fn state(b: &Block, id: u16, values: &[(&str, &str)]) -> u16 {
-    let Some(p) = b.properties(id) else {
-        return id;
-    };
-    let mut props = p.to_props();
-    for (k, v) in &mut props {
-        if let Some((_, value)) = values.iter().find(|(name, _)| *name == k) {
-            *v = (*value).into();
-        }
-    }
-    b.from_properties(props).map_or(id, |p| p.to_state_id(b))
+    b.with_property_values(id, values).unwrap_or(id)
 }
+
 pub fn dir(s: &str) -> D {
     match s {
         "north" => D::North,
@@ -116,8 +109,15 @@ pub fn dir(s: &str) -> D {
         _ => D::Down,
     }
 }
-fn facing(d: D) -> String {
-    format!("{d:?}").to_lowercase()
+pub(crate) fn facing(d: D) -> &'static str {
+    match d {
+        D::North => "north",
+        D::South => "south",
+        D::West => "west",
+        D::East => "east",
+        D::Down => "down",
+        D::Up => "up",
+    }
 }
 pub fn other_half(b: &Block, id: u16, pos: BlockPos) -> Option<BlockPos> {
     let mut d = dir(&prop(b, id, "facing"));

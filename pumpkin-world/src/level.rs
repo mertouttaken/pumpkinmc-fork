@@ -29,6 +29,9 @@ use crate::{
     },
 };
 
+mod block_ticks;
+use block_ticks::BlockTicks;
+
 pub type SyncChunk = Arc<RwLock<ChunkData>>;
 
 // An unreadable chunk may contain player builds. Only regenerate known gaps.
@@ -90,7 +93,7 @@ pub struct Level {
     // Gets unlocked when dropped
     // TODO: Make this a trait
     _locker: Arc<AnvilLevelLocker>,
-    block_ticks: Arc<Mutex<Vec<ScheduledTick>>>,
+    block_ticks: Arc<Mutex<BlockTicks>>,
     has_block_ticks: Arc<std::sync::atomic::AtomicBool>,
     chunk_save: Mutex<()>,
     /// Tracks tasks associated with this world instance
@@ -175,7 +178,7 @@ impl Level {
             _locker: Arc::new(locker),
             tasks: TaskTracker::new(),
             shutdown_notifier: Notify::new(),
-            block_ticks: Arc::new(Mutex::new(Vec::new())),
+            block_ticks: Arc::new(Mutex::new(BlockTicks::default())),
             has_block_ticks: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             chunk_save: Mutex::new(()),
         }
@@ -432,16 +435,17 @@ impl Level {
             return true;
         }
         // Keep deadlines visible to cancellation and deduplication during disk I/O.
-        // Partition once per batch instead of scanning every tick for every chunk.
+        // Snapshot only the requested chunks, preserving insertion order on disk.
         let mut snapshot = HashMap::new();
         {
             let ticks = self.block_ticks.lock().await;
-            for tick in ticks.iter() {
-                let coord = tick.block_pos.chunk_and_chunk_relative_position().0;
-                snapshot
-                    .entry(coord)
-                    .or_insert_with(Vec::new)
-                    .push(tick.clone());
+            if !ticks.is_empty() {
+                for (coord, _) in &chunks {
+                    let pending = ticks.snapshot(coord);
+                    if !pending.is_empty() {
+                        snapshot.insert(*coord, pending);
+                    }
+                }
             }
         }
         for (coord, chunk) in &chunks {
@@ -466,21 +470,10 @@ impl Level {
         }
         let mut ticks = self.block_ticks.lock().await;
         let mut evicted = HashSet::new();
-        let mut current_ticks = HashMap::new();
-        if unload && result.is_ok() {
-            for tick in ticks.iter() {
-                let coord = tick.block_pos.chunk_and_chunk_relative_position().0;
-                current_ticks
-                    .entry(coord)
-                    .or_insert_with(Vec::new)
-                    .push(tick);
-            }
-        }
         for (pos, chunk) in chunks {
             let mut data = chunk.write().await;
             // New, cancelled, or advanced ticks require a fresh save before eviction.
-            let pending = current_ticks.get(&pos).into_iter().flatten().copied();
-            if result.is_err() || !pending.eq(data.block_ticks.iter()) {
+            if result.is_err() || ticks.snapshot(&pos) != data.block_ticks {
                 data.dirty = true;
                 continue;
             }
@@ -496,15 +489,14 @@ impl Level {
                 evicted.insert(pos);
             }
         }
-        drop(current_ticks);
         if !evicted.is_empty() {
             self.light_changes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .extend(evicted.iter().copied());
-            ticks.retain(|tick| {
-                !evicted.contains(&tick.block_pos.chunk_and_chunk_relative_position().0)
-            });
+            for coord in &evicted {
+                ticks.evict(coord);
+            }
             self.has_block_ticks
                 .store(!ticks.is_empty(), std::sync::atomic::Ordering::Release);
         }
@@ -601,7 +593,9 @@ impl Level {
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
                                     .insert(position);
-                                ticks.extend(block_ticks);
+                                for tick in block_ticks {
+                                    ticks.push(tick);
+                                }
                                 if !ticks.is_empty() {
                                     level_has_block_ticks
                                         .store(true, std::sync::atomic::Ordering::Release);
@@ -692,29 +686,12 @@ impl Level {
             return Vec::new();
         }
         let mut block_ticks = self.block_ticks.lock().await;
-        if block_ticks.is_empty() {
-            self.has_block_ticks
-                .store(false, std::sync::atomic::Ordering::Release);
-            return Vec::new();
-        }
-        let mut ticks = Vec::new();
-        block_ticks.retain_mut(|tick| {
-            tick.delay = tick.delay.saturating_sub(1);
-            if tick.delay == 0 {
-                ticks.push(tick.clone());
-                false
-            } else {
-                true
-            }
-        });
+        let ready = block_ticks.advance();
         if block_ticks.is_empty() {
             self.has_block_ticks
                 .store(false, std::sync::atomic::Ordering::Release);
         }
-        if ticks.len() > 1 {
-            ticks.sort_by_key(|tick| tick.priority);
-        }
-        ticks
+        ready
     }
 
     pub async fn is_block_tick_scheduled(&self, block_pos: &BlockPos, block_id: u16) -> bool {
@@ -724,10 +701,7 @@ impl Level {
         {
             return false;
         }
-        let block_ticks = self.block_ticks.lock().await;
-        block_ticks
-            .iter()
-            .any(|tick| tick.block_pos == *block_pos && tick.target_block_id == block_id)
+        self.block_ticks.lock().await.contains(*block_pos, block_id)
     }
 
     /// Keep the first due time across repeated neighbor updates. Passing None cancels it.
@@ -746,25 +720,7 @@ impl Level {
             return;
         }
         let mut ticks = self.block_ticks.lock().await;
-        let mut kept = false;
-        ticks.retain(|tick| {
-            if tick.block_pos != block_pos || tick.target_block_id != block_id {
-                return true;
-            }
-            if delay.is_none() || kept {
-                return false;
-            }
-            kept = true;
-            true
-        });
-        if !kept && let Some(delay) = delay {
-            ticks.push(ScheduledTick {
-                block_pos,
-                delay,
-                priority,
-                target_block_id: block_id,
-            });
-        }
+        ticks.set_unique(block_id, block_pos, delay, priority);
         self.has_block_ticks
             .store(!ticks.is_empty(), std::sync::atomic::Ordering::Release);
     }

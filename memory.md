@@ -4,6 +4,8 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
+- **Scheduled block ticks:** Keep deadlines relative to block tick advances. Both zero and one run on the next advance. Preserve insertion order for equal priorities and keep the first insertion when coalescing duplicates. Save remaining delays in insertion order per chunk and compare them again after disk I/O before eviction. Both indexes in `pumpkin-world/src/level/block_ticks.rs` must change under the same lock.
+- **Block properties:** The allocation-free lookup in `pumpkin-data/build/block.rs` uses the same reversed field order and serialized values as the typed block properties. The current asset set has 713 property-bearing block types and 27,484 states across those types. These are static coverage counts.
 - **Placement and storage:** Derive facing in `block/fixtures.rs` before collision and payment. Keep anvil facing through wear. Resolve shared wall items before placement and preserve unrelated block properties on neighbor changes. Only rail membership changes propagate to diagonal neighbors. Send lid actions for both positions after releasing the menu registry writer. Count all ender chest viewers at a position without sharing inventories.
 - **Skyblock effects and carts:** Keep the [minecart switches](docs/settings-1.21.4.md#minecart-switches) independent of the movement protocol. Preserve disabled carts, inventories and paused TNT fuses on every save. Release ride locks before explosions and revalidate hopper transfers after plugin callbacks. Health Boost changes the healing cap and must be cleared on expiry, death, milk and totem use. Gameplay checks remain with the owner.
 

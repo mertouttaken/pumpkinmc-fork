@@ -177,26 +177,20 @@ fn movable(block: &Block, state: &pumpkin_data::block::BlockState) -> bool {
 
 fn head_state(dir: BlockDirection, sticky: bool) -> u16 {
     let head = Block::PISTON_HEAD;
-    let mut props = head.properties(head.default_state_id).unwrap().to_props();
-    for (key, value) in &mut props {
-        match key.as_str() {
-            "facing" => *value = format!("{dir:?}").to_lowercase(),
-            "type" => *value = if sticky { "sticky" } else { "normal" }.into(),
-            _ => {}
-        }
-    }
-    head.from_properties(props).unwrap().to_state_id(&head)
+    head.with_property_values(
+        head.default_state_id,
+        &[
+            ("facing", crate::block::fixtures::facing(dir)),
+            ("type", if sticky { "sticky" } else { "normal" }),
+        ],
+    )
+    .expect("valid piston head state")
 }
 
 fn matching_head(id: u16, facing: BlockDirection, sticky: bool) -> bool {
-    if !Block::from_state_id(id).is_some_and(|b| b.id == Block::PISTON_HEAD.id) {
-        return false;
-    }
-    let expected = head_state(facing, sticky);
-    ["type", "facing"].iter().all(|key| {
-        crate::block::fixtures::prop(&Block::PISTON_HEAD, id, key)
-            == crate::block::fixtures::prop(&Block::PISTON_HEAD, expected, key)
-    })
+    let head = Block::PISTON_HEAD;
+    head.property_value(id, "facing") == Some(crate::block::fixtures::facing(facing))
+        && head.property_value(id, "type") == Some(if sticky { "sticky" } else { "normal" })
 }
 
 const MOVE: BlockFlags = BlockFlags::NOTIFY_LISTENERS

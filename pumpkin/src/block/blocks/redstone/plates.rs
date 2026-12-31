@@ -70,31 +70,27 @@ impl BlockMetadata for Plate {
     }
 }
 fn power(b: &Block, s: u16) -> u8 {
-    b.properties(s)
-        .and_then(|p| {
-            p.to_props()
-                .into_iter()
-                .find(|(k, _)| k == "power" || k == "powered")
-        })
-        .map_or(0, |(_, v)| {
-            if v == "true" {
-                15
-            } else {
-                v.parse().unwrap_or(0)
-            }
-        })
-}
-fn changed(b: &Block, s: u16, n: u8) -> Option<u16> {
-    let mut props = b.properties(s)?.to_props();
-    for (k, v) in &mut props {
-        if k == "power" {
-            *v = n.to_string();
-        }
-        if k == "powered" {
-            *v = (n > 0).to_string();
-        }
+    match b.property_value(s, "powered") {
+        Some("true") => 15,
+        Some(_) => 0,
+        None => b
+            .property_value(s, "power")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
     }
-    Some(b.from_properties(props)?.to_state_id(b))
+}
+
+fn changed(b: &Block, s: u16, n: u8) -> Option<u16> {
+    const LEVELS: [&str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    ];
+    b.with_property_values(
+        s,
+        &[
+            ("power", LEVELS[usize::from(n)]),
+            ("powered", if n > 0 { "true" } else { "false" }),
+        ],
+    )
 }
 pub async fn touch_state(world: &Arc<World>, pos: BlockPos, id: u16) {
     if !is_unpowered_plate(id) {
@@ -116,6 +112,12 @@ async fn refresh(world: &Arc<World>, b: &Block, pos: BlockPos, state: u16) {
             && (p.x - f64::from(pos.0.x) - 0.5).abs() < 0.4375 + f64::from(e.width()) / 2.
             && (p.z - f64::from(pos.0.z) - 0.5).abs() < 0.4375 + f64::from(e.width()) / 2.
     };
+    // Once saturated, additional occupants cannot affect the output.
+    let limit = match b.name {
+        "heavy_weighted_pressure_plate" => 141,
+        "light_weighted_pressure_plate" => 15,
+        _ => 1,
+    };
     let mut n = world
         .players
         .read()
@@ -125,14 +127,18 @@ async fn refresh(world: &Arc<World>, b: &Block, pos: BlockPos, state: u16) {
             p.gamemode.load() != pumpkin_util::GameMode::Spectator
                 && inside(&p.living_entity.entity)
         })
+        .take(limit)
         .count();
-    n += world
-        .entities
-        .read()
-        .await
-        .values()
-        .filter(|e| (!stone || e.get_living_entity().is_some()) && inside(e.get_entity()))
-        .count();
+    if n < limit {
+        n += world
+            .entities
+            .read()
+            .await
+            .values()
+            .filter(|e| (!stone || e.get_living_entity().is_some()) && inside(e.get_entity()))
+            .take(limit - n)
+            .count();
+    }
     let strength = match b.name {
         "heavy_weighted_pressure_plate" => n.div_ceil(10).min(15) as u8,
         "light_weighted_pressure_plate" => n.min(15) as u8,

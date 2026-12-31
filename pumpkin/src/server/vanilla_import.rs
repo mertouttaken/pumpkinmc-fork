@@ -396,7 +396,7 @@ fn convert(
     if matches!(name, "chest" | "trapped_chest") {
         let side = prop(block, state, "type");
         if side != "single" {
-            let (dx, dz) = match prop(block, state, "facing").as_str() {
+            let (dx, dz) = match prop(block, state, "facing") {
                 "north" => (1, 0),
                 "east" => (0, 1),
                 "south" => (-1, 0),

@@ -278,7 +278,7 @@ impl World {
                 .unwrap_or(b.default_state_id),
             "facing",
         );
-        let right = match facing.as_str() {
+        let right = match facing {
             "north" => D::East,
             "east" => D::South,
             "south" => D::West,

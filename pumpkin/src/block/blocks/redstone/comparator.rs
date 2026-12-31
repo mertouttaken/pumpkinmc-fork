@@ -392,8 +392,15 @@ async fn read_analog_signal(
         "lectern" | "decorated_pot" => Some(world.devices.signal(*pos)),
         "chiseled_bookshelf" => {
             let mut count = 0u8;
-            for i in 0..6 {
-                if prop(block, state_id, &format!("slot_{i}_occupied")) == "true" {
+            for key in [
+                "slot_0_occupied",
+                "slot_1_occupied",
+                "slot_2_occupied",
+                "slot_3_occupied",
+                "slot_4_occupied",
+                "slot_5_occupied",
+            ] {
+                if prop(block, state_id, key) == "true" {
                     count += 1;
                 }
             }

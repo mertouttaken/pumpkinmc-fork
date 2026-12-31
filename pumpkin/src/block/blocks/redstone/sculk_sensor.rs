@@ -162,7 +162,7 @@ impl PumpkinBlock for SculkSensorBlock {
         let calibrated = self.0 == "calibrated_sculk_sensor";
         let phase = prop(&cur_block, cur_state.id, "sculk_sensor_phase");
 
-        match phase.as_str() {
+        match phase {
             "active" => {
                 let next = state(
                     &cur_block,

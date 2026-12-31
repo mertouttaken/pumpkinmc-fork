@@ -715,7 +715,7 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
         vx -= yaw.sin() * 0.05;
         vz += yaw.cos() * 0.05;
     }
-    let ((ax, az), (bx, bz)): ((f64, f64), (f64, f64)) = match shape.as_str() {
+    let ((ax, az), (bx, bz)): ((f64, f64), (f64, f64)) = match shape {
         "east_west" | "ascending_east" | "ascending_west" => ((0., 0.5), (1., 0.5)),
         "south_east" => ((0.5, 1.), (1., 0.5)),
         "south_west" => ((0.5, 1.), (0., 0.5)),
@@ -725,7 +725,7 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
     };
     let len = (bx - ax).hypot(bz - az);
     let (dx, dz) = ((bx - ax) / len, (bz - az) / len);
-    let slope = match shape.as_str() {
+    let slope = match shape {
         "ascending_east" | "ascending_south" => 1.,
         "ascending_west" | "ascending_north" => -1.,
         _ => 0.,

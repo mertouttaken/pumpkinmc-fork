@@ -65,6 +65,13 @@ impl ToTokens for PropertyStruct {
         let is_number_values =
             self.values.iter().all(|v| v.starts_with("L")) && self.values.iter().any(|v| v == "L1");
 
+        let serialized = self.values.iter().map(|value| {
+            if is_number_values {
+                value.strip_prefix('L').unwrap()
+            } else {
+                value.as_str()
+            }
+        });
         let from_values = self.values.iter().map(|value| {
             let ident = Ident::new(&(value).to_upper_camel_case(), Span::call_site());
             let value = if is_number_values {
@@ -92,6 +99,10 @@ impl ToTokens for PropertyStruct {
             #[derive(Clone, Copy, Debug, Eq, PartialEq)]
             pub enum #name {
                 #(#ident_values),*
+            }
+
+            impl #name {
+                const PROPERTY_VALUES: &'static [&'static str] = &[#(#serialized),*];
             }
 
             impl EnumVariants for #name {
@@ -1094,7 +1105,37 @@ pub(crate) fn build() -> TokenStream {
         }
     }
 
+    let block_ids: HashMap<_, _> = optimized_blocks
+        .iter()
+        .map(|(name, b)| (name.as_str(), (b.id, b.states.len())))
+        .collect();
+    let mut property_layouts = TokenStream::new();
     for property_group in property_collection_map.into_values() {
+        // The last field varies fastest, exactly as in BlockProperties::to_index.
+        // Share one layout between all blocks with the same property group.
+        let mut stride = 1u16;
+        let mut fields = Vec::new();
+        for entry in property_group.variant_mappings.iter().rev() {
+            let key = &entry.original_name;
+            let ty = Ident::new(&entry.property_enum, Span::call_site());
+            fields.push(quote! { (#key, #stride, #ty::PROPERTY_VALUES) });
+            stride = stride
+                .checked_mul(property_enums[&entry.property_enum].values.len() as u16)
+                .expect("block state index exceeds u16");
+        }
+        let ids = property_group.block_names.iter().map(|name| {
+            let (id, count) = block_ids[name.as_str()];
+            assert_eq!(
+                usize::from(stride),
+                count,
+                "inconsistent state count for {name}"
+            );
+            id
+        });
+        property_layouts.extend(quote! {
+            #(#ids)|* => &[#(#fields),*],
+        });
+
         for block_name in &property_group.block_names {
             let const_block_name = Ident::new(
                 &const_block_name_from_block_name(block_name),
@@ -1331,6 +1372,36 @@ pub(crate) fn build() -> TokenStream {
             }
 
             #[doc = r" Get the properties of the block."]
+            fn property_layout(&self) -> &'static [(&'static str, u16, &'static [&'static str])] {
+                match self.id {
+                    #property_layouts
+                    _ => &[],
+                }
+            }
+
+            /// Borrow one serialized value without materializing the other properties.
+            pub fn property_value(&self, id: u16, key: &str) -> Option<&'static str> {
+                let index = id.checked_sub(self.states.first()?.id)?;
+                if usize::from(index) >= self.states.len() { return None; }
+                let &(_, stride, values) = self.property_layout().iter().find(|field| field.0 == key)?;
+                Some(values[usize::from(index / stride) % values.len()])
+            }
+
+            /// Replace only the requested digits of the generated mixed-radix index.
+            /// Unknown keys are ignored and the first occurrence of each key wins.
+            pub fn with_property_values(&self, id: u16, changes: &[(&str, &str)]) -> Option<u16> {
+                let base = self.states.first()?.id;
+                let mut index = id.checked_sub(base)?;
+                if usize::from(index) >= self.states.len() {return None;}
+                for &(key, stride, values) in self.property_layout() {
+                    let Some(&(_, value)) = changes.iter().find(|change| change.0 == key) else {continue};
+                    let old = (index / stride) % values.len() as u16;
+                    let new = values.iter().position(|&candidate| candidate == value)? as u16;
+                    index = index - old * stride + new * stride;
+                }
+                Some(base + index)
+            }
+
             pub fn properties(&self, state_id: u16) -> Option<Box<dyn BlockProperties>> {
                 match self.name {
                     #block_properties_from_state_and_name
