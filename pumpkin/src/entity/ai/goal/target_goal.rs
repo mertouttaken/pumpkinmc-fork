@@ -359,7 +359,7 @@ impl Goal for TargetGoal {
                 mob.navigator.lock().await.cancel();
             }
             if focus.ticks % 120 == 1 {
-                for nearby in world.get_nearby_players(pos, 20.).await.into_values() {
+                for nearby in world.nearby_player_list(pos, 20.).await {
                     if eligible(&nearby) && !nearby.abilities.lock().await.invulnerable {
                         nearby
                             .receive_effect(EffectType::Darkness, 260, 0, 1.)
@@ -390,7 +390,7 @@ impl Goal for TargetGoal {
                 if focus.warden_sniff_ticks == 0 {
                     attacker.set_pose(EntityPose::Standing).await;
                     let mut best: Option<(uuid::Uuid, Vector3<f64>, f64)> = None;
-                    for p in world.get_nearby_players(pos, 24.).await.into_values() {
+                    for p in world.nearby_player_list(pos, 24.).await {
                         if !eligible(&p) || p.abilities.lock().await.invulnerable {
                             continue;
                         }
@@ -481,9 +481,9 @@ impl Goal for TargetGoal {
             return;
         }
         let mut candidates: Vec<_> = world
-            .get_nearby_players(pos, self.range)
+            .nearby_player_list(pos, self.range)
             .await
-            .into_values()
+            .into_iter()
             .filter(|p| eligible(p))
             .collect();
         candidates.sort_by(|a, b| {
@@ -839,10 +839,10 @@ impl Goal for TargetGoal {
                                 .sub(&start);
                             let direction = ray * (1. / ray.length().max(0.001));
                             let steps = (ray.length().ceil() as u32).clamp(1, 27);
-                            let viewers = world.get_nearby_players(pos, 48.).await;
+                            let viewers = world.nearby_player_list(pos, 48.).await;
                             for step in 1..=steps {
                                 let point = start.add(&(direction * f64::from(step)));
-                                for viewer in viewers.values() {
+                                for viewer in &viewers {
                                     viewer
                                         .spawn_particle(
                                             point,
@@ -901,7 +901,7 @@ impl Goal for TargetGoal {
                 }
                 // Periodic scent sniffing when idle/investigating without an active target.
                 if focus.warden_sniff_ticks == 0 && focus.warden_sniff_cd == 0 {
-                    let has_nearby = !world.get_nearby_players(pos, 24.).await.is_empty() || {
+                    let has_nearby = world.has_nearby_player(pos, 24.).await || {
                         let entities = world.entities.read().await;
                         entities.values().any(|ent| {
                             let ee = ent.get_entity();
@@ -1089,10 +1089,10 @@ impl Goal for TargetGoal {
                     let direction = ray * (1. / ray.length().max(0.001));
                     let steps = (ray.length().ceil() as u32).clamp(1, 27);
                     // Resolve local viewers once, not once per particle across the whole world.
-                    let viewers = world.get_nearby_players(pos, 48.).await;
+                    let viewers = world.nearby_player_list(pos, 48.).await;
                     for step in 1..=steps {
                         let point = start.add(&(direction * f64::from(step)));
-                        for viewer in viewers.values() {
+                        for viewer in &viewers {
                             viewer
                                 .spawn_particle(
                                     point,

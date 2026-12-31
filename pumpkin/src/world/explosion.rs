@@ -58,8 +58,8 @@ impl Explosion {
             })
             .cloned()
             .collect();
-        let players = world.get_nearby_players(self.pos, radius).await;
-        for player in players.into_values() {
+        let players = world.nearby_player_list(self.pos, radius).await;
+        for player in players {
             if player.has_client_loaded()
                 && matches!(
                     player.gamemode.load(),

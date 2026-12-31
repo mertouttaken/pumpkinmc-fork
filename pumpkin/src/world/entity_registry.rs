@@ -13,14 +13,9 @@ use uuid::Uuid;
 pub struct EntityRegistry {
     entries: HashMap<Uuid, Arc<dyn EntityBase>>,
     network_ids: HashMap<EntityId, Uuid>,
-    items: HashSet<Uuid>,
-    exp_orbs: HashSet<Uuid>,
-    villagers: HashSet<Uuid>,
-    iron_golems: HashSet<Uuid>,
-    hopper_minecarts: HashSet<Uuid>,
-    allays: HashSet<Uuid>,
-    dolphins: HashSet<Uuid>,
-    chest_carts: HashSet<Uuid>,
+    species: Vec<HashSet<Uuid>>,
+    // The base item ID is immutable. Stack size and components are checked by absorb.
+    drops: HashMap<u16, HashSet<Uuid>>,
 }
 
 impl Deref for EntityRegistry {
@@ -37,81 +32,82 @@ impl EntityRegistry {
     }
 
     #[inline]
+    pub(crate) fn ids_of(&self, kind: EntityType) -> &HashSet<Uuid> {
+        static EMPTY: std::sync::LazyLock<HashSet<Uuid>> = std::sync::LazyLock::new(HashSet::new);
+        self.species
+            .get(usize::from(kind.id))
+            .unwrap_or_else(|| &EMPTY)
+    }
+
+    pub(crate) fn of_type(&self, kind: EntityType) -> impl Iterator<Item = &Arc<dyn EntityBase>> {
+        self.ids_of(kind)
+            .iter()
+            .filter_map(|id| self.entries.get(id))
+    }
+
+    #[inline]
     pub fn items(&self) -> &HashSet<Uuid> {
-        &self.items
+        self.ids_of(EntityType::ITEM)
     }
 
     #[inline]
     pub fn exp_orbs(&self) -> &HashSet<Uuid> {
-        &self.exp_orbs
+        self.ids_of(EntityType::EXPERIENCE_ORB)
     }
 
     #[inline]
     pub fn villagers(&self) -> &HashSet<Uuid> {
-        &self.villagers
+        self.ids_of(EntityType::VILLAGER)
     }
 
     #[inline]
     pub fn iron_golems(&self) -> &HashSet<Uuid> {
-        &self.iron_golems
+        self.ids_of(EntityType::IRON_GOLEM)
     }
 
     #[inline]
     pub fn hopper_minecarts(&self) -> &HashSet<Uuid> {
-        &self.hopper_minecarts
+        self.ids_of(EntityType::HOPPER_MINECART)
     }
 
     #[inline]
     pub fn allays(&self) -> &HashSet<Uuid> {
-        &self.allays
+        self.ids_of(EntityType::ALLAY)
     }
 
     pub fn dolphins(&self) -> &HashSet<Uuid> {
-        &self.dolphins
+        self.ids_of(EntityType::DOLPHIN)
     }
 
     pub fn chest_carts(&self) -> &HashSet<Uuid> {
-        &self.chest_carts
+        self.ids_of(EntityType::CHEST_MINECART)
     }
 
     fn index_species(&mut self, key: Uuid, entity_type: EntityType) {
-        if entity_type == EntityType::ITEM {
-            self.items.insert(key);
-        } else if entity_type == EntityType::EXPERIENCE_ORB {
-            self.exp_orbs.insert(key);
-        } else if entity_type == EntityType::VILLAGER {
-            self.villagers.insert(key);
-        } else if entity_type == EntityType::IRON_GOLEM {
-            self.iron_golems.insert(key);
-        } else if entity_type == EntityType::HOPPER_MINECART {
-            self.hopper_minecarts.insert(key);
-        } else if entity_type == EntityType::ALLAY {
-            self.allays.insert(key);
-        } else if entity_type == EntityType::DOLPHIN {
-            self.dolphins.insert(key);
-        } else if entity_type == EntityType::CHEST_MINECART {
-            self.chest_carts.insert(key);
+        let idx = usize::from(entity_type.id);
+        if self.species.len() <= idx {
+            self.species.resize_with(idx + 1, HashSet::new);
         }
+        self.species[idx].insert(key);
     }
 
-    fn unindex_species(&mut self, key: &Uuid, entity_type: EntityType) {
-        if entity_type == EntityType::ITEM {
-            self.items.remove(key);
-        } else if entity_type == EntityType::EXPERIENCE_ORB {
-            self.exp_orbs.remove(key);
-        } else if entity_type == EntityType::VILLAGER {
-            self.villagers.remove(key);
-        } else if entity_type == EntityType::IRON_GOLEM {
-            self.iron_golems.remove(key);
-        } else if entity_type == EntityType::HOPPER_MINECART {
-            self.hopper_minecarts.remove(key);
-        } else if entity_type == EntityType::ALLAY {
-            self.allays.remove(key);
-        } else if entity_type == EntityType::DOLPHIN {
-            self.dolphins.remove(key);
-        } else if entity_type == EntityType::CHEST_MINECART {
-            self.chest_carts.remove(key);
+    pub(crate) fn drops_by_item(&self, id: u16) -> Option<&HashSet<Uuid>> {
+        self.drops.get(&id)
+    }
+
+    fn unindex(&mut self, key: &Uuid, entity: &dyn EntityBase) {
+        let entity_type = entity.get_entity().entity_type;
+        self.network_ids.remove(&entity.get_entity().entity_id);
+        if let Some(item) = entity.dropped_item() {
+            let id = item.item_id();
+            if let Some(bucket) = self.drops.get_mut(&id) {
+                bucket.remove(key);
+                if bucket.is_empty() {
+                    self.drops.remove(&id);
+                }
+            }
         }
+        self.species[usize::from(entity_type.id)].remove(key);
     }
 
     pub fn insert(
@@ -122,22 +118,22 @@ impl EntityRegistry {
         let ent = entity.get_entity();
         let id = ent.entity_id;
         let kind = ent.entity_type;
+        let item_id = entity.dropped_item().map(|item| item.item_id());
         let previous = self.entries.insert(key, entity);
         if let Some(old) = &previous {
-            let old_ent = old.get_entity();
-            self.network_ids.remove(&old_ent.entity_id);
-            self.unindex_species(&key, old_ent.entity_type);
+            self.unindex(&key, old.as_ref());
         }
         self.network_ids.insert(id, key);
         self.index_species(key, kind);
+        if let Some(id) = item_id {
+            self.drops.entry(id).or_default().insert(key);
+        }
         previous
     }
 
     pub fn remove(&mut self, key: &Uuid) -> Option<Arc<dyn EntityBase>> {
         let removed = self.entries.remove(key)?;
-        let ent = removed.get_entity();
-        self.network_ids.remove(&ent.entity_id);
-        self.unindex_species(key, ent.entity_type);
+        self.unindex(key, removed.as_ref());
         Some(removed)
     }
 }

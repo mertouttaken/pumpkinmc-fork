@@ -28,6 +28,10 @@ pub struct ItemEntity {
 }
 
 impl ItemEntity {
+    pub(crate) fn item_id(&self) -> u16 {
+        self.item.id
+    }
+
     /// Returns true if there is no surviving stack to knock back.
     pub(crate) async fn blast(&self, amount: f32) -> bool {
         self.hurt_stack(amount, DamageType::EXPLOSION).await

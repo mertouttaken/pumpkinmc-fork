@@ -2168,39 +2168,48 @@ impl World {
         pos: Vector3<f64>,
         radius: f64,
     ) -> HashMap<uuid::Uuid, Arc<Player>> {
-        let radius_squared = radius.powi(2);
-
-        self.players
-            .read()
-            .await
-            .iter()
-            .filter_map(|(id, player)| {
-                let player_pos = player.living_entity.entity.pos.load();
-                (player_pos.squared_distance_to_vec(pos) <= radius_squared)
-                    .then(|| (*id, player.clone()))
-            })
+        let players = self.players.read().await;
+        Self::players_in_radius(&players, pos, radius)
+            .map(|(id, player, _)| (*id, player.clone()))
             .collect()
     }
 
+    // Sample each position once. Never hold the world read lock across a callback or await.
+    fn players_in_radius(
+        players: &HashMap<uuid::Uuid, Arc<Player>>,
+        pos: Vector3<f64>,
+        radius: f64,
+    ) -> impl Iterator<Item = (&uuid::Uuid, &Arc<Player>, f64)> {
+        let radius_squared = radius.powi(2);
+        players.iter().filter_map(move |(id, player)| {
+            let distance = player.position().squared_distance_to_vec(pos);
+            (distance <= radius_squared).then_some((id, player, distance))
+        })
+    }
+
+    pub(crate) async fn nearby_player_list(
+        &self,
+        pos: Vector3<f64>,
+        radius: f64,
+    ) -> Vec<Arc<Player>> {
+        let players = self.players.read().await;
+        Self::players_in_radius(&players, pos, radius)
+            .map(|(_, player, _)| player.clone())
+            .collect()
+    }
+
+    pub(crate) async fn has_nearby_player(&self, pos: Vector3<f64>, radius: f64) -> bool {
+        let players = self.players.read().await;
+        Self::players_in_radius(&players, pos, radius)
+            .next()
+            .is_some()
+    }
+
     pub async fn get_closest_player(&self, pos: Vector3<f64>, radius: f64) -> Option<Arc<Player>> {
-        let players = self.get_nearby_players(pos, radius).await;
-        players
-            .iter()
-            .min_by(|a, b| {
-                a.1.living_entity
-                    .entity
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(pos)
-                    .total_cmp(
-                        &b.1.living_entity
-                            .entity
-                            .pos
-                            .load()
-                            .squared_distance_to_vec(pos),
-                    )
-            })
-            .map(|p| p.1.clone())
+        let players = self.players.read().await;
+        Self::players_in_radius(&players, pos, radius)
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(_, player, _)| player.clone())
     }
 
     /// Adds a player to the world and broadcasts a join message if enabled.
@@ -2334,7 +2343,7 @@ impl World {
     /// Adds an entity to the world.
     // A cure replaces a zombie in the same chunk. Only the total cap gets a credit.
     pub(crate) fn can_admit(
-        entities: &std::collections::HashMap<uuid::Uuid, Arc<dyn EntityBase>>,
+        entities: &EntityRegistry,
         entity: &dyn EntityBase,
         replacing: Option<i32>,
     ) -> bool {
@@ -2342,6 +2351,7 @@ impl World {
         let cfg = pumpkin_config::advanced_config();
         let chunk = base.chunk_pos.load();
         if cfg.limits.max_entities_per_chunk > 0
+            && entities.len() >= cfg.limits.max_entities_per_chunk
             && entities
                 .values()
                 .filter(|other| {
@@ -2356,8 +2366,9 @@ impl World {
         }
         if cfg.limits.max_items_per_chunk > 0
             && entity.dropped_item().is_some()
+            && entities.items().len() >= cfg.limits.max_items_per_chunk
             && entities
-                .values()
+                .of_type(EntityType::ITEM)
                 .filter(|other| {
                     other.dropped_item().is_some() && other.get_entity().chunk_pos.load() == chunk
                 })
@@ -2376,15 +2387,16 @@ impl World {
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
             {
                 if *limit == 0
-                    || entities
-                        .values()
-                        .filter(|other| {
-                            let e = other.get_entity();
-                            e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
-                        })
-                        .take(*limit)
-                        .count()
-                        >= *limit
+                    || entities.ids_of(base.entity_type).len() >= *limit
+                        && entities
+                            .of_type(base.entity_type)
+                            .filter(|other| {
+                                let e = other.get_entity();
+                                e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
+                            })
+                            .take(*limit)
+                            .count()
+                            >= *limit
                 {
                     return false;
                 }

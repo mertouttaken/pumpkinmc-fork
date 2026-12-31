@@ -101,7 +101,7 @@ impl MobEntity {
                 }
                 if let Some(d) = anchor(&w, dest).await {
                     let center = dest.0.to_f64().add_raw(0.5, 0., 0.5);
-                    if !w.get_nearby_players(center, 1.).await.is_empty()
+                    if w.has_nearby_player(center, 1.).await
                         || w.entities
                             .read()
                             .await
@@ -132,9 +132,9 @@ impl MobEntity {
         }
         let start = e.pos.load().add_raw(0., 0.5, 0.);
         let mut players: Vec<_> = w
-            .get_nearby_players(start, 16.)
+            .nearby_player_list(start, 16.)
             .await
-            .into_values()
+            .into_iter()
             .filter(|p| valid(p))
             .collect();
         players.sort_by(|a, b| {

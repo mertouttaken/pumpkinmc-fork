@@ -641,7 +641,7 @@ impl EntityBase for Bottle {
             4.
         };
         let list = effects(&self.stack);
-        for player in w.get_nearby_players(pos, radius).await.values() {
+        for player in w.nearby_player_list(pos, radius).await.iter() {
             let scale = if self.cloud {
                 0.25
             } else {

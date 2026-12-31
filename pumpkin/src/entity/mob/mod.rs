@@ -468,7 +468,7 @@ impl EntityBase for MobEntity {
                     },
                 };
                 let pos = living.entity.pos.load();
-                for pl in world.get_nearby_players(pos, 120.0).await.into_values() {
+                for pl in world.nearby_player_list(pos, 120.0).await {
                     pl.send_bossbar(&bar).await;
                 }
             }

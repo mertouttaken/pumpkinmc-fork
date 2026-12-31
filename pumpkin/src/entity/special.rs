@@ -95,7 +95,7 @@ impl LivingEntity {
                 })
                 .cloned()
                 .collect();
-            for p in w.get_nearby_players(pos, 4.).await.into_values() {
+            for p in w.nearby_player_list(pos, 4.).await {
                 if p.entity_id() != e.entity_id && p.gamemode.load() != GameMode::Spectator {
                     targets.push(p);
                 }
@@ -436,9 +436,9 @@ impl MobEntity {
             let pulse = elder && tick % 1200 == 0;
             let mut best = 256.;
             for p in w
-                .get_nearby_players(pos, if pulse { 50. } else { 16. })
+                .nearby_player_list(pos, if pulse { 50. } else { 16. })
                 .await
-                .into_values()
+                .into_iter()
             {
                 if !p.has_client_loaded()
                     || !matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)

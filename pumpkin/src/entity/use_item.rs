@@ -560,7 +560,7 @@ impl Rocket {
         let pvp = shooter < 0
             || (pumpkin_config::advanced_config().pvp.enabled
                 && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp);
-        for player in w.get_nearby_players(pos, 6.).await.into_values() {
+        for player in w.nearby_player_list(pos, 6.).await {
             if (pvp || player.entity_id() == shooter)
                 && matches!(
                     player.gamemode.load(),
@@ -736,7 +736,7 @@ impl Player {
                     1.,
                     rand::random(),
                 );
-                for listener in w.get_nearby_players(pos, f64::from(range)).await.values() {
+                for listener in w.nearby_player_list(pos, f64::from(range)).await.iter() {
                     listener.client.enqueue_packet(&packet).await;
                 }
                 ticks

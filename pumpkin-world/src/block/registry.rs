@@ -5,9 +5,27 @@ use pumpkin_data::block::COLLISION_SHAPES;
 use pumpkin_data::block::CollisionShape;
 use std::sync::LazyLock;
 
-/// Packed per-state light properties: high 4 bits = opacity (`0..=15`), low 4 bits = luminance (`0..=15`).
-static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
-    let mut table = Vec::new();
+// All arrays use protocol state IDs. Sparse gaps stay invalid. Keep the hot
+// light and collision lookups byte-sized and independent from state references.
+struct StateTables {
+    refs: Box<[Option<&'static BlockStateRef>]>,
+    ids: Box<[u16]>,
+    light: Box<[u8]>,
+    support: Box<[u8]>,
+    occlusion: Box<[u8]>,
+}
+
+static STATES: LazyLock<StateTables> = LazyLock::new(|| {
+    // Many protocol states share one generated partial state.
+    let masks: Vec<_> = pumpkin_data::block::BLOCK_STATES
+        .iter()
+        .map(|st| shape_face_mask(st.collision_shapes))
+        .collect();
+    let mut refs = Vec::new();
+    let mut ids = Vec::new();
+    let mut light = Vec::new();
+    let mut support = Vec::new();
+    let mut occlusion = Vec::new();
     for block_id in 0..=u16::MAX {
         let Some(block) = Block::from_id(block_id) else {
             continue;
@@ -33,8 +51,12 @@ static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
         ) || block.name.ends_with("_leaves");
         for state in block.states {
             let idx = state.id as usize;
-            if idx >= table.len() {
-                table.resize(idx + 1, 0);
+            if idx >= refs.len() {
+                refs.resize(idx + 1, None);
+                ids.resize(idx + 1, u16::MAX);
+                light.resize(idx + 1, 0);
+                support.resize(idx + 1, 0);
+                occlusion.resize(idx + 1, 0);
             }
             let st = state.get_state();
             let lum = st.luminance.min(15);
@@ -44,10 +66,24 @@ static STATE_LIGHT_PROPS: LazyLock<Box<[u8]>> = LazyLock::new(|| {
                 None if attenuates_one => 1,
                 None => 0,
             };
-            table[idx] = (opacity << 4) | lum;
+            refs[idx] = Some(state);
+            ids[idx] = block.id;
+            light[idx] = (opacity << 4) | lum;
+            support[idx] = masks[usize::from(state.state_idx)];
+            occlusion[idx] = match st.opacity {
+                Some(op) if op < 15 && block.name == "snow" => LIGHT_FACE_NEG_Y,
+                Some(op) if op < 15 && st.is_solid => support[idx],
+                _ => 0,
+            };
         }
     }
-    table.into_boxed_slice()
+    StateTables {
+        refs: refs.into_boxed_slice(),
+        ids: ids.into_boxed_slice(),
+        light: light.into_boxed_slice(),
+        support: support.into_boxed_slice(),
+        occlusion: occlusion.into_boxed_slice(),
+    }
 });
 
 pub const LIGHT_FACE_NEG_X: u8 = 1 << 0;
@@ -58,8 +94,9 @@ pub const LIGHT_FACE_NEG_Y: u8 = 1 << 4;
 pub const LIGHT_FACE_POS_Y: u8 = 1 << 5;
 
 /// Collision support includes opaque cubes and transparent blocks, independently of light.
+#[inline]
 pub fn support_faces(id: u16) -> u8 {
-    get_state_by_state_id(id).map_or(0, |s| shape_face_mask(s.collision_shapes))
+    STATES.support.get(usize::from(id)).copied().unwrap_or(0)
 }
 fn shape_face_mask(shapes: &[u16]) -> u8 {
     if shapes.is_empty() {
@@ -145,38 +182,15 @@ fn shape_face_mask(shapes: &[u16]) -> u8 {
 
 /// Packed per-state directional face occlusion mask (`LIGHT_FACE_*`) for partial-shape solid occluders
 /// (`slabs`, `stairs`, `farmland`, `dirt_path`, `snow`, `daylight_detector`, `stonecutter`, `enchanting_table`, etc.).
-static STATE_FACE_OCCLUSION: LazyLock<Box<[u8]>> = LazyLock::new(|| {
-    let mut table = Vec::new();
-    for block_id in 0..=u16::MAX {
-        let Some(block) = Block::from_id(block_id) else {
-            continue;
-        };
-        for state in block.states {
-            let idx = state.id as usize;
-            if idx >= table.len() {
-                table.resize(idx + 1, 0);
-            }
-            let st = state.get_state();
-            let mask = match st.opacity {
-                Some(op) if op < 15 && block.name == "snow" => LIGHT_FACE_NEG_Y,
-                Some(op) if op < 15 && st.is_solid => shape_face_mask(st.collision_shapes),
-                _ => 0,
-            };
-            table[idx] = mask;
-        }
-    }
-    table.into_boxed_slice()
-});
-
 #[inline]
 pub fn get_face_occlusion_by_state_id(id: u16) -> u8 {
-    STATE_FACE_OCCLUSION.get(id as usize).copied().unwrap_or(0)
+    STATES.occlusion.get(id as usize).copied().unwrap_or(0)
 }
 
 /// Returns packed `(opacity << 4) | luminance` for a block state ID in O(1).
 #[inline]
 pub fn get_light_props_by_state_id(id: u16) -> u8 {
-    STATE_LIGHT_PROPS.get(id as usize).copied().unwrap_or(0)
+    STATES.light.get(id as usize).copied().unwrap_or(0)
 }
 
 #[inline]
@@ -198,39 +212,10 @@ pub fn get_block_by_id(id: u16) -> Option<Block> {
     Block::from_id(id)
 }
 
-// Built once from the generated registry. Gaps remain invalid, even for sparse IDs.
-static STATE_REFS: LazyLock<Box<[Option<&'static BlockStateRef>]>> = LazyLock::new(|| {
-    let mut refs = Vec::new();
-    for block in (0..=u16::MAX).filter_map(Block::from_id) {
-        for state in block.states {
-            let index = usize::from(state.id);
-            if index >= refs.len() {
-                refs.resize(index + 1, None);
-            }
-            refs[index] = Some(state);
-        }
-    }
-    refs.into_boxed_slice()
-});
-
-// Direct O(1) state_id -> block_id table (`u16::MAX` marks unassigned gaps).
-static STATE_BLOCK_IDS: LazyLock<Box<[u16]>> = LazyLock::new(|| {
-    let mut ids = Vec::new();
-    for block in (0..=u16::MAX).filter_map(Block::from_id) {
-        for state in block.states {
-            let index = usize::from(state.id);
-            if index >= ids.len() {
-                ids.resize(index + 1, u16::MAX);
-            }
-            ids[index] = block.id;
-        }
-    }
-    ids.into_boxed_slice()
-});
-
 #[inline]
 pub fn get_block_id_by_state_id(id: u16) -> Option<u16> {
-    STATE_BLOCK_IDS
+    STATES
+        .ids
         .get(usize::from(id))
         .copied()
         .filter(|&block_id| block_id != u16::MAX)
@@ -238,7 +223,7 @@ pub fn get_block_id_by_state_id(id: u16) -> Option<u16> {
 
 #[inline]
 fn state_ref(id: u16) -> Option<&'static BlockStateRef> {
-    STATE_REFS.get(usize::from(id)).copied().flatten()
+    STATES.refs.get(usize::from(id)).copied().flatten()
 }
 
 #[inline]

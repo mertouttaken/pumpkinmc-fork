@@ -1014,7 +1014,7 @@ async fn special(
         None
     };
     if let Some((index, equipment)) = slot {
-        for player in w.get_nearby_players(center, 3.).await.into_values() {
+        for player in w.nearby_player_list(center, 3.).await {
             if player.gamemode.load() == pumpkin_util::GameMode::Spectator
                 || player.living_entity.health.load() <= 0.
                 || !player

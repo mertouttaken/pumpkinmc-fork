@@ -1221,9 +1221,9 @@ impl World {
         let center = pos.to_f64();
         let rain = self.weather.lock().await.raining;
         for p in self
-            .get_nearby_players(center, f64::from(count / 7 * 16))
+            .nearby_player_list(center, f64::from(count / 7 * 16))
             .await
-            .into_values()
+            .into_iter()
         {
             let at = p.living_entity.entity.block_pos.load();
             if crate::entity::ai::path::loaded_state(self, at)

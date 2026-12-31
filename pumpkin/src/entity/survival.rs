@@ -1437,7 +1437,7 @@ impl Player {
                 .pvp
                 && pumpkin_config::advanced_config().pvp.enabled
             {
-                for player in world.get_nearby_players(pos, 10.).await.into_values() {
+                for player in world.nearby_player_list(pos, 10.).await {
                     if player.entity_id() != self.entity_id()
                         && player.living_entity.health.load() > 0.
                         && matches!(

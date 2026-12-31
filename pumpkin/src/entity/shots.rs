@@ -638,7 +638,7 @@ pub(crate) async fn strike(w: &Arc<crate::world::World>, pos: Vector3<f64>, natu
         || pumpkin_config::advanced_config().pvp.enabled
             && w.gamerules.read().unwrap_or_else(|e| e.into_inner()).pvp
     {
-        for player in w.get_nearby_players(pos, 3.).await.into_values() {
+        for player in w.nearby_player_list(pos, 3.).await {
             if matches!(
                 player.gamemode.load(),
                 GameMode::Survival | GameMode::Adventure
@@ -730,7 +730,7 @@ impl EntityBase for Shot {
             })
             .cloned()
             .collect();
-        let players = w.get_nearby_players(pos, 6.).await;
+        let players = w.nearby_player_list(pos, 6.).await;
         let fire = matches!(
             self.entity.entity_type,
             EntityType::SMALL_FIREBALL
@@ -880,7 +880,7 @@ impl EntityBase for Shot {
                 break;
             }
             if can_hit_players
-                && let Some(target) = players.values().find(|p| {
+                && let Some(target) = players.iter().find(|p| {
                     p.entity_id() != self.owner
                         && p.living_entity.health.load() > 0.
                         && self.effects.fresh(p.entity_id())
@@ -933,7 +933,7 @@ impl EntityBase for Shot {
                     &pos,
                 )
                 .await;
-                for p in w.get_nearby_players(pos, 3.5).await.into_values() {
+                for p in w.nearby_player_list(pos, 3.5).await {
                     if p.gamemode.load() == GameMode::Spectator
                         || (!can_hit_players && p.entity_id() != self.owner)
                     {
@@ -1031,12 +1031,12 @@ impl EntityBase for Shot {
                 && w.entity_explosion(server, self.entity.entity_id, pos, 1.0, true, grief, false)
                     .await
             {
-                for p in w.get_nearby_players(pos, 3.0).await.into_values() {
+                for p in w.nearby_player_list(pos, 3.0).await {
                     p.receive_effect(pumpkin_data::entity::EffectType::Wither, 200, 1, 1.0)
                         .await;
                 }
             } else if self.entity.entity_type == EntityType::DRAGON_FIREBALL {
-                for p in w.get_nearby_players(pos, 4.0).await.into_values() {
+                for p in w.nearby_player_list(pos, 4.0).await {
                     p.damage(6.0, DamageType::DRAGON_BREATH).await;
                 }
             }

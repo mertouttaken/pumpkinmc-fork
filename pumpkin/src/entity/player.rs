@@ -716,7 +716,7 @@ impl Player {
                         .cloned()
                         .collect();
                     if pvp_enabled {
-                        for player in world.get_nearby_players(pos, 2.).await.into_values() {
+                        for player in world.nearby_player_list(pos, 2.).await {
                             if player.living_entity.health.load() > 0.
                                 && matches!(
                                     player.gamemode.load(),
@@ -801,7 +801,7 @@ impl Player {
                     .cloned()
                     .collect();
                 if pvp_enabled {
-                    for p in world.get_nearby_players(pos, 3.5).await.into_values() {
+                    for p in world.nearby_player_list(pos, 3.5).await {
                         if p.entity_id() != attacker_entity.entity_id
                             && p.entity_id() != victim_entity.entity_id
                             && p.living_entity.health.load() > 0.

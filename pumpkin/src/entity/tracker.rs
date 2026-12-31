@@ -412,11 +412,13 @@ impl World {
         let e = t.get_entity();
         let pos = e.pos.load();
         let radius_sq = radius * radius;
-        let is_item = t.dropped_item().is_some();
         let candidates: Vec<_> = {
             let entities = self.entities.read().await;
-            let bucket = if is_item {
-                entities.items()
+            let bucket = if let Some(item) = t.dropped_item() {
+                let Some(matches) = entities.drops_by_item(item.item_id()) else {
+                    return false;
+                };
+                matches
             } else {
                 entities.exp_orbs()
             };

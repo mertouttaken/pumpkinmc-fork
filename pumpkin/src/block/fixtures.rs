@@ -396,9 +396,9 @@ pub async fn placement(
             if !w.get_block_state(&head).await.ok()?.replaceable {
                 return None;
             }
-            if w.get_nearby_players(head.0.to_f64(), 3.)
+            if w.nearby_player_list(head.0.to_f64(), 3.)
                 .await
-                .values()
+                .iter()
                 .any(|p| {
                     p.living_entity.entity.bounding_box.load().intersects(
                         &pumpkin_util::math::boundingbox::BoundingBox::from_block(&head),

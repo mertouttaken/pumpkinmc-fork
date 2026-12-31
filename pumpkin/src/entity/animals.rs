@@ -833,7 +833,7 @@ impl MobEntity {
                     .entities
                     .read()
                     .await
-                    .values()
+                    .of_type(e.entity_type)
                     .filter(|x| {
                         x.get_entity().entity_id != e.entity_id
                             && x.get_entity().entity_type == e.entity_type
@@ -896,9 +896,9 @@ impl MobEntity {
         if a.ai_ticks % 10 == 1 && (animal_kind(name) || name == "tadpole") {
             a.interest = None;
             let mut players: Vec<_> = world
-                .get_nearby_players(pos, 10.)
+                .nearby_player_list(pos, 10.)
                 .await
-                .into_values()
+                .into_iter()
                 .filter(|p| {
                     p.gamemode.load() != GameMode::Spectator && p.living_entity.health.load() > 0.
                 })
@@ -936,7 +936,7 @@ impl MobEntity {
             if a.age < 0 {
                 let entities = world.entities.read().await;
                 a.parent = entities
-                    .values()
+                    .of_type(e.entity_type)
                     .filter_map(|t| {
                         let other = t.get_entity();
                         if other.entity_type != e.entity_type || other.entity_id == e.entity_id {
