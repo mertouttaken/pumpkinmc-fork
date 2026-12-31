@@ -342,6 +342,25 @@ impl Container for PlayerInventory {
         ""
     }
 
+    fn slot_accepts(&self, slot: usize, stack: &ItemStack) -> bool {
+        match slot {
+            SLOT_CRAFT_INPUT_START..=SLOT_CRAFT_INPUT_END | SLOT_INV_START..=SLOT_OFFHAND => true,
+            SLOT_HELM => stack.is_helmet(),
+            SLOT_CHEST => stack.is_chestplate(),
+            SLOT_LEG => stack.is_leggings(),
+            SLOT_BOOT => stack.is_boots(),
+            _ => false,
+        }
+    }
+
+    fn slot_max_stack(&self, slot: usize, stack: &ItemStack) -> u8 {
+        if (SLOT_HELM..=SLOT_BOOT).contains(&slot) {
+            1
+        } else {
+            stack.item.components.max_stack_size
+        }
+    }
+
     fn handle_item_change(
         &mut self,
         carried_slot: &mut Option<ItemStack>,
@@ -349,27 +368,52 @@ impl Container for PlayerInventory {
         mouse_click: MouseClick,
         invert: bool,
     ) -> Result<(), InventoryError> {
-        let slot_condition = self.slot_condition(slot)?;
-        let item_slot = self.get_slot(slot)?;
-        if let Some(item) = carried_slot {
-            debug_assert!(
-                item.item_count > 0,
-                "We aren't setting the stack to `None` somewhere"
-            );
-            if slot_condition(item) {
-                if invert {
+        if !(0..=SLOT_MAX).contains(&slot) {
+            return Err(InventoryError::InvalidSlot);
+        }
+        if invert {
+            let item_slot = self.get_slot(slot)?;
+            match (item_slot.as_mut(), carried_slot.as_mut()) {
+                (Some(s1), Some(s2)) if *s1 == *s2 => {
                     handle_item_change(item_slot, carried_slot, mouse_click);
-                } else {
-                    handle_item_change(carried_slot, item_slot, mouse_click);
+                }
+                (Some(_), None) => {
+                    handle_item_change(item_slot, carried_slot, mouse_click);
+                }
+                _ => (),
+            }
+            return Ok(());
+        }
+        let accepts = carried_slot
+            .as_ref()
+            .is_none_or(|item| self.slot_accepts(slot, item));
+        if !accepts {
+            return Ok(());
+        }
+        let item_slot = self.get_slot(slot)?;
+        if (SLOT_HELM..=SLOT_BOOT).contains(&slot) {
+            if let Some(item) = carried_slot.as_mut() {
+                debug_assert!(
+                    item.item_count > 0,
+                    "We aren't setting the stack to `None` somewhere"
+                );
+                if item_slot.is_none() {
+                    let mut single = item.clone();
+                    single.item_count = 1;
+                    *item_slot = Some(single);
+                    item.item_count -= 1;
+                    if item.item_count == 0 {
+                        *carried_slot = None;
+                    }
+                } else if item.item_count == 1 {
+                    std::mem::swap(item_slot, carried_slot);
                 }
             } else {
-                return Err(InventoryError::InvalidSlot);
+                handle_item_change(carried_slot, item_slot, mouse_click);
             }
-        } else if invert {
-            handle_item_change(item_slot, carried_slot, mouse_click);
-        } else {
-            handle_item_change(carried_slot, item_slot, mouse_click)
+            return Ok(());
         }
+        handle_item_change(carried_slot, item_slot, mouse_click);
         Ok(())
     }
 

@@ -375,11 +375,32 @@ impl Player {
             return;
         }
         let window = self.window_id().await;
-        let view = self.get_open_container(server).await;
-        let mut menu = match &view {
-            Some(v) => Some(v.lock().await),
-            None if window == 0 => None,
-            _ => return,
+        let mut menu = if let Some(id) = self.open_container.load() {
+            loop {
+                let Some(storage) = server.try_get_container(self.entity_id(), id).await else {
+                    return;
+                };
+                let locked = storage.clone().lock_owned().await;
+                let Ok(views) = server.open_containers.try_read() else {
+                    drop(locked);
+                    continue;
+                };
+                let Some(view) = views.get(&id) else {
+                    return;
+                };
+                if self.open_container.load() != Some(id)
+                    || !view
+                        .try_open(self.entity_id())
+                        .is_some_and(|active| std::sync::Arc::ptr_eq(&storage, active))
+                {
+                    return;
+                }
+                break Some(locked);
+            }
+        } else if window == 0 {
+            None
+        } else {
+            return;
         };
         if menu
             .as_ref()
@@ -389,6 +410,9 @@ impl Player {
         }
         let side = if menu.is_some() { 3 } else { 2 };
         let mut inv = self.inventory.lock().await;
+        if menu.is_none() && self.open_container.load().is_some() {
+            return;
+        }
         let mut items = inv
             .item_slots()
             .iter()
@@ -402,22 +426,40 @@ impl Player {
                 return;
             }
         }
-        let mut placed = false;
-        for count in (1..=if all { 64 } else { 1 }).rev() {
+        let mut best: Option<(Vec<Option<ItemStack>>, Vec<Option<ItemStack>>)> = None;
+        {
             let mut candidate = items.clone();
             let mut grid = vec![None; side * side];
-            if recipe.arrange(&mut candidate, &mut grid, side, count) {
-                for (slot, value) in slots[1..=side * side].iter_mut().zip(grid) {
-                    **slot = value;
-                }
-                let offset = if side == 2 { 9 } else { 10 };
-                for (slot, value) in slots[offset..offset + 36].iter_mut().zip(candidate) {
-                    **slot = value;
-                }
-                placed = true;
-                break;
+            if recipe.arrange(&mut candidate, &mut grid, side, 1) {
+                best = Some((candidate, grid));
             }
         }
+        if all && best.is_some() {
+            let (mut lo, mut hi) = (2u8, 64u8);
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2;
+                let mut candidate = items.clone();
+                let mut grid = vec![None; side * side];
+                if recipe.arrange(&mut candidate, &mut grid, side, mid) {
+                    best = Some((candidate, grid));
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+        }
+        let placed = if let Some((candidate, grid)) = best {
+            for (slot, value) in slots[1..=side * side].iter_mut().zip(grid) {
+                **slot = value;
+            }
+            let offset = if side == 2 { 9 } else { 10 };
+            for (slot, value) in slots[offset..offset + 36].iter_mut().zip(candidate) {
+                **slot = value;
+            }
+            true
+        } else {
+            false
+        };
         drop(slots);
         if placed {
             combined.craft();

@@ -43,7 +43,7 @@ impl AttackType {
         if is_strong
             && !on_ground
             && player.living_entity.fall_distance.load() > 0.0
-            && player.riding.load(std::sync::atomic::Ordering::Relaxed) == 0
+            && player.riding.load(std::sync::atomic::Ordering::Relaxed) < 0
             && !player
                 .living_entity
                 .has_effect(pumpkin_data::entity::EffectType::Blindness)
@@ -73,7 +73,7 @@ impl AttackType {
 
         if sword
             && on_ground
-            && player.riding.load(std::sync::atomic::Ordering::Relaxed) == 0
+            && player.riding.load(std::sync::atomic::Ordering::Relaxed) < 0
             && is_strong
             && !player
                 .survival

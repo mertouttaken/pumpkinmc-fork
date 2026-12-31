@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use pumpkin_data::{
     entity::EffectType,
@@ -8,7 +9,6 @@ use pumpkin_data::{
 use pumpkin_registry::{RECIPES, RecipeResult, SYNCED_REGISTRIES, flatten_3x3};
 use pumpkin_util::registry::{RegistryEntryList, TagType};
 use pumpkin_world::item::ItemStack;
-use rayon::prelude::*;
 
 const COMPONENT_DAMAGE: i32 = 3;
 const COMPONENT_UNBREAKABLE: i32 = 4;
@@ -372,13 +372,193 @@ pub fn is_map_extending(stack: &ItemStack) -> bool {
         && get_component(stack, COMPONENT_MAP_POST_PROCESSING) == Some(&[1])
 }
 
-#[inline(always)]
-fn check_ingredient_type(ingredient_type: &TagType, input: &ItemStack) -> bool {
-    match ingredient_type {
-        TagType::Tag(tag) => get_tag_values(RegistryKey::Item, tag)
-            .is_some_and(|values| values.contains(&input.item.registry_key)),
-        TagType::Item(item) => item.trim_start_matches("minecraft:") == input.item.registry_key,
+struct CompiledIngredient {
+    ids: Box<[u16]>,
+}
+
+impl CompiledIngredient {
+    fn from_entry_list(entry_list: &RegistryEntryList) -> Self {
+        let mut ids = Vec::new();
+        let mut push_tag_type = |tag_type: &TagType| match tag_type {
+            TagType::Tag(tag) => {
+                if let Some(values) = get_tag_values(RegistryKey::Item, tag) {
+                    for key in values {
+                        if let Some(item) = Item::from_registry_key(key) {
+                            ids.push(item.id);
+                        }
+                    }
+                }
+            }
+            TagType::Item(name) => {
+                if let Some(item) = Item::from_registry_key(name.trim_start_matches("minecraft:")) {
+                    ids.push(item.id);
+                }
+            }
+        };
+
+        match entry_list {
+            RegistryEntryList::Single(t) => push_tag_type(t),
+            RegistryEntryList::Many(list) => {
+                for t in list {
+                    push_tag_type(t);
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Self {
+            ids: ids.into_boxed_slice(),
+        }
     }
+
+    #[inline(always)]
+    fn matches(&self, item_id: u16) -> bool {
+        match self.ids.len() {
+            0 => false,
+            1 => self.ids[0] == item_id,
+            2..=8 => self.ids.contains(&item_id),
+            _ => self.ids.binary_search(&item_id).is_ok(),
+        }
+    }
+}
+
+struct CompiledShapedPattern {
+    mask: u16,
+    slots: [Option<CompiledIngredient>; 9],
+}
+
+enum CompiledRecipeKind {
+    Shaped(Box<[CompiledShapedPattern]>),
+    Shapeless(Box<[CompiledIngredient]>),
+}
+
+struct CompiledRecipe {
+    kind: CompiledRecipeKind,
+    output: ItemStack,
+}
+
+static COMPILED_BY_COUNT: LazyLock<[Vec<CompiledRecipe>; 10]> = LazyLock::new(|| {
+    let mut by_count: [Vec<CompiledRecipe>; 10] = std::array::from_fn(|_| Vec::new());
+
+    for recipe in RECIPES.iter() {
+        let output = match recipe.result() {
+            RecipeResult::Single { id, components } => {
+                let Some(item) = Item::from_registry_key(id.trim_start_matches("minecraft:"))
+                else {
+                    continue;
+                };
+                let mut stack = ItemStack {
+                    patch: Default::default(),
+                    item,
+                    item_count: 1,
+                };
+                apply_recipe_components(&mut stack, components.as_ref());
+                stack
+            }
+            RecipeResult::Many {
+                id,
+                count,
+                components,
+            } => {
+                let Some(item) = Item::from_registry_key(id.trim_start_matches("minecraft:"))
+                else {
+                    continue;
+                };
+                let mut stack = ItemStack {
+                    patch: Default::default(),
+                    item,
+                    item_count: *count,
+                };
+                apply_recipe_components(&mut stack, components.as_ref());
+                stack
+            }
+            RecipeResult::Special => continue,
+        };
+
+        let patterns = recipe.pattern();
+        if recipe.recipe_type.is_shapeless() {
+            let ingredients: Vec<CompiledIngredient> = patterns
+                .iter()
+                .flatten()
+                .flatten()
+                .flatten()
+                .map(CompiledIngredient::from_entry_list)
+                .collect();
+            let count = ingredients.len();
+            if (1..=9).contains(&count) {
+                by_count[count].push(CompiledRecipe {
+                    kind: CompiledRecipeKind::Shapeless(ingredients.into_boxed_slice()),
+                    output,
+                });
+            }
+        } else {
+            let mut per_count: [Vec<CompiledShapedPattern>; 10] =
+                std::array::from_fn(|_| Vec::new());
+            for pattern in patterns {
+                let mut mask = 0u16;
+                let mut count = 0usize;
+                let mut slots: [Option<CompiledIngredient>; 9] = std::array::from_fn(|_| None);
+                for (r, row) in pattern.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        if let Some(entry_list) = cell {
+                            let idx = r * 3 + c;
+                            mask |= 1u16 << idx;
+                            slots[idx] = Some(CompiledIngredient::from_entry_list(entry_list));
+                            count += 1;
+                        }
+                    }
+                }
+                if (1..=9).contains(&count) {
+                    per_count[count].push(CompiledShapedPattern { mask, slots });
+                }
+            }
+            for (count, pats) in per_count.into_iter().enumerate().skip(1) {
+                if !pats.is_empty() {
+                    by_count[count].push(CompiledRecipe {
+                        kind: CompiledRecipeKind::Shaped(pats.into_boxed_slice()),
+                        output: output.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    by_count
+});
+
+fn shapeless_match_dfs(
+    ingredients: &[CompiledIngredient],
+    present_ids: &[u16],
+    ing_idx: usize,
+    used_mask: u16,
+    failed_masks: &mut [u64; 8],
+) -> bool {
+    if ing_idx == ingredients.len() {
+        return true;
+    }
+    let word = (used_mask >> 6) as usize;
+    let bit = 1u64 << (used_mask & 63);
+    if (failed_masks[word] & bit) != 0 {
+        return false;
+    }
+    let ing = &ingredients[ing_idx];
+    for (i, &item_id) in present_ids.iter().enumerate() {
+        let mask_bit = 1u16 << i;
+        if (used_mask & mask_bit) == 0
+            && ing.matches(item_id)
+            && shapeless_match_dfs(
+                ingredients,
+                present_ids,
+                ing_idx + 1,
+                used_mask | mask_bit,
+                failed_masks,
+            )
+        {
+            return true;
+        }
+    }
+    failed_masks[word] |= bit;
+    false
 }
 
 fn apply_recipe_components(stack: &mut ItemStack, components: Option<&serde_json::Value>) {
@@ -418,63 +598,58 @@ fn apply_recipe_components(stack: &mut ItemStack, components: Option<&serde_json
 
 pub fn check_if_matches_crafting(raw_input: [[Option<&ItemStack>; 3]; 3]) -> Option<ItemStack> {
     let input = flatten_3x3(raw_input);
-    if let Some(regular) = RECIPES
-        .par_iter()
-        .find_any(|recipe| {
-            if matches!(recipe.result(), RecipeResult::Special) {
-                return false;
+    let mut input_mask = 0u16;
+    let mut input_ids = [0u16; 9];
+    let mut present_ids = [0u16; 9];
+    let mut count = 0usize;
+    for (r, row) in input.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            if let Some(stack) = cell {
+                let idx = r * 3 + c;
+                let id = stack.item.id;
+                input_mask |= 1u16 << idx;
+                input_ids[idx] = id;
+                present_ids[count] = id;
+                count += 1;
             }
-            let patterns = recipe.pattern();
-            if patterns
-                .iter()
-                .flatten()
-                .flatten()
-                .all(|slot| slot.is_none())
-            {
-                false
-            } else if recipe.recipe_type.is_shapeless() {
-                shapeless_crafting_match(input, recipe.pattern())
-            } else {
-                patterns.par_iter().any(|pattern| {
-                    pattern.iter().enumerate().all(|(i, row)| {
-                        row.iter()
-                            .enumerate()
-                            .all(|(j, item)| match (item, input[i][j]) {
-                                (Some(item), Some(input)) => ingredient_slot_check(item, input),
-                                (None, None) => true,
-                                (Some(_), None) | (None, Some(_)) => false,
-                            })
-                    })
-                })
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+
+    let present = &present_ids[..count];
+    for recipe in &COMPILED_BY_COUNT[count] {
+        let matched = match &recipe.kind {
+            CompiledRecipeKind::Shaped(patterns) => patterns.iter().any(|pat| {
+                if pat.mask != input_mask {
+                    return false;
+                }
+                let mut bits = pat.mask;
+                while bits != 0 {
+                    let idx = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let Some(ing) = &pat.slots[idx] else {
+                        return false;
+                    };
+                    if !ing.matches(input_ids[idx]) {
+                        return false;
+                    }
+                }
+                true
+            }),
+            CompiledRecipeKind::Shapeless(ingredients) => {
+                if ingredients.len() == 1 {
+                    ingredients[0].matches(present[0])
+                } else {
+                    let mut failed = [0u64; 8];
+                    shapeless_match_dfs(ingredients, present, 0, 0, &mut failed)
+                }
             }
-        })
-        .and_then(|recipe| match recipe.result() {
-            RecipeResult::Single { id, components } => {
-                let mut stack = ItemStack {
-                    patch: Default::default(),
-                    item: Item::from_registry_key(id.trim_start_matches("minecraft:"))?,
-                    item_count: 1,
-                };
-                apply_recipe_components(&mut stack, components.as_ref());
-                Some(stack)
-            }
-            RecipeResult::Many {
-                id,
-                count,
-                components,
-            } => {
-                let mut stack = ItemStack {
-                    patch: Default::default(),
-                    item: Item::from_registry_key(id.trim_start_matches("minecraft:"))?,
-                    item_count: *count,
-                };
-                apply_recipe_components(&mut stack, components.as_ref());
-                Some(stack)
-            }
-            RecipeResult::Special => None,
-        })
-    {
-        return Some(regular);
+        };
+        if matched {
+            return Some(recipe.output.clone());
+        }
     }
 
     match_special_crafting(raw_input)
@@ -1130,39 +1305,4 @@ fn try_map_extending(grid: [[Option<&ItemStack>; 3]; 3]) -> Option<ItemStack> {
     out.item_count = 1;
     set_component(&mut out, COMPONENT_MAP_POST_PROCESSING, vec![1]);
     Some(out)
-}
-
-fn ingredient_slot_check(recipe_item: &RegistryEntryList, input: &ItemStack) -> bool {
-    match recipe_item {
-        RegistryEntryList::Single(ingredient) => check_ingredient_type(ingredient, input),
-        RegistryEntryList::Many(ingredients) => ingredients
-            .iter()
-            .any(|ingredient| check_ingredient_type(ingredient, input)),
-    }
-}
-fn shapeless_crafting_match(
-    input: [[Option<&ItemStack>; 3]; 3],
-    pattern: &[[[Option<RegistryEntryList>; 3]; 3]],
-) -> bool {
-    let mut pattern: Vec<RegistryEntryList> = pattern
-        .iter()
-        .flatten()
-        .flatten()
-        .flatten()
-        .cloned()
-        .collect();
-    for item in input.into_iter().flatten().flatten() {
-        if let Some(index) = pattern.iter().enumerate().find_map(|(i, recipe_item)| {
-            if ingredient_slot_check(recipe_item, item) {
-                Some(i)
-            } else {
-                None
-            }
-        }) {
-            pattern.remove(index);
-        } else {
-            return false;
-        }
-    }
-    pattern.is_empty()
 }

@@ -244,6 +244,18 @@ pub(super) fn read_int(data: &mut &[u8]) -> Option<i32> {
     }
     None
 }
+static STATUS_EFFECT_TYPES: std::sync::LazyLock<Box<[Option<E>]>> =
+    std::sync::LazyLock::new(|| {
+        let names: Vec<String> =
+            serde_json::from_str(include_str!("../../../assets/status_effects.json"))
+                .expect("status_effects.json");
+        names
+            .into_iter()
+            .map(|s| E::from_name(&s))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+
 fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
     let mut result = Vec::new();
     for (kind, bytes) in &stack.patch.added {
@@ -252,13 +264,11 @@ fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
             result.extend(potion(data[1]));
         }
         if *kind == 42 {
-            let names: Vec<String> =
-                serde_json::from_str(include_str!("../../../assets/status_effects.json")).unwrap();
             for _ in 0..read_int(&mut data).unwrap_or_default().min(64) {
                 let (Some(id), Some(duration)) = (read_int(&mut data), read_int(&mut data)) else {
                     break;
                 };
-                if let Some(effect) = names.get(id as usize).and_then(|s| E::from_name(s)) {
+                if let Some(effect) = STATUS_EFFECT_TYPES.get(id as usize).copied().flatten() {
                     result.push((effect, duration, 0));
                 }
             }
@@ -641,13 +651,26 @@ impl EntityBase for Bottle {
                 player.receive_effect(kind, time, amp, scale).await;
             }
         }
-        let targets: Vec<_> = w.entities.read().await.values().cloned().collect();
-        for mob in targets {
+        let radius_sq = radius * radius;
+        let targets: Vec<_> = {
+            let entities = w.entities.read().await;
+            entities
+                .values()
+                .filter_map(|mob| {
+                    let living = mob.get_living_entity()?;
+                    if living.health.load() <= 0. {
+                        return None;
+                    }
+                    let dist_sq = living.entity.pos.load().squared_distance_to_vec(pos);
+                    (dist_sq <= radius_sq).then(|| (dist_sq.sqrt(), mob.clone()))
+                })
+                .collect()
+        };
+        for (d, mob) in targets {
             let Some(living) = mob.get_living_entity() else {
                 continue;
             };
-            let d = living.entity.pos.load().squared_distance_to_vec(pos).sqrt();
-            if d > radius || living.health.load() <= 0. {
+            if living.health.load() <= 0. {
                 continue;
             }
             let undead = matches!(
@@ -724,8 +747,6 @@ fn custom_arrow_effects(mut data: &[u8]) -> Option<Vec<(E, i32, u8)>> {
     if flag(&mut data)? {
         data = data.get(4..)?;
     }
-    let names: Vec<String> =
-        serde_json::from_str(include_str!("../../../assets/status_effects.json")).ok()?;
     let mut list = Vec::new();
     for _ in 0..read_int(&mut data)?.clamp(0, 64) {
         let id = usize::try_from(read_int(&mut data)?).ok()?;
@@ -734,7 +755,7 @@ fn custom_arrow_effects(mut data: &[u8]) -> Option<Vec<(E, i32, u8)>> {
             let time = read_int(&mut data)?;
             data = data.get(3..)?;
             if depth == 0
-                && let Some(effect) = names.get(id).and_then(|s| E::from_name(s))
+                && let Some(effect) = STATUS_EFFECT_TYPES.get(id).copied().flatten()
             {
                 list.push((effect, time, amp));
             }

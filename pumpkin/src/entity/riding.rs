@@ -526,9 +526,47 @@ impl MobEntity {
             crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, item)).await;
         }
         if let Some(menu) = r.storage.take() {
-            let mut views = w.open_containers.write().await;
-            views.retain(|_, v| !Arc::ptr_eq(&v.contents(), &menu));
-            drop(views);
+            let viewer_ids: Vec<(u64, Vec<i32>)> = {
+                let mut views = w.open_containers.write().await;
+                let mut closed = Vec::new();
+                views.retain(|&cid, v| {
+                    if Arc::ptr_eq(&v.contents(), &menu) {
+                        closed.push((cid, v.all_player_ids()));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                closed
+            };
+            drop(r);
+            for (cid, ids) in viewer_ids {
+                for pid in ids {
+                    if let Some(player) = w.get_player_by_id(pid).await
+                        && player
+                            .open_container
+                            .compare_exchange(Some(cid), None)
+                            .is_ok()
+                    {
+                        player
+                            .bundle_selection
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take();
+                        if let Some(cursor) = player.carried_item.lock().await.take() {
+                            player.return_stack(cursor).await;
+                            player.sync_cursor().await;
+                        }
+                        let window = player.inventory.lock().await.total_opened_containers;
+                        player
+                            .client
+                            .enqueue_packet(&pumpkin_protocol::client::play::CCloseContainer::new(
+                                window.into(),
+                            ))
+                            .await;
+                    }
+                }
+            }
             let mut menu = menu.lock().await;
             for slot in menu.all_slots() {
                 if let Some(s) = slot.take() {
@@ -639,8 +677,48 @@ impl MobEntity {
                 drop(r);
                 drop(a);
                 if let Some(menu) = storage {
-                    let mut views = w.open_containers.write().await;
-                    views.retain(|_, v| !Arc::ptr_eq(&v.contents(), &menu));
+                    let viewer_ids: Vec<(u64, Vec<i32>)> = {
+                        let mut views = w.open_containers.write().await;
+                        let mut closed = Vec::new();
+                        views.retain(|&cid, v| {
+                            if Arc::ptr_eq(&v.contents(), &menu) {
+                                closed.push((cid, v.all_player_ids()));
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        closed
+                    };
+                    for (cid, ids) in viewer_ids {
+                        for pid in ids {
+                            if let Some(player) = w.get_player_by_id(pid).await
+                                && player
+                                    .open_container
+                                    .compare_exchange(Some(cid), None)
+                                    .is_ok()
+                            {
+                                player
+                                    .bundle_selection
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take();
+                                if let Some(cursor) = player.carried_item.lock().await.take() {
+                                    player.return_stack(cursor).await;
+                                    player.sync_cursor().await;
+                                }
+                                let window = player.inventory.lock().await.total_opened_containers;
+                                player
+                                    .client
+                                    .enqueue_packet(
+                                        &pumpkin_protocol::client::play::CCloseContainer::new(
+                                            window.into(),
+                                        ),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
                 }
                 if self.living_entity.health.swap(0.) > 0. {
                     e.remove().await;

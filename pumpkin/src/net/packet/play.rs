@@ -2186,7 +2186,16 @@ impl Player {
             if held.item.id == Item::ELYTRA.id {
                 let mut inv = self.inventory.lock().await;
                 let chest = pumpkin_inventory::player::SLOT_CHEST;
-                if let Ok(chest_slot) = inv.get_slot(chest) {
+                let can_swap = inv.get_slot(slot).ok().and_then(|s| s.as_ref()) == Some(&held)
+                    && (self.gamemode.load() == GameMode::Creative
+                        || inv
+                            .get_slot(chest)
+                            .ok()
+                            .and_then(|s| s.as_ref())
+                            .is_none_or(|s| {
+                                crate::entity::enchanting::level(s, "binding_curse") == 0
+                            }));
+                if can_swap && let Ok(chest_slot) = inv.get_slot(chest) {
                     let old = chest_slot.replace(held);
                     if let Ok(hand_slot) = inv.get_slot(slot) {
                         *hand_slot = old;
@@ -2260,7 +2269,9 @@ impl Player {
     }
 
     // A workstation preview is derived from its inputs. Never save or return it as an item.
-    async fn returnable_inputs(view: &pumpkin_inventory::OpenContainer) -> Vec<ItemStack> {
+    pub(crate) async fn returnable_inputs(
+        view: &pumpkin_inventory::OpenContainer,
+    ) -> Vec<ItemStack> {
         let temporary = view.get_block().is_some_and(|b| {
             matches!(
                 b.name,

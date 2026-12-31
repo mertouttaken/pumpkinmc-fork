@@ -773,20 +773,20 @@ impl MobEntity {
             }
         }
         if grief && carrying_space > 0 && (!allay || left == 0) {
-            let found = w
-                .entities
-                .read()
-                .await
-                .values()
-                .filter(|v| v.dropped_item().is_some_and(|i| i.matches_sample(&sample)))
-                .map(|v| {
-                    (
-                        v.get_entity().pos.load().squared_distance_to_vec(pos),
-                        v.clone(),
-                    )
-                })
-                .filter(|(d, _)| *d < if allay { 1024. } else { 81. })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let max_dist_sq = if allay { 1024. } else { 81. };
+            let found = {
+                let entities = w.entities.read().await;
+                entities
+                    .items()
+                    .iter()
+                    .filter_map(|uuid| entities.get(uuid))
+                    .filter(|v| v.dropped_item().is_some_and(|i| i.matches_sample(&sample)))
+                    .filter_map(|v| {
+                        let d = v.get_entity().pos.load().squared_distance_to_vec(pos);
+                        (d < max_dist_sq).then(|| (d, v.clone()))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+            };
             if let Some((dist, item)) = found {
                 let at = item.get_entity().pos.load();
                 if dist <= 2.25 {

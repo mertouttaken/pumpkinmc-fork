@@ -18,9 +18,14 @@ impl ItemStack {
 
     #[inline]
     pub fn is_helmet(&self) -> bool {
-        self.item.is_tagged_with(HEAD_ARMOR_TAG).expect(
-            "This is a default minecraft tag that should have been gotten from the extractor",
-        )
+        self.item.registry_key == "carved_pumpkin"
+            || self
+                .item
+                .is_tagged_with("#minecraft:skulls")
+                .unwrap_or(false)
+            || self.item.is_tagged_with(HEAD_ARMOR_TAG).expect(
+                "This is a default minecraft tag that should have been gotten from the extractor",
+            )
     }
 
     #[inline]

@@ -311,10 +311,27 @@ impl Player {
         if pos.is_some_and(|p| !self.can_interact_with_block_at(&p, 1.)) {
             return Ok(());
         }
-        let Some(view) = self.get_open_container(server).await else {
-            return Ok(());
+        let mut menu = loop {
+            let Some(storage) = server.try_get_container(self.entity_id(), key).await else {
+                return Ok(());
+            };
+            let locked = storage.clone().lock_owned().await;
+            let Ok(views) = server.open_containers.try_read() else {
+                drop(locked);
+                continue;
+            };
+            let Some(entry) = views.get(&key) else {
+                return Ok(());
+            };
+            if self.open_container.load() != Some(key)
+                || !entry
+                    .try_open(self.entity_id())
+                    .is_some_and(|active| std::sync::Arc::ptr_eq(&storage, active))
+            {
+                return Ok(());
+            }
+            break locked;
         };
-        let mut menu = view.lock().await;
         match (id, *menu.window_type()) {
             (ids::PLAY_CONTAINER_SLOT_STATE_CHANGED, W::Crafter3x3) => {
                 let slot = input.get_var_int()?.0;

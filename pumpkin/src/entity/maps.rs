@@ -88,9 +88,8 @@ impl World {
             return Ok(());
         }
         let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&*maps)?)?;
-        fs::rename(tmp, path)
+        let bytes = serde_json::to_vec(&*maps)?;
+        pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
     pub async fn finish_map(&self, out: &mut ItemStack, action: &str) -> bool {
         let Some(id) = key(out) else {
@@ -209,20 +208,24 @@ impl Player {
         if tick % 2 != 0 {
             return;
         }
-        let mut ids = vec![];
-        for hand in [0, 1] {
-            if let Some((_, s)) = self.hand_stack(hand).await
-                && let Some(id) = key(&s)
-                && !ids.contains(&id)
-            {
-                ids.push(id);
+        let mut ids = [None::<usize>; 2];
+        let mut id_count = 0usize;
+        {
+            let inv = self.inventory.lock().await;
+            for stack in [inv.held_item(), inv.offhand_slot()].into_iter().flatten() {
+                if let Some(id) = key(stack)
+                    && !ids[..id_count].contains(&Some(id))
+                {
+                    ids[id_count] = Some(id);
+                    id_count += 1;
+                }
             }
         }
-        if ids.is_empty() {
+        if id_count == 0 {
             return;
         }
         let w = self.world().await;
-        for id in ids {
+        for id in ids[..id_count].iter().flatten().copied() {
             let mut all = w.maps.lock().await;
             let Some(chart) = all.get_mut(id) else {
                 continue;

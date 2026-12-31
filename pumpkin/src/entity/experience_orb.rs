@@ -150,14 +150,23 @@ impl EntityBase for ExperienceOrbEntity {
         {
             return;
         }
-        let mut delay = player.experience_pick_up_delay.lock().await;
-        if *delay == 0 {
+        if player
+            .experience_pick_up_delay
+            .compare_exchange(
+                0,
+                2,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        {
             let raw_xp = self.amount.swap(0, std::sync::atomic::Ordering::Relaxed) as i32;
             if raw_xp <= 0 {
+                player
+                    .experience_pick_up_delay
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
                 return;
             }
-            *delay = 2;
-            drop(delay);
             player.living_entity.pickup(&self.entity, 1).await;
             let remaining_xp = player.apply_mending(raw_xp).await;
             if remaining_xp > 0 {

@@ -267,7 +267,7 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
-    pub experience_pick_up_delay: Mutex<u32>,
+    pub experience_pick_up_delay: AtomicU32,
     pub chunk_manager: Mutex<ChunkManager>,
     pub has_played_before: AtomicBool,
     pub survival: super::survival::SurvivalState,
@@ -337,7 +337,7 @@ impl Player {
             start_mining_time: AtomicI32::new(0),
             carried_item: Mutex::new(None),
             recovered_inputs: Mutex::new(Vec::new()),
-            experience_pick_up_delay: Mutex::new(0),
+            experience_pick_up_delay: AtomicU32::new(0),
             teleport_id_count: AtomicI32::new(0),
             mining: AtomicBool::new(false),
             respawn: AtomicCell::new(None),
@@ -571,7 +571,7 @@ impl Player {
         if holding_mace
             && !attacker_entity.on_ground.load(Ordering::Relaxed)
             && !attacker_entity.fall_flying.load(Ordering::Relaxed)
-            && self.riding.load(Ordering::Relaxed) == 0
+            && self.riding.load(Ordering::Relaxed) < 0
         {
             let fall = self.living_entity.fall_distance.load();
             if fall > 1.5 {
@@ -912,11 +912,14 @@ impl Player {
                 ))
                 .await;
         }
-        {
-            let mut xp = self.experience_pick_up_delay.lock().await;
-            if *xp > 0 {
-                *xp -= 1;
-            }
+        let xp = self.experience_pick_up_delay.load(Ordering::Relaxed);
+        if xp > 0 {
+            let _ = self.experience_pick_up_delay.compare_exchange(
+                xp,
+                xp - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
         }
 
         let chunk_of_chunks = {
@@ -1508,6 +1511,61 @@ impl Player {
         self.sync_absorption(0.0).await;
 
         let world = self.world().await;
+        self.bundle_selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.menus.clear().await;
+        let mut temporary_inputs = Vec::new();
+        if let Some(id) = self.open_container.swap(None) {
+            let (lid, view) = {
+                let mut open_containers = world.open_containers.write().await;
+                if let Some(container) = open_containers.get_mut(&id) {
+                    container.remove_player(self.entity_id());
+                }
+                let block = open_containers.get(&id).and_then(|c| c.get_block());
+                let lid = open_containers
+                    .get(&id)
+                    .and_then(|view| Some((view.get_location()?, view.get_block()?, view.second)));
+                let temporary = block.is_none()
+                    || block.is_some_and(|b| {
+                        matches!(
+                            b.name,
+                            "ender_chest"
+                                | "enchanting_table"
+                                | "crafting_table"
+                                | "anvil"
+                                | "chipped_anvil"
+                                | "damaged_anvil"
+                                | "grindstone"
+                                | "loom"
+                                | "stonecutter"
+                                | "lectern"
+                                | "beacon"
+                                | "smithing_table"
+                                | "cartography_table"
+                        )
+                    });
+                let view = if temporary {
+                    open_containers.remove(&id)
+                } else {
+                    None
+                };
+                (lid, view)
+            };
+            if let Some((first, b, second)) = lid {
+                world.sync_storage_lid(first, &b, second, false).await;
+                if b.name == "trapped_chest" {
+                    for at in [Some(first), second].into_iter().flatten() {
+                        world.update_neighbors(&at, None).await;
+                    }
+                }
+            }
+            self.close_container().await;
+            if let Some(view) = view {
+                temporary_inputs = Self::returnable_inputs(&view).await;
+            }
+        }
         let (keep_inventory, show_death_messages) = {
             let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
             (rules.keep_inventory, rules.show_death_messages)
@@ -1534,6 +1592,18 @@ impl Player {
             {
                 dropped_stacks.push(cursor);
             }
+            dropped_stacks.extend(
+                self.recovered_inputs
+                    .lock()
+                    .await
+                    .drain(..)
+                    .filter(|stack| stack.item_count > 0),
+            );
+            dropped_stacks.extend(
+                temporary_inputs
+                    .into_iter()
+                    .filter(|stack| stack.item_count > 0),
+            );
 
             let origin = self.living_entity.entity.pos.load();
             let drop_pos = Vector3::new(origin.x, origin.y + 0.5, origin.z);
@@ -1573,6 +1643,31 @@ impl Player {
                     (EquipmentSlot::Feet, air),
                 ])
                 .await;
+        } else {
+            let cursor = self.carried_item.lock().await.take();
+            let craft_inputs = {
+                let mut inv = self.inventory.lock().await;
+                if let Ok(output) = inv.get_slot(0) {
+                    *output = None;
+                }
+                (1..=4)
+                    .filter_map(|i| inv.get_slot(i).ok()?.take())
+                    .collect::<Vec<_>>()
+            };
+            let mut returned = false;
+            for stack in cursor
+                .into_iter()
+                .chain(craft_inputs)
+                .chain(temporary_inputs)
+            {
+                if stack.item_count > 0 {
+                    self.return_stack(stack).await;
+                    returned = true;
+                }
+            }
+            if returned {
+                self.send_inventory().await;
+            }
         }
 
         let death_message = TextComponent::translate(
@@ -2037,6 +2132,11 @@ impl Player {
             .await;
         if effect.r#type == pumpkin_data::entity::EffectType::HealthBoost {
             self.sync_player_attributes().await;
+        } else if effect.r#type == pumpkin_data::entity::EffectType::Absorption {
+            let target = 4.0 * f32::from(effect.amplifier.saturating_add(1));
+            if target > self.absorption.load() {
+                self.sync_absorption(target).await;
+            }
         }
     }
 
@@ -2358,16 +2458,44 @@ impl Player {
             DamageType::THROWN,
         ]
         .contains(&damage_type);
+        let remaining = mitigated - absorbed;
+        let current_health = self.living_entity.health.load();
+        if current_health > 0.0
+            && remaining >= current_health
+            && self.try_trigger_totem(damage_type).await
+        {
+            world
+                .broadcast_packet_all(&pumpkin_protocol::client::play::CDamageEvent::new(
+                    self.entity_id().into(),
+                    damage_type.id.into(),
+                    None,
+                    None,
+                    None,
+                ))
+                .await;
+            if advanced_config().pvp.hurt_animation {
+                world
+                    .broadcast_packet_all(&pumpkin_protocol::client::play::CHurtAnimation::new(
+                        VarInt(self.entity_id()),
+                        self.living_entity.entity.yaw.load(),
+                    ))
+                    .await;
+            }
+            if combat {
+                self.enter_combat().await;
+            }
+            return true;
+        }
         let result = self
             .living_entity
-            .apply_mitigated_damage(mitigated - absorbed, damage_type)
+            .apply_mitigated_damage(remaining, damage_type)
             .await;
         if result {
             if combat {
                 self.enter_combat().await;
             }
             let health = self.living_entity.health.load();
-            if health <= 0.0 && !self.try_trigger_totem(damage_type).await {
+            if health <= 0.0 {
                 self.handle_killed().await;
             }
         }

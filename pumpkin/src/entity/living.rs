@@ -105,8 +105,8 @@ impl LivingEntity {
 
     pub async fn heal(&self, additional_health: f32) {
         assert!(additional_health > 0.0);
-        self.set_health(self.health.load() + additional_health)
-            .await;
+        let next = (self.health.load() + additional_health).min(self.max_health());
+        self.set_health(next).await;
     }
 
     pub async fn set_health(&self, health: f32) {

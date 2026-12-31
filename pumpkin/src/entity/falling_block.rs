@@ -114,29 +114,40 @@ impl FallingBlockEntity {
             return;
         }
         let center = land_pos.to_f64();
-        let players: Vec<_> = world.players.read().await.values().cloned().collect();
+        let players: Vec<_> = {
+            let map = world.players.read().await;
+            map.values()
+                .filter(|player| {
+                    let p = player.position();
+                    (p.x - center.x).abs() <= 0.85
+                        && (p.z - center.z).abs() <= 0.85
+                        && (p.y - center.y).abs() <= 1.2
+                })
+                .cloned()
+                .collect()
+        };
         for player in players {
-            let p = player.position();
-            if (p.x - center.x).abs() <= 0.85
-                && (p.z - center.z).abs() <= 0.85
-                && (p.y - center.y).abs() <= 1.2
-            {
-                player.damage(damage, kind).await;
-            }
+            player.damage(damage, kind).await;
         }
-        let entities: Vec<_> = world.entities.read().await.values().cloned().collect();
+        let entities: Vec<_> = {
+            let map = world.entities.read().await;
+            map.values()
+                .filter(|entity| {
+                    let e = entity.get_entity();
+                    if e.entity_id == self.entity.entity_id || entity.get_living_entity().is_none()
+                    {
+                        return false;
+                    }
+                    let p = e.pos.load();
+                    (p.x - center.x).abs() <= 0.85
+                        && (p.z - center.z).abs() <= 0.85
+                        && (p.y - center.y).abs() <= 1.2
+                })
+                .cloned()
+                .collect()
+        };
         for entity in entities {
-            let e = entity.get_entity();
-            if e.entity_id == self.entity.entity_id || entity.get_living_entity().is_none() {
-                continue;
-            }
-            let p = e.pos.load();
-            if (p.x - center.x).abs() <= 0.85
-                && (p.z - center.z).abs() <= 0.85
-                && (p.y - center.y).abs() <= 1.2
-            {
-                entity.damage(damage, kind).await;
-            }
+            entity.damage(damage, kind).await;
         }
     }
 }

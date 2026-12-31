@@ -1,7 +1,34 @@
+use std::sync::LazyLock;
+
 use pumpkin_data::item::Item;
 use pumpkin_inventory::Container;
 use pumpkin_protocol::codec::slot::Slot;
 use pumpkin_world::item::ItemStack;
+
+static TRIM_REGISTRY: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new(|| {
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("../../../assets/synced_registries.json"))
+            .expect("synced_registries.json");
+    let patterns = registry["trim_pattern"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let materials = registry["trim_material"]
+        .as_object()
+        .map(|m| {
+            m.values()
+                .map(|v| {
+                    v["ingredient"]
+                        .as_str()
+                        .unwrap_or("")
+                        .trim_start_matches("minecraft:")
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (patterns, materials)
+});
 
 pub fn output(slots: &[&mut Option<ItemStack>]) -> Option<ItemStack> {
     let first = slots[0].as_ref()?;
@@ -40,17 +67,11 @@ pub fn output(slots: &[&mut Option<ItemStack>]) -> Option<ItemStack> {
             {
                 return None;
             }
-            let registry: serde_json::Value =
-                serde_json::from_str(include_str!("../../../assets/synced_registries.json"))
-                    .ok()?;
-            let patterns = registry["trim_pattern"].as_object()?;
-            let materials = registry["trim_material"].as_object()?;
-            let mat = materials.values().position(|v| {
-                v["ingredient"]
-                    .as_str()
-                    .is_some_and(|s| s.trim_start_matches("minecraft:") == last.item.registry_key)
-            })?;
-            let style = patterns.keys().position(|k| k == pattern)?;
+            let (patterns, materials) = &*TRIM_REGISTRY;
+            let mat = materials
+                .iter()
+                .position(|ing| ing == last.item.registry_key)?;
+            let style = patterns.iter().position(|k| k == pattern)?;
             out.patch.added.retain(|(id, _)| *id != 45);
             out.patch
                 .added
@@ -197,8 +218,9 @@ impl crate::entity::player::Player {
         if inv.get_slot(slot).ok().and_then(|s| s.as_ref()) != Some(&bag) {
             return;
         }
+        let original_bag = bag.clone();
         pack(&mut bag, 40, &items);
-        self.update_single_slot(&mut inv, slot, bag).await;
+        self.update_single_slot(&mut inv, slot, bag.clone()).await;
         drop(inv);
         let w = self.world().await;
         let e = &self.living_entity.entity;
@@ -209,7 +231,7 @@ impl crate::entity::player::Player {
         let item = std::sync::Arc::new(
             crate::entity::item::ItemEntity::from_stack(
                 w.create_entity(pos, pumpkin_data::entity::EntityType::ITEM),
-                top,
+                top.clone(),
             )
             .await,
         );
@@ -220,7 +242,17 @@ impl crate::entity::player::Player {
                 0.1,
                 yaw.cos() * 0.22,
             ));
-        w.spawn_entity(item.clone()).await;
-        item.send_meta_packet().await;
+        if w.spawn_entity(item.clone()).await {
+            item.send_meta_packet().await;
+        } else {
+            // Chunk item cap rejected the drop; restore the bundle or return the item safely.
+            let mut inv = self.inventory.lock().await;
+            if inv.get_slot(slot).ok().and_then(|s| s.as_ref()) == Some(&bag) {
+                self.update_single_slot(&mut inv, slot, original_bag).await;
+            } else {
+                drop(inv);
+                self.return_stack(top).await;
+            }
+        }
     }
 }

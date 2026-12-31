@@ -185,6 +185,9 @@ impl Player {
         server: &Arc<Server>,
         packet: SClickContainer,
     ) -> Result<(), InventoryError> {
+        if self.living_entity.health.load() <= 0.0 {
+            return Ok(());
+        }
         // A block can be removed while waiting for its menu. Revalidate the
         // exact storage before changing slots. Never wait for a registry writer
         // with the menu locked, since removal locks them in the other order.
@@ -783,36 +786,39 @@ impl Player {
                     };
 
                 target_slots.retain(|i| Some(*i) != output);
-                //Handle armor slots
+                // Handle armor slots (max 1 item per armor slot, e.g. stacked carved_pumpkin/skulls)
                 if !has_container {
-                    let temp_item_stack = clicked_item_stack.clone();
-                    if slot != SLOT_HELM
-                        && temp_item_stack.is_helmet()
+                    let armor_slot = if slot != SLOT_HELM
+                        && clicked_item_stack.is_helmet()
                         && split_slice[SLOT_HELM].is_none()
                     {
-                        *split_slice[SLOT_HELM] = Some(temp_item_stack);
-                        **item_stack = None;
-                        return Ok(());
+                        Some(SLOT_HELM)
                     } else if slot != SLOT_CHEST
-                        && temp_item_stack.is_chestplate()
+                        && clicked_item_stack.is_chestplate()
                         && split_slice[SLOT_CHEST].is_none()
                     {
-                        *split_slice[SLOT_CHEST] = Some(temp_item_stack);
-                        **item_stack = None;
-                        return Ok(());
+                        Some(SLOT_CHEST)
                     } else if slot != SLOT_LEG
-                        && temp_item_stack.is_leggings()
+                        && clicked_item_stack.is_leggings()
                         && split_slice[SLOT_LEG].is_none()
                     {
-                        *split_slice[SLOT_LEG] = Some(temp_item_stack);
-                        **item_stack = None;
-                        return Ok(());
+                        Some(SLOT_LEG)
                     } else if slot != SLOT_BOOT
-                        && temp_item_stack.is_boots()
+                        && clicked_item_stack.is_boots()
                         && split_slice[SLOT_BOOT].is_none()
                     {
-                        *split_slice[SLOT_BOOT] = Some(temp_item_stack);
-                        **item_stack = None;
+                        Some(SLOT_BOOT)
+                    } else {
+                        None
+                    };
+                    if let Some(target) = armor_slot {
+                        let mut single = clicked_item_stack.clone();
+                        single.item_count = 1;
+                        *split_slice[target] = Some(single);
+                        clicked_item_stack.item_count -= 1;
+                        if clicked_item_stack.item_count == 0 {
+                            **item_stack = None;
+                        }
                         return Ok(());
                     }
                 }

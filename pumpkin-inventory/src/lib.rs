@@ -33,6 +33,13 @@ pub trait Container: Sync + Send {
 
     fn window_name(&self) -> &'static str;
 
+    fn slot_accepts(&self, _slot: usize, _stack: &ItemStack) -> bool {
+        true
+    }
+    fn slot_max_stack(&self, _slot: usize, stack: &ItemStack) -> u8 {
+        stack.item.components.max_stack_size
+    }
+
     fn handle_item_change(
         &mut self,
         carried_item: &mut Option<ItemStack>,
@@ -260,6 +267,70 @@ impl<'a> Container for OptionallyCombinedContainer<'a, 'a> {
             .as_ref()
             .map(|container| container.window_name())
             .unwrap_or(self.inventory.window_name())
+    }
+
+    fn slot_accepts(&self, slot: usize, stack: &ItemStack) -> bool {
+        match &self.container {
+            Some(container) => {
+                let container_len = container.all_slots_ref().len();
+                if slot < container_len {
+                    container.crafting_output_slot() != Some(slot)
+                        && container.slot_accepts(slot, stack)
+                } else {
+                    true
+                }
+            }
+            None => self.inventory.slot_accepts(slot, stack),
+        }
+    }
+
+    fn slot_max_stack(&self, slot: usize, stack: &ItemStack) -> u8 {
+        match &self.container {
+            Some(container) => {
+                let container_len = container.all_slots_ref().len();
+                if slot < container_len {
+                    container.slot_max_stack(slot, stack)
+                } else {
+                    stack.item.components.max_stack_size
+                }
+            }
+            None => self.inventory.slot_max_stack(slot, stack),
+        }
+    }
+
+    fn handle_item_change(
+        &mut self,
+        carried_item: &mut Option<ItemStack>,
+        slot: usize,
+        mouse_click: MouseClick,
+        taking_crafted: bool,
+    ) -> Result<(), InventoryError> {
+        if self.container.is_none() {
+            return self.inventory.handle_item_change(
+                carried_item,
+                slot,
+                mouse_click,
+                taking_crafted,
+            );
+        }
+        let all_slots = self.all_slots();
+        if slot >= all_slots.len() {
+            Err(InventoryError::InvalidSlot)?
+        }
+        if taking_crafted {
+            match (all_slots[slot].as_mut(), carried_item.as_mut()) {
+                (Some(s1), Some(s2)) => {
+                    if *s1 == *s2 {
+                        handle_item_change(all_slots[slot], carried_item, mouse_click);
+                    }
+                }
+                (Some(_), None) => handle_item_change(all_slots[slot], carried_item, mouse_click),
+                (None, None) | (None, Some(_)) => (),
+            }
+            return Ok(());
+        }
+        handle_item_change(carried_item, all_slots[slot], mouse_click);
+        Ok(())
     }
 
     fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {

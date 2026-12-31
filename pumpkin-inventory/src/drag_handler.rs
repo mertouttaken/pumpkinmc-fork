@@ -81,21 +81,27 @@ impl DragHandler {
             return Ok(());
         }
         let disabled = container.disabled_slots();
-        let slots = container.all_slots();
         let Some(carried_item) = maybe_carried_item else {
             return Ok(());
         };
         let max = carried_item.item.components.max_stack_size;
-        let valid: Vec<_> = drag
+        let accepted: Vec<(usize, u8)> = drag
             .slots
             .iter()
             .copied()
             .filter(|&i| {
-                (i >= 9 || disabled & (1 << i) == 0)
-                    && slots.get(i).is_some_and(|s| {
-                        s.as_ref()
-                            .is_none_or(|v| v == carried_item && v.item_count < max)
-                    })
+                (i >= 9 || disabled & (1 << i) == 0) && container.slot_accepts(i, carried_item)
+            })
+            .map(|i| (i, container.slot_max_stack(i, carried_item)))
+            .collect();
+        let slots = container.all_slots();
+        let valid: Vec<(usize, u8)> = accepted
+            .into_iter()
+            .filter(|&(i, slot_max)| {
+                slots.get(i).is_some_and(|s| {
+                    s.as_ref()
+                        .is_none_or(|v| v == carried_item && v.item_count < slot_max)
+                })
             })
             .collect();
         if valid.is_empty() {
@@ -109,18 +115,18 @@ impl DragHandler {
         if amount == 0 {
             return Ok(());
         }
-        for i in valid {
+        for (i, slot_max) in valid {
             let target = slots[i].get_or_insert_with(|| ItemStack {
                 item_count: 0,
                 ..carried_item.clone()
             });
             if drag.drag_type == MouseDragType::Middle {
-                target.item_count = max;
+                target.item_count = slot_max;
                 continue;
             }
             let moved = amount
                 .min(carried_item.item_count)
-                .min(max - target.item_count);
+                .min(slot_max - target.item_count);
             target.item_count += moved;
             carried_item.item_count -= moved;
             if carried_item.item_count == 0 {
