@@ -38,6 +38,7 @@ const SAPLINGS: &[&str] = &[
     "dark_oak_sapling",
     "cherry_sapling",
     "pale_oak_sapling",
+    "mangrove_propagule",
 ];
 
 const OTHER_GROWABLES: &[&str] = &[
@@ -89,6 +90,20 @@ async fn can_crop_survive(world: &World, name: &str, pos: &BlockPos) -> bool {
     if FARMLAND_CROPS.contains(&name) {
         return below.name == "farmland";
     }
+    if name == "mangrove_propagule" {
+        if let Some(id) = loaded_state(world, *pos).await
+            && Block::from_state_id(id).is_some_and(|b| b.name == name)
+            && prop(&Block::MANGROVE_PROPAGULE, id, "hanging") == "true"
+        {
+            return loaded_state(world, pos.up())
+                .await
+                .and_then(Block::from_state_id)
+                .is_some_and(|b| b.name == "mangrove_leaves");
+        }
+        if below.name == "clay" {
+            return true;
+        }
+    }
     if SAPLINGS.contains(&name) || name == "sweet_berry_bush" {
         return matches!(
             below.name,
@@ -97,6 +112,9 @@ async fn can_crop_survive(world: &World, name: &str, pos: &BlockPos) -> bool {
                 | "coarse_dirt"
                 | "podzol"
                 | "rooted_dirt"
+                | "pale_moss_block"
+                | "mycelium"
+                | "muddy_mangrove_roots"
                 | "mud"
                 | "moss_block"
                 | "farmland"
@@ -508,6 +526,22 @@ impl PumpkinBlock for CropBlock {
                     let next = state(block, state_id, &[("age", &(age + 1).to_string())]);
                     world
                         .replace_block_state(pos, state_id, next, BlockFlags::NOTIFY_LISTENERS)
+                        .await;
+                }
+            }
+            "mangrove_propagule" if prop(block, state_id, "hanging") == "true" => {
+                let age = prop(block, state_id, "age").parse::<u8>().unwrap_or(4);
+                if age < 4
+                    && let Some(support) = loaded_state(world, pos.up()).await
+                    && Block::from_state_id(support).is_some_and(|b| b.name == "mangrove_leaves")
+                {
+                    let next = state(block, state_id, &[("age", &(age + 1).to_string())]);
+                    world
+                        .commit_block_group(
+                            &HashMap::from([(*pos, state_id), (pos.up(), support)]),
+                            &[(*pos, next)],
+                            BlockFlags::NOTIFY_LISTENERS,
+                        )
                         .await;
                 }
             }

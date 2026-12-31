@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.5 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.6 implemented pending gameplay verification |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -49,7 +49,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 #### Medium priority
 
 - [x] 15.5 Add villager reputation sharing and negative price adjustments. Review biome-dependent trades.
-- [ ] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
+- [x] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
 - [ ] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
 - [ ] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
 - [ ] 15.9 Refine spawn habitat, regional difficulty, iron golem placement and irrigation near unloaded chunks.
@@ -127,6 +127,24 @@ With professions enabled, new cures start with zero trade XP and use the nearest
 **Save compatibility.** Both versions use `pumpkin-villagers-v1.json`. The reader accepts sparse local `minor_positive`, `minor_negative` and `major_negative` fields and writes `positive`, `hurt` and `killed`. A saved boat takes precedence over a newly inferred biome. Death removes the merchant record during the next reputation save. Witness and meeting updates recheck health after visibility checks.
 
 **Owner verification pending.** Move an untraded villager across sections, restart and inspect its first offers. Cure without a station, add a lectern, change it before trading, then confirm the job locks after payment. Compare both settings and all seven master books. Check a splash potion, a lingering cloud and a villager promotion with a second player watching. Compare offers for two players before and after a hit, after a witnessed kill and after a meeting behind a wall. Reopen the menu after each change. Restart and compare the stored prices and a relocated master fisherman's boat request.
+
+#### 15.6 — Bone meal, trees and ground cover
+
+Both hands and dispensers share the same growth planner. It checks the origin, border, loaded cells and support blocks before a grouped write. A failed plan does not debit the item. A valid sapling, azalea, mushroom or fungus use can spend one meal without a visible change on a failed growth roll. Droppers still transfer items.
+
+| Area | Skyblock behavior |
+| --- | --- |
+| Trees | Species-specific height and crown ranges, branched acacia and cherry, rooted azalea, mangrove roots, hanging and planted propagules. Dark and pale oak require a square. Spruce and jungle support both single saplings and 2×2 giants. Giant spruce converts nearby exposed grass or dirt to podzol. |
+| Clearance | Check all trunks and branches. Skip obstructed peripheral leaves. Compute new leaf distances along connected canopy blocks up to six steps from wood. Natural saplings use the same border and tree checks. |
+| Grass | 128 bounded walks over adjacent turf with one-block steps. Choose flowers by destination section, use plains for missing biome data and occasionally extend short grass. |
+| Moss | Normal and pale moss use exposed replaceable surfaces up or down one block. Preserve cave vines, air gaps and occupied planting cells. Normal patches mix carpets, grass and azaleas. Pale patches use pale carpet. |
+| Other targets | Rooted dirt, pink petals, cave vines, twisting and weeping vines, big dripleaf, seagrass, live coral sea pickles, red and brown mushrooms, matching Nether fungi, both nylium types and netherrack beside nylium. |
+
+**Source review.** Keep generated branches and leaves disjoint and deduplicate repeated walks. Preserve player-placed or waterlogged leaves in trunk paths. Reject blocked paired growth and limit vertical scans to the world bounds. Damage to paid stacks follows the phase 14.9 refund path.
+
+**Limits.** Tree and mushroom shapes, decoration frequencies, biome flower palettes and moss patches are approximations. This pass does not implement every world-generation feature, underwater coral gardens, glow lichen spreading or pitcher crop growth.
+
+**Owner verification pending.** Try a hand and a dispenser on the same targets. Obstruct a branch, grow a 2×2 spruce across a chunk edge and check that a rejected tree leaves all four saplings. Compare grass across a gap, moss on stone versus planks, hanging mangrove shoots, full pink petals, sea pickles on live coral and each fungus on matching and mismatched nylium.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 
@@ -255,7 +273,7 @@ The broader inventory and chunk audits remain open. Direct player use of vehicle
 
 **Gameplay checks pending.** Compare both hands, sneaking and dispensers at a chunk boundary. Obstruct a trunk or the upper half of grass during use. Compare dry and irrigated rows, dense plots, a dark enclosure and artificial light. Remove the obstruction before a scheduled farmland tick. Check stem harvest and reattachment, bamboo at its terminal stage, kelp with a blocked tip, cocoa support loss, wart on soul sand and iron hoe durability in both hands.
 
-**Scope.** Tree shapes and grass or moss scatter remain simplified. Unloaded neighboring chunks are excluded from irrigation and indirect skylight searches. Not every fertilizable block or biome-specific growth feature is implemented. Grouped writes protect in-memory block changes. Inventory, dropped entities and block saves do not form a single crash-safe transaction.
+**Scope.** Phase 15.6 expands tree shapes, grass and moss scatter and fertilization targets. Unloaded neighboring chunks are excluded from irrigation and indirect skylight searches. Not every fertilizable block or biome-specific growth feature is implemented. Grouped writes protect in-memory block changes. Inventory, dropped entities and block saves do not form a single crash-safe transaction.
 
 #### Phase 14.10 — Spawn egg and aquatic bucket custom entity NBT
 

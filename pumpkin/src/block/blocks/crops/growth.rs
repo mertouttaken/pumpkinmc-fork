@@ -14,6 +14,7 @@ use rand::Rng;
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) struct Growth {
+    origin: BlockPos,
     observed: HashMap<BlockPos, u16>,
     writes: Vec<(BlockPos, u16)>,
     flower: Option<Item>,
@@ -22,6 +23,7 @@ pub(crate) struct Growth {
 impl Growth {
     fn new(at: BlockPos, id: u16) -> Self {
         Self {
+            origin: at,
             observed: HashMap::from([(at, id)]),
             writes: vec![],
             flower: None,
@@ -41,22 +43,38 @@ impl Growth {
         Some(id)
     }
 
+    async fn air(&mut self, world: &World, at: BlockPos) -> bool {
+        self.read(world, at)
+            .await
+            .and_then(get_state_by_state_id)
+            .is_some_and(|s| s.air)
+    }
+
+    fn double(&mut self, at: BlockPos, plant: Block) {
+        for (pos, half) in [(at, "lower"), (at.up(), "upper")] {
+            self.writes.push((
+                pos,
+                state(&plant, plant.default_state_id, &[("half", half)]),
+            ));
+        }
+    }
+
     pub(super) async fn commit(&self, world: &Arc<World>) -> bool {
+        {
+            let border = world.worldborder.lock().await;
+            if !border.contains_block(&self.origin)
+                || self.writes.iter().any(|(at, _)| !border.contains_block(at))
+            {
+                return false;
+            }
+        }
         world
             .commit_block_group(&self.observed, &self.writes, BlockFlags::NOTIFY_ALL)
             .await
     }
 
     pub(crate) async fn apply(self, world: &Arc<World>, pos: BlockPos) -> bool {
-        {
-            let border = world.worldborder.lock().await;
-            if !border.contains_block(&pos)
-                || self.writes.iter().any(|(at, _)| !border.contains_block(at))
-            {
-                return false;
-            }
-        }
-        if !self.commit(world).await {
+        if self.origin != pos || !self.commit(world).await {
             return false;
         }
         if let Some(item) = self.flower
@@ -86,7 +104,8 @@ pub(crate) async fn bone_meal(
     let mut plan = Growth::new(p, id);
     let name = b.name;
     if FARMLAND_CROPS.contains(&name)
-        || SAPLINGS.contains(&name)
+        || (SAPLINGS.contains(&name)
+            && !(name == "mangrove_propagule" && prop(&b, id, "hanging") == "true"))
         || matches!(
             name,
             "sweet_berry_bush" | "bamboo" | "bamboo_sapling" | "kelp" | "kelp_plant"
@@ -132,40 +151,29 @@ pub(crate) async fn bone_meal(
             let next = state(&b, id, &[("age", &(age + step).min(max).to_string())]);
             plan.writes.push((p, next));
         }
-        "grass_block" | "moss_block" => {
-            if !get_state_by_state_id(plan.read(world, p.up()).await?)?.air {
+        "grass_block" | "moss_block" | "pale_moss_block" | "crimson_nylium" | "warped_nylium" => {
+            ground::scatter(&mut plan, world, p, &b).await?;
+        }
+        "azalea" | "flowering_azalea" => {
+            use pumpkin_data::tag::Tagable;
+            let soil = Block::from_state_id(plan.read(world, p.down()).await?)?;
+            if soil.is_tagged_with("minecraft:azalea_grows_on") != Some(true) {
                 return None;
             }
-            for i in 0..36 {
-                let delta = || rand::thread_rng().gen_range(-4..=4);
-                let base = if i == 0 {
-                    p
-                } else {
-                    p.offset(Vector3::new(delta(), 0, delta()))
-                };
-                let at = base.up();
-                if plan.observed.contains_key(&base) && i != 0 {
-                    continue;
-                }
-                if plan
-                    .read(world, base)
-                    .await
-                    .and_then(Block::from_state_id)
-                    .is_some_and(|v| v.id == b.id)
-                    && plan
-                        .read(world, at)
-                        .await
-                        .and_then(get_state_by_state_id)
-                        .is_some_and(|s| s.air)
-                {
-                    let plant = match rand::thread_rng().gen_range(0..10) {
-                        0 => Block::POPPY,
-                        1 => Block::DANDELION,
-                        _ => Block::SHORT_GRASS,
-                    };
-                    plan.writes.push((at, plant.default_state_id));
-                }
+            if rand::thread_rng().gen_bool(0.45) {
+                return tree(world, &b, p, id).await;
             }
+        }
+        "mangrove_propagule" if prop(&b, id, "hanging") == "true" => {
+            if Block::from_state_id(plan.read(world, p.up()).await?)?.name != "mangrove_leaves" {
+                return None;
+            }
+            let age = prop(&b, id, "age").parse::<u8>().ok()?;
+            if age >= 4 {
+                return None;
+            }
+            plan.writes
+                .push((p, state(&b, id, &[("age", &(age + 1).to_string())])));
         }
         "short_grass" | "fern" => {
             if !get_state_by_state_id(plan.read(world, p.up()).await?)?.air {
@@ -176,10 +184,7 @@ pub(crate) async fn bone_meal(
             } else {
                 Block::TALL_GRASS
             };
-            for (at, half) in [(p, "lower"), (p.up(), "upper")] {
-                plan.writes
-                    .push((at, state(&plant, plant.default_state_id, &[("half", half)])));
-            }
+            plan.double(p, plant);
         }
         "sunflower" | "rose_bush" | "lilac" | "peony" => {
             let other = if prop(&b, id, "half") == "upper" {
@@ -282,7 +287,7 @@ pub(crate) async fn bone_meal(
                 ),
             ));
         }
-        _ => return None,
+        _ => extra::fertilize(&mut plan, world, p, &b, id).await?,
     }
     Some(plan)
 }
@@ -302,77 +307,7 @@ pub(super) fn bamboo_state(height: i32) -> u16 {
     )
 }
 
-pub(super) async fn tree(world: &World, b: &Block, p: BlockPos, id: u16) -> Option<Growth> {
-    let wood = b.name.strip_suffix("_sapling")?;
-    let log = Block::from_registry_key(&format!("{wood}_log"))?;
-    let leaves = Block::from_registry_key(&format!("{wood}_leaves"))?;
-    let wide = matches!(wood, "dark_oak" | "pale_oak");
-    let width = if wide { 2 } else { 1 };
-    let mut plan = Growth::new(p, id);
-    let mut origin = None;
-    'corners: for (dx, dz) in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
-        let corner = p.offset(Vector3::new(dx, 0, dz));
-        for x in 0..width {
-            for z in 0..width {
-                let at = corner.offset(Vector3::new(x, 0, z));
-                if !plan
-                    .read(world, at)
-                    .await
-                    .and_then(Block::from_state_id)
-                    .is_some_and(|v| v.id == b.id)
-                {
-                    continue 'corners;
-                }
-            }
-        }
-        origin = Some(corner);
-        break;
-    }
-    let base = origin?;
-    let height = rand::thread_rng().gen_range(4..=6);
-    for x in 0..width {
-        for z in 0..width {
-            let root = base.offset(Vector3::new(x, 0, z));
-            plan.read(world, root.down()).await?;
-            if !can_crop_survive(world, b.name, &root).await {
-                return None;
-            }
-            for y in 0..height {
-                let at = root.offset(Vector3::new(0, y, 0));
-                if y > 0 && !get_state_by_state_id(plan.read(world, at).await?)?.air {
-                    return None;
-                }
-                plan.writes.push((at, log.default_state_id));
-            }
-        }
-    }
-    for y in height - 2..=height + 1 {
-        let radius: i32 = if y < height { 2 } else { 1 };
-        for x in -radius..width + radius {
-            for z in -radius..width + radius {
-                let horizontal =
-                    (x - x.clamp(0, width - 1)).abs() + (z - z.clamp(0, width - 1)).abs();
-                if (horizontal == 0 && y < height) || (y == height + 1 && horizontal > 1) {
-                    continue;
-                }
-                let at = base.offset(Vector3::new(x, y, z));
-                if !get_state_by_state_id(plan.read(world, at).await?)?.air {
-                    if horizontal == 0 && y == height {
-                        return None;
-                    }
-                    continue;
-                }
-                let distance = horizontal + (y - height + 1).max(0);
-                plan.writes.push((
-                    at,
-                    state(
-                        &leaves,
-                        leaves.default_state_id,
-                        &[("distance", &distance.to_string())],
-                    ),
-                ));
-            }
-        }
-    }
-    Some(plan)
-}
+mod extra;
+mod ground;
+mod trees;
+pub(super) use trees::tree;
