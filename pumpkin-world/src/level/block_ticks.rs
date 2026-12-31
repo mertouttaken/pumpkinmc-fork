@@ -64,13 +64,24 @@ impl BlockTicks {
             let mut matches = index.range((key, 0)..=(key, u64::MAX));
             // Keep the oldest insertion, even when a later duplicate is due sooner.
             let keep = delay.is_some() && matches.next().is_some();
-            let remove: Vec<_> = matches.map(|(&(_, seq), &due)| (due, seq)).collect();
-            for (due, seq) in remove {
-                index.remove(&(key, seq));
-                self.due.remove(&(due, seq));
-            }
-            if index.is_empty() {
-                self.chunks.remove(&coord);
+            let first = matches.next().map(|(&(_, seq), &due)| (due, seq));
+            if let Some((first_due, first_seq)) = first {
+                let second = matches.next().map(|(&(_, seq), &due)| (due, seq));
+                if let Some((second_due, second_seq)) = second {
+                    let mut remove = vec![(first_due, first_seq), (second_due, second_seq)];
+                    remove.extend(matches.map(|(&(_, seq), &due)| (due, seq)));
+                    for (due, seq) in remove {
+                        index.remove(&(key, seq));
+                        self.due.remove(&(due, seq));
+                    }
+                } else {
+                    drop(matches);
+                    index.remove(&(key, first_seq));
+                    self.due.remove(&(first_due, first_seq));
+                }
+                if index.is_empty() {
+                    self.chunks.remove(&coord);
+                }
             }
             if keep {
                 return;
@@ -89,22 +100,50 @@ impl BlockTicks {
     pub(super) fn advance(&mut self) -> Vec<ScheduledTick> {
         self.now += 1;
         let mut ready = Vec::new();
+        let mut sorted = true;
+        let mut prev_priority: Option<TickPriority> = None;
         while self
             .due
             .first_key_value()
             .is_some_and(|(&(due, _), _)| due <= self.now)
         {
-            let ((_, seq), mut tick) = self.due.pop_first().unwrap();
+            let ((_, mut seq), mut tick) = self.due.pop_first().unwrap();
             let coord = chunk(tick.block_pos);
-            let index = self.chunks.get_mut(&coord).unwrap();
-            index.remove(&(target(tick.block_pos, tick.target_block_id), seq));
-            if index.is_empty() {
-                self.chunks.remove(&coord);
+            let std::collections::hash_map::Entry::Occupied(mut entry) = self.chunks.entry(coord)
+            else {
+                unreachable!("due tick missing from chunk index");
+            };
+            let index = entry.get_mut();
+            loop {
+                index.remove(&(target(tick.block_pos, tick.target_block_id), seq));
+                if let Some(prev) = prev_priority
+                    && tick.priority < prev
+                {
+                    sorted = false;
+                }
+                prev_priority = Some(tick.priority);
+                tick.delay = 0;
+                ready.push(tick);
+                let next_same_chunk =
+                    self.due
+                        .first_key_value()
+                        .is_some_and(|(&(next_due, _), next_tick)| {
+                            next_due <= self.now && chunk(next_tick.block_pos) == coord
+                        });
+                if !next_same_chunk {
+                    break;
+                }
+                let ((_, next_seq), next_tick) = self.due.pop_first().unwrap();
+                seq = next_seq;
+                tick = next_tick;
             }
-            tick.delay = 0;
-            ready.push(tick);
+            if index.is_empty() {
+                entry.remove();
+            }
         }
-        ready.sort_by_key(|tick| tick.priority);
+        if !sorted {
+            ready.sort_by_key(|tick| tick.priority);
+        }
         ready
     }
 

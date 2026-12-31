@@ -439,6 +439,12 @@ impl World {
                 let key = pumpkin_util::math::vector2::Vector2::new(cx, cz);
                 let chunk = self.level.try_get_chunk(key)?.value().clone();
                 let guard = chunk.read().await;
+                if matches!(
+                    guard.blocks,
+                    pumpkin_world::chunk::ChunkBlocks::Homogeneous(0)
+                ) {
+                    continue;
+                }
                 let x0 = min_x.max(cx * 16);
                 let x1 = max_x.min(cx * 16 + 16);
                 let z0 = min_z.max(cz * 16);
@@ -490,6 +496,14 @@ impl World {
         point: Vector3<f64>,
         source: MobSource,
     ) -> bool {
+        if kind.resource_name == "phantom"
+            || (hostile(kind.resource_name) && self.current_difficulty() == Difficulty::Peaceful)
+        {
+            return false;
+        }
+        if matches!(source, MobSource::Natural { limit: 0, .. }) {
+            return false;
+        }
         let allow_water = kind == EntityType::IRON_GOLEM
             || matches!(
                 source,
@@ -502,14 +516,6 @@ impl World {
         let Some(bounds) = self.spawn_space(kind, point, allow_water).await else {
             return false;
         };
-        if kind.resource_name == "phantom"
-            || (hostile(kind.resource_name) && self.current_difficulty() == Difficulty::Peaceful)
-        {
-            return false;
-        }
-        if matches!(source, MobSource::Natural { limit: 0, .. }) {
-            return false;
-        }
         let cfg = &pumpkin_config::advanced_config().spawner;
         let candidate = mob::from_type(kind, point, self).await;
         let Some(m) = candidate.mob() else {
@@ -695,38 +701,50 @@ impl World {
             }
             ready.push((pos, s.kind.clone()));
         }
+        let difficulty = self.current_difficulty();
+        let ready: Vec<_> = ready
+            .into_iter()
+            .filter_map(|(pos, name)| {
+                let kind = mob_kind(&name)?;
+                let is_hostile = hostile(&name);
+                if is_hostile && difficulty == Difficulty::Peaceful {
+                    return None;
+                }
+                Some((pos, name, kind, is_hostile))
+            })
+            .collect();
         if ready.is_empty() {
             return;
         }
-        // Snapshot live mob positions once per tick across all ready spawners.
-        let mut live_mobs: Vec<(EntityType, pumpkin_util::math::vector3::Vector3<f64>)> = self
-            .entities
-            .read()
-            .await
-            .values()
-            .filter(|e| live_mob(e.as_ref()))
-            .map(|e| {
-                let ent = e.get_entity();
-                (ent.entity_type, ent.pos.load())
-            })
-            .collect();
-        let difficulty = self.current_difficulty();
+        let mut kinds = Vec::new();
+        for &(_, _, kind, _) in &ready {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        // Snapshot live mob positions only for the species present in ready spawners.
+        // Cross-species collision checks still inspect all live mobs in spawn_checked_mob.
+        let mut live_mobs: Vec<(EntityType, pumpkin_util::math::vector3::Vector3<f64>)> = {
+            let entities = self.entities.read().await;
+            let mut mobs = Vec::new();
+            for &kind in &kinds {
+                for e in entities.of_type(kind) {
+                    if live_mob(e.as_ref()) {
+                        mobs.push((kind, e.get_entity().pos.load()));
+                    }
+                }
+            }
+            mobs
+        };
         let ignore_light = pumpkin_config::advanced_config()
             .entities
             .spawner_ignore_light_level;
-        for (pos, name) in ready {
+        for (pos, name, kind, hostile) in ready {
             if !crate::entity::ai::path::loaded_state(self, pos)
                 .await
                 .and_then(pumpkin_data::block::Block::from_state_id)
                 .is_some_and(|b| b.name == "spawner")
             {
-                continue;
-            }
-            let Some(kind) = mob_kind(&name) else {
-                continue;
-            };
-            let hostile = hostile(&name);
-            if hostile && difficulty == Difficulty::Peaceful {
                 continue;
             }
             let center = pos.0.to_f64().add_raw(0.5, 0.5, 0.5);
@@ -878,12 +896,11 @@ impl World {
             ))
             .min(8) as i32
             * 16;
-        let players: Vec<_> = players.iter().filter(|p| active_player(p)).collect();
-        if range == 0 || players.is_empty() {
+        if range == 0 {
             return;
         }
-        let moon = self.moon_brightness().await;
-        for (category, enabled, interval, limit) in [
+        let difficulty = self.current_difficulty();
+        let categories = [
             (
                 SpawnCategory::Animals,
                 perf.spawn_animals,
@@ -914,13 +931,29 @@ impl World {
                 cfg.ticks_per.ambient_spawns,
                 cfg.spawn_limits.ambient,
             ),
-        ] {
+        ];
+        if !categories
+            .iter()
+            .any(|&(category, enabled, interval, limit)| {
+                enabled
+                    && interval > 0
+                    && limit > 0
+                    && tick % i64::from(interval) == 0
+                    && !(category == SpawnCategory::Monsters && difficulty == Difficulty::Peaceful)
+            })
+        {
+            return;
+        }
+        let players: Vec<_> = players.iter().filter(|p| active_player(p)).collect();
+        if players.is_empty() {
+            return;
+        }
+        let mut moon: Option<f32> = None;
+        for (category, enabled, interval, limit) in categories {
             if !enabled || interval == 0 || limit == 0 || tick % i64::from(interval) != 0 {
                 continue;
             }
-            if category == SpawnCategory::Monsters
-                && self.current_difficulty() == Difficulty::Peaceful
-            {
+            if category == SpawnCategory::Monsters && difficulty == Difficulty::Peaceful {
                 continue;
             }
             if entities
@@ -970,32 +1003,46 @@ impl World {
                 let water_y = {
                     let guard = chunk.read().await;
                     let mut hit = None;
-                    for y in (min_y..=max_y.min(63)).rev() {
-                        let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                            Vector3::new(rx, y, rz),
-                        );
-                        let Some(id) = guard.blocks.get_block(rel) else {
-                            continue;
-                        };
-                        if pumpkin_world::block::registry::get_block_id_by_state_id(id)
-                            == Some(pumpkin_data::block::Block::WATER.id)
-                        {
-                            let above_ok = y + 1 < 320
-                                && guard
-                                    .blocks
-                                    .get_block(
-                                        pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                                            Vector3::new(rx, y + 1, rz),
-                                        ),
-                                    )
-                                    .is_some_and(|aid| {
-                                        aid == 0
-                                            || pumpkin_world::block::registry::get_block_id_by_state_id(aid)
-                                                == Some(pumpkin_data::block::Block::WATER.id)
-                                    });
-                            if above_ok {
-                                hit = Some(y);
-                                break;
+                    let top = max_y.min(63);
+                    match &guard.blocks {
+                        pumpkin_world::chunk::ChunkBlocks::Homogeneous(id) => {
+                            if min_y <= top
+                                && pumpkin_world::block::registry::get_block_id_by_state_id(*id)
+                                    == Some(pumpkin_data::block::Block::WATER.id)
+                            {
+                                hit = Some(top);
+                            }
+                        }
+                        pumpkin_world::chunk::ChunkBlocks::Subchunks(_) => {
+                            for y in (min_y..=top).rev() {
+                                let rel =
+                                    pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                        Vector3::new(rx, y, rz),
+                                    );
+                                let Some(id) = guard.blocks.get_block(rel) else {
+                                    continue;
+                                };
+                                if pumpkin_world::block::registry::get_block_id_by_state_id(id)
+                                    == Some(pumpkin_data::block::Block::WATER.id)
+                                {
+                                    let above_ok = y + 1 < 320
+                                        && guard
+                                            .blocks
+                                            .get_block(
+                                                pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                                    Vector3::new(rx, y + 1, rz),
+                                                ),
+                                            )
+                                            .is_some_and(|aid| {
+                                                aid == 0
+                                                    || pumpkin_world::block::registry::get_block_id_by_state_id(aid)
+                                                        == Some(pumpkin_data::block::Block::WATER.id)
+                                            });
+                                    if above_ok {
+                                        hit = Some(y);
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
@@ -1045,21 +1092,27 @@ impl World {
                 let cave_y = {
                     let guard = chunk.read().await;
                     let mut hit = None;
-                    for y in (min_y..=max_y.min(62)).rev() {
-                        let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                            Vector3::new(rx, y, rz),
-                        );
-                        if guard.blocks.get_block(rel) != Some(0) {
-                            continue;
-                        }
-                        let above = guard.blocks.get_block(
-                            pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                                Vector3::new(rx, y + 1, rz),
-                            ),
-                        );
-                        if above.is_some_and(is_spawnable_surface) {
-                            hit = Some(y);
-                            break;
+                    if !matches!(
+                        guard.blocks,
+                        pumpkin_world::chunk::ChunkBlocks::Homogeneous(_)
+                    ) {
+                        for y in (min_y..=max_y.min(62)).rev() {
+                            let rel =
+                                pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                    Vector3::new(rx, y, rz),
+                                );
+                            if guard.blocks.get_block(rel) != Some(0) {
+                                continue;
+                            }
+                            let above = guard.blocks.get_block(
+                                pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
+                                    Vector3::new(rx, y + 1, rz),
+                                ),
+                            );
+                            if above.is_some_and(is_spawnable_surface) {
+                                hit = Some(y);
+                                break;
+                            }
                         }
                     }
                     hit
@@ -1106,55 +1159,113 @@ impl World {
             let passive = category == SpawnCategory::Animals;
             let candidates = {
                 let guard = chunk.read().await;
-                let mut sky_blocked = false;
-                for y in (max_y + 1..320).rev() {
-                    let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                        Vector3::new(rx, y, rz),
-                    );
-                    if let Some(id) = guard.blocks.get_block(rel)
-                        && id != 0
-                        && (pumpkin_world::block::registry::get_opacity_by_state_id(id) > 0
-                            || (pumpkin_world::block::registry::get_face_occlusion_by_state_id(id)
-                                & (pumpkin_world::block::registry::LIGHT_FACE_POS_Y
+                if matches!(
+                    guard.blocks,
+                    pumpkin_world::chunk::ChunkBlocks::Homogeneous(_)
+                ) {
+                    Vec::new()
+                } else {
+                    let blocks_sky = |id: u16| {
+                        id != 0
+                            && (pumpkin_world::block::registry::get_opacity_by_state_id(id) > 0
+                                || (pumpkin_world::block::registry::get_face_occlusion_by_state_id(
+                                    id,
+                                ) & (pumpkin_world::block::registry::LIGHT_FACE_POS_Y
                                     | pumpkin_world::block::registry::LIGHT_FACE_NEG_Y))
-                                != 0)
-                    {
-                        sky_blocked = true;
-                        break;
-                    }
-                }
-                let mut air = 0u8;
-                let mut found = Vec::new();
-                for y in (min_y..=max_y).rev() {
-                    let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
-                        Vector3::new(rx, y, rz),
-                    );
-                    let Some(id) = guard.blocks.get_block(rel) else {
-                        break;
+                                    != 0)
                     };
-                    if id == 0 {
-                        air = air.saturating_add(1);
-                        continue;
+                    let col_offset = (rz as usize) * 16 + (rx as usize);
+                    let mut sky_blocked = false;
+                    let sky_min = max_y + 1;
+                    let mut y = 319i32;
+                    while y >= sky_min {
+                        let abs_y = pumpkin_world::coordinates::Height::from(y).get_absolute();
+                        let sec = usize::from(abs_y >> 4);
+                        let local_top = usize::from(abs_y & 15);
+                        let sec_bottom = (y - local_top as i32).max(sky_min);
+                        if sec < pumpkin_world::chunk::SUBCHUNKS_COUNT {
+                            match guard.blocks.subchunk(sec) {
+                                pumpkin_world::chunk::SubchunkRef::Homogeneous(id) => {
+                                    if blocks_sky(id) {
+                                        sky_blocked = true;
+                                        break;
+                                    }
+                                }
+                                pumpkin_world::chunk::SubchunkRef::Heterogeneous(blocks) => {
+                                    let count = (y - sec_bottom) as usize;
+                                    for step in 0..=count {
+                                        let ly = local_top - step;
+                                        let id = blocks
+                                            [ly * pumpkin_world::chunk::CHUNK_AREA + col_offset];
+                                        if blocks_sky(id) {
+                                            sky_blocked = true;
+                                            break;
+                                        }
+                                    }
+                                    if sky_blocked {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        y = sec_bottom - 1;
                     }
-                    let open_sky = !sky_blocked;
-                    if pumpkin_world::block::registry::get_opacity_by_state_id(id) > 0
-                        || (pumpkin_world::block::registry::get_face_occlusion_by_state_id(id)
-                            & (pumpkin_world::block::registry::LIGHT_FACE_POS_Y
-                                | pumpkin_world::block::registry::LIGHT_FACE_NEG_Y))
-                            != 0
-                    {
-                        sky_blocked = true;
+                    let mut air = 0u8;
+                    let mut found = Vec::new();
+                    let mut y = max_y;
+                    while y >= min_y {
+                        let abs_y = pumpkin_world::coordinates::Height::from(y).get_absolute();
+                        let sec = usize::from(abs_y >> 4);
+                        if sec >= pumpkin_world::chunk::SUBCHUNKS_COUNT {
+                            break;
+                        }
+                        let local_top = usize::from(abs_y & 15);
+                        let sec_bottom = (y - local_top as i32).max(min_y);
+                        match guard.blocks.subchunk(sec) {
+                            pumpkin_world::chunk::SubchunkRef::Homogeneous(0) => {
+                                let len = (y - sec_bottom + 1) as u8;
+                                air = air.saturating_add(len);
+                            }
+                            pumpkin_world::chunk::SubchunkRef::Homogeneous(id) => {
+                                let open_sky = !sky_blocked;
+                                if blocks_sky(id) {
+                                    sky_blocked = true;
+                                }
+                                if air >= 2 && is_spawnable_surface(id) {
+                                    found.push((y, id, open_sky));
+                                }
+                                air = 0;
+                            }
+                            pumpkin_world::chunk::SubchunkRef::Heterogeneous(blocks) => {
+                                let count = (y - sec_bottom) as usize;
+                                for step in 0..=count {
+                                    let cur_y = y - step as i32;
+                                    let ly = local_top - step;
+                                    let id =
+                                        blocks[ly * pumpkin_world::chunk::CHUNK_AREA + col_offset];
+                                    if id == 0 {
+                                        air = air.saturating_add(1);
+                                        continue;
+                                    }
+                                    let open_sky = !sky_blocked;
+                                    if blocks_sky(id) {
+                                        sky_blocked = true;
+                                    }
+                                    if air < 2 {
+                                        air = 0;
+                                        continue;
+                                    }
+                                    air = 0;
+                                    if is_spawnable_surface(id) {
+                                        found.push((cur_y, id, open_sky));
+                                    }
+                                }
+                            }
+                        }
+                        y = sec_bottom - 1;
                     }
-                    if air < 2 {
-                        air = 0;
-                        continue;
-                    }
-                    air = 0;
-                    if is_spawnable_surface(id) {
-                        found.push((y, id, open_sky));
-                    }
+                    found
                 }
-                found
             };
             for (y, floor_id, open_sky) in candidates {
                 let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(floor_id)
@@ -1184,7 +1295,15 @@ impl World {
                 let species = if passive {
                     pick_passive_species(biome, block.name)
                 } else {
-                    pick_hostile_species(biome, spawn_cell.0.y, open_sky, moon)
+                    let brightness = match moon {
+                        Some(v) => v,
+                        None => {
+                            let v = self.moon_brightness().await;
+                            moon = Some(v);
+                            v
+                        }
+                    };
+                    pick_hostile_species(biome, spawn_cell.0.y, open_sky, brightness)
                 };
                 let Some(species) = species else {
                     continue;
