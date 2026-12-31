@@ -299,23 +299,20 @@ impl Entity {
 
         // Broadcast the update packet.
         // TODO: Do caching to only send the packet when needed.
+        if self.entity_type != EntityType::PLAYER && !self.has_viewers() {
+            return;
+        }
         let yaw = (yaw * 256.0 / 360.0).rem_euclid(256.0);
         let pitch = (pitch * 256.0 / 360.0).rem_euclid(256.0);
-        self.tracked(
-            &**self.world.read().await,
-            &CUpdateEntityRot::new(
-                self.entity_id.into(),
-                yaw as u8,
-                pitch as u8,
-                self.on_ground.load(std::sync::atomic::Ordering::Relaxed),
-            ),
-        )
+        self.tracked_self(&CUpdateEntityRot::new(
+            self.entity_id.into(),
+            yaw as u8,
+            pitch as u8,
+            self.on_ground.load(std::sync::atomic::Ordering::Relaxed),
+        ))
         .await;
-        self.tracked(
-            &**self.world.read().await,
-            &CHeadRot::new(self.entity_id.into(), yaw as u8),
-        )
-        .await;
+        self.tracked_self(&CHeadRot::new(self.entity_id.into(), yaw as u8))
+            .await;
     }
 
     pub async fn teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
@@ -329,9 +326,8 @@ impl Entity {
         yaw: f32,
         pitch: f32,
     ) {
-        self.tracked(
-            &**self.world.read().await,
-            &CTeleportEntity::new(
+        if self.entity_type == EntityType::PLAYER || self.has_viewers() {
+            self.tracked_self(&CTeleportEntity::new(
                 self.entity_id.into(),
                 position,
                 delta,
@@ -340,9 +336,9 @@ impl Entity {
                 // TODO
                 &[],
                 self.on_ground.load(std::sync::atomic::Ordering::SeqCst),
-            ),
-        )
-        .await;
+            ))
+            .await;
+        }
         self.set_pos(position);
         self.set_rotation(yaw, pitch);
     }
@@ -486,6 +482,19 @@ impl Entity {
     where
         T: Serialize,
     {
+        if let [single] = meta {
+            let mut buf = Vec::with_capacity(16);
+            let mut serializer = Serializer::new(&mut buf);
+            single.serialize(&mut serializer).unwrap();
+            self.remember(&buf);
+            if self.entity_type != EntityType::PLAYER && !self.has_viewers() {
+                return;
+            }
+            buf.put_u8(255);
+            self.tracked_self(&CSetEntityMetadata::new(self.entity_id.into(), buf))
+                .await;
+            return;
+        }
         let mut buf = Vec::new();
         let mut serializer_buf = Vec::new();
         for meta in meta {

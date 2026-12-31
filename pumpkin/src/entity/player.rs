@@ -1182,9 +1182,16 @@ impl Player {
     }
 
     /// Sends a world's mobs to only this player.
-    // TODO: This should be optimized for larger servers based on the player's current chunk.
     pub async fn send_mobs(self: &Arc<Self>, world: &World) {
-        let entities: Vec<_> = world.entities.read().await.values().cloned().collect();
+        let visibility = super::tracker::JoinVisibility::new(self);
+        let entities: Vec<_> = {
+            let entities = world.entities.read().await;
+            entities
+                .values()
+                .filter(|entity| visibility.visible(entity.get_entity()))
+                .cloned()
+                .collect()
+        };
         for entity in entities {
             super::tracker::watch(entity.as_ref(), self, true).await;
         }

@@ -194,6 +194,8 @@ pub struct World {
     /// Cached serialized `CChunkData` packet payloads keyed by chunk coordinates.
     chunk_packet_cache: std::sync::RwLock<HashMap<Vector2<i32>, (u16, Bytes)>>,
     light_masks: std::sync::Mutex<HashMap<Vector2<i32>, u16>>,
+    pub(crate) tracker_scratch: std::sync::Mutex<crate::entity::tracker::TrackerScratch>,
+    activation_scratch: std::sync::Mutex<crate::entity::tracker::ActivationPlayers>,
     // TODO: entities
 }
 
@@ -299,6 +301,8 @@ impl World {
             unsent_light_chunks: Mutex::new(std::collections::HashSet::new()),
             chunk_packet_cache: std::sync::RwLock::new(HashMap::new()),
             light_masks: Default::default(),
+            tracker_scratch: Default::default(),
+            activation_scratch: Default::default(),
         }
     }
 
@@ -946,11 +950,15 @@ impl World {
             .record_phase(TimingsPhase::NaturalSpawns, t_spawn.elapsed());
 
         let t_ent = Instant::now();
-        let player_positions = crate::entity::tracker::ActivationPlayers::new(player_positions);
+        let activation_guard = crate::entity::tracker::ActivationGuard::take(
+            &self.activation_scratch,
+            &player_positions,
+        );
+        let player_positions = activation_guard.players();
         let detailed = server.timings.detailed_enabled();
         let mut entity_batch: HashMap<&'static str, (u64, u64, u64)> = HashMap::new();
         for entity in entities_to_tick {
-            if !crate::entity::tracker::active(entity.as_ref(), tick, &player_positions) {
+            if !crate::entity::tracker::active(entity.as_ref(), tick, player_positions) {
                 continue;
             }
             let e_start = detailed.then(Instant::now);
@@ -2418,19 +2426,48 @@ impl World {
         true
     }
     pub(crate) async fn publish_spawn(&self, entity: &dyn EntityBase) {
-        let players: Vec<_> = self.players.read().await.values().cloned().collect();
-        for p in players {
-            crate::entity::tracker::watch(
-                entity,
-                &p,
-                entity.get_entity().item_traits.get().is_some()
-                    || entity.get_entity().has_custom_name()
-                    || matches!(
-                        entity.get_entity().entity_type.resource_name,
-                        "command_block_minecart" | "villager"
-                    ),
-            )
-            .await;
+        let e = entity.get_entity();
+        let cfg = &pumpkin_config::advanced_config().entity_tracking_range;
+        let pos = e.pos.load();
+        let chunk_x = pos.x.floor() as i32 >> 4;
+        let chunk_z = pos.z.floor() as i32 >> 4;
+        let enter_dist = f64::from(e.tracking_distance_with(cfg));
+        let replay = e.item_traits.get().is_some()
+            || e.has_custom_name()
+            || matches!(
+                e.entity_type.resource_name,
+                "command_block_minecart" | "villager"
+            );
+
+        let mut inline: [Option<Arc<Player>>; 4] = [None, None, None, None];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<Arc<Player>> = Vec::new();
+        {
+            let players = self.players.read().await;
+            for p in players.values() {
+                if crate::entity::tracker::visible_at_chunk(
+                    e,
+                    p,
+                    pos,
+                    chunk_x,
+                    chunk_z,
+                    enter_dist,
+                    cfg.enabled,
+                ) {
+                    if inline_len < inline.len() {
+                        inline[inline_len] = Some(p.clone());
+                        inline_len += 1;
+                    } else {
+                        overflow.push(p.clone());
+                    }
+                }
+            }
+        }
+        for p in inline.into_iter().take(inline_len).flatten() {
+            crate::entity::tracker::watch(entity, &p, replay).await;
+        }
+        for p in overflow {
+            crate::entity::tracker::watch(entity, &p, replay).await;
         }
     }
     pub async fn remove_entity(&self, entity: &Entity) {
