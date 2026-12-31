@@ -4,6 +4,25 @@ Edit the sections from [features-example.toml](features-example.toml) inside the
 
 For connection limits, packet budgets and live reload, see [PacketGuard](packetguard.md). These settings use a separate `config/packetguard.toml` file.
 
+## Minecart switches
+
+Each key under `[minecarts]` in `config/features.toml` defaults to `true`. Set an individual value to `false` and restart the server to disable that type. For example, `tnt_minecart = false` leaves ordinary TNT and other carts unchanged.
+
+```toml
+[minecarts]
+minecart = true
+chest_minecart = true
+hopper_minecart = true
+furnace_minecart = true
+tnt_minecart = true
+command_block_minecart = true
+spawner_minecart = true
+```
+
+Disabled types cannot be placed, dispensed or admitted to the world. Existing carts stay in the mob save with their cargo and timers paused. **An armed TNT cart resumes its saved countdown when re-enabled.** Back up `pumpkin-mobs-v1.json` before changing a live world. These switches control entity availability. A spawner cart switch does not add a spawning engine or a new item.
+
+Keep `minecart_improvements` at the root of the file for the experimental movement protocol. The separate `[gameplay]` setting `tnt_block_damage = false` allows TNT blasts to damage entities while preserving blocks.
+
 ## Spawners and Mob Limits
 
 `/spawner give Alex zombie 2` gives online player Alex two zombie spawners. Requires OP level 2. Accepts a single player, count `1–2304` and a living mob ID. Mob names are case-insensitive and may include the `minecraft:` prefix. If the inventory has no space, the action is cancelled. The mob type is carried in the 1.21.4 `item_name` component. Placed spawners are persisted in `pumpkin-spawners-v1.json` inside the world folder; include this file in backups.

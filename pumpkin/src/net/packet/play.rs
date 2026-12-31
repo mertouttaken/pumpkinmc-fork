@@ -2361,18 +2361,9 @@ impl Player {
                 container.remove_player(self.entity_id());
             }
             let block = open_containers.get(&id).and_then(|c| c.get_block());
-            let close_box = open_containers.get(&id).and_then(|v| {
-                let b = v.get_block()?;
-                if b.name.ends_with("shulker_box") && v.get_number_of_players() == 0 {
-                    Some((v.get_location()?, b.id))
-                } else {
-                    None
-                }
-            });
-            let trap = open_containers
+            let lid = open_containers
                 .get(&id)
-                .filter(|v| v.get_block().is_some_and(|b| b.name == "trapped_chest"))
-                .and_then(|v| v.get_location());
+                .and_then(|view| Some((view.get_location()?, view.get_block()?, view.second)));
             let temporary = block.is_none()
                 || block.is_some_and(|b| {
                     matches!(
@@ -2399,19 +2390,14 @@ impl Player {
             };
             drop(open_containers);
             self.open_container.store(None);
-            if let Some((pos, b)) = close_box {
-                self.world()
-                    .await
-                    .broadcast_packet_all(&pumpkin_protocol::client::play::CBlockAction::new(
-                        pos,
-                        1,
-                        0,
-                        i32::from(b).into(),
-                    ))
-                    .await;
-            }
-            if let Some(pos) = trap {
-                self.world().await.update_neighbors(&pos, None).await;
+            if let Some((first, b, second)) = lid {
+                let world = self.world().await;
+                world.sync_storage_lid(first, &b, second, false).await;
+                if b.name == "trapped_chest" {
+                    for at in [Some(first), second].into_iter().flatten() {
+                        world.update_neighbors(&at, None).await;
+                    }
+                }
             }
             if let Some(view) = view {
                 for stack in Self::returnable_inputs(&view).await {
@@ -2492,10 +2478,10 @@ impl Player {
         let adjusted_yaw = (self.living_entity.entity.yaw.load() % 360.0 + 360.0) % 360.0; // Normalize yaw to [0, 360)
 
         match adjusted_yaw {
-            0.0..=45.0 | 315.0..=360.0 => HorizontalFacing::South,
-            45.0..=135.0 => HorizontalFacing::West,
-            135.0..=225.0 => HorizontalFacing::North,
-            225.0..=315.0 => HorizontalFacing::East,
+            0.0..45.0 | 315.0..360.0 => HorizontalFacing::South,
+            45.0..135.0 => HorizontalFacing::West,
+            135.0..225.0 => HorizontalFacing::North,
+            225.0..315.0 => HorizontalFacing::East,
             _ => HorizontalFacing::South, // Default case, should not occur
         }
     }
@@ -2623,8 +2609,13 @@ impl Player {
             &block,
             new_state,
             final_block_pos,
-            dir,
-            *face,
+            crate::block::fixtures::PlacementDirection {
+                look: dir,
+                face: *face,
+                yaw: entity.yaw.load(),
+                pitch: entity.pitch.load(),
+                hit_y: use_item_on.cursor_pos.y,
+            },
         )
         .await
         else {

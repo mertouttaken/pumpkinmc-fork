@@ -188,7 +188,7 @@ pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
     }
     if !p
         .client
-        .spawn_bundle(e.spawn_frames(t.get_living_entity().is_some()).await)
+        .spawn_bundle(e.spawn_frames(t.get_living_entity()).await)
         .await
     {
         e.forget_viewer(p.client.id);

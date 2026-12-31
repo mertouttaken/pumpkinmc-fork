@@ -90,6 +90,7 @@ pub fn advanced_config() -> &'static AdvancedConfiguration {
 pub struct AdvancedConfiguration {
     /// Enable the 1.21.4 experimental minecart interpolation protocol.
     pub minecart_improvements: bool,
+    pub minecarts: MinecartConfig,
     pub spawn_limits: SpawnLimits,
     pub spawner: SpawnerSettings,
     pub chunk_mob_limits: ChunkMobLimits,
@@ -879,6 +880,47 @@ impl Default for SurvivalConfig {
             totem_of_undying_enabled: true,
             vanilla_armor_formula: true,
             skyblock_heavy_core_breeze_chance: 0.075,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct MinecartConfig {
+    pub minecart: bool,
+    pub chest_minecart: bool,
+    pub hopper_minecart: bool,
+    pub furnace_minecart: bool,
+    pub tnt_minecart: bool,
+    pub command_block_minecart: bool,
+    pub spawner_minecart: bool,
+}
+
+impl Default for MinecartConfig {
+    fn default() -> Self {
+        Self {
+            minecart: true,
+            chest_minecart: true,
+            hopper_minecart: true,
+            furnace_minecart: true,
+            tnt_minecart: true,
+            command_block_minecart: true,
+            spawner_minecart: true,
+        }
+    }
+}
+
+impl MinecartConfig {
+    pub fn enabled(&self, name: &str) -> bool {
+        match name {
+            "minecart" => self.minecart,
+            "chest_minecart" => self.chest_minecart,
+            "hopper_minecart" => self.hopper_minecart,
+            "furnace_minecart" => self.furnace_minecart,
+            "tnt_minecart" => self.tnt_minecart,
+            "command_block_minecart" => self.command_block_minecart,
+            "spawner_minecart" => self.spawner_minecart,
+            _ => true,
         }
     }
 }

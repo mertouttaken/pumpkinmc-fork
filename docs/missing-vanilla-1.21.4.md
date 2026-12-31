@@ -11,6 +11,20 @@ This working backlog covers missing and partial Minecraft Java Edition **1.21.4*
 
 The separate local report `missing-enchantments-1.21.4.md` describes the original enchanting and repair backlog.
 
+### Skyblock follow-up after 16.2
+
+| Area | Implemented behavior | Owner gameplay checks pending |
+|---|---|---|
+| Dolphin’s Grace | Every 10 ticks, a submerged sprinting player within 10 blocks of a living AI-enabled dolphin can receive 100 ticks. Java applies the swimming drag change. | Enter and leave range, stop swimming and compare waterlogged cells. The server uses submerged sprinting as its swimming approximation. |
+| Pufferfish | Successful consumption applies Nausea I and Hunger III for 15 seconds and Poison II for 60 seconds. | Cancel eating, consume once, then clear with milk. |
+| Health Boost | Adds four maximum health points per level. Regeneration, food and instant healing honor the cap. Expiration and clearing clamp excess health. | Compare stronger and weaker applications, totem saves, milk and natural expiry. |
+| Chest minecart | Existing 27-slot storage, drops and saves now support fill-dependent drag and block hopper transfers. The move event runs before commit and the cart and slots are revalidated. | Compare empty and full coasting, push and pull, two viewers, cancelled moves and destruction during transfer. |
+| TNT minecart | Powered activator rails start an 80-tick fuse. Fire and explosions can shorten ignition. Flaming projectiles and fast impacts can detonate the cart. Blasts use the explosion event, power cap and TNT block damage setting and protect rails and supports. | Check chain reactions, cancellation, saved fuses and disabled carts. Off-rail fall physics and exact client fuse animation on late tracking remain outside this change. |
+| Directional placement | All three anvil stages turn clockwise from horizontal player facing. Stairs, slabs and trapdoors use hit height. Pillars use the clicked axis. Dispensers, droppers, barrels and observers account for pitch. | Try all four headings, side clicks above and below the midpoint, floor and ceiling placement and anvil wear. Automatic stair corners and conversion to wall-mounted sign variants remain separate work. |
+| Container lids | Both chest halves receive viewer counts on opening and closing. Trapped chests update both redstone positions. Personal ender inventories share a lid at the same position. | Open either half, open with two players, disconnect, close the last viewer, then break one half during use. |
+| Cart availability | [Seven independent switches](settings-1.21.4.md#minecart-switches) default to enabled. Disabled records remain dormant across saves. | Disable a loaded cart, save twice and re-enable. Verify inventory and timer continuity. |
+
+
 ---
 
 ## Delivery plan

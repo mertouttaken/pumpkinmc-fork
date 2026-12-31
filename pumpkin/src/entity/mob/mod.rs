@@ -250,14 +250,19 @@ impl EntityBase for MobEntity {
                 }
                 e.duration != 0
             });
+            let lost_boost = !effects.contains_key(&pumpkin_data::entity::EffectType::HealthBoost)
+                && living.health_bonus.load() > 0.;
+            if lost_boost {
+                living.health_bonus.store(0.);
+            }
             living.has_effects.store(!effects.is_empty(), Relaxed);
             drop(effects);
-            if change != 0. {
+            if lost_boost {
+                living.sync_max_health().await;
+            }
+            if change != 0. || (lost_boost && living.health.load() > living.max_health()) {
                 living
-                    .set_health(
-                        (living.health.load() + change)
-                            .clamp(1., living.entity.entity_type.max_health.unwrap_or(20.)),
-                    )
+                    .set_health((living.health.load() + change).clamp(1., living.max_health()))
                     .await;
             }
         }
@@ -299,7 +304,7 @@ impl EntityBase for MobEntity {
         if living.entity.entity_type == EntityType::BEE && self.bee_step().await {
             return;
         }
-        if self.ride_tick().await {
+        if self.ride_tick(server).await {
             return;
         }
         let mut goals = self.goals.lock().await;
@@ -542,6 +547,34 @@ impl MobEntity {
     ) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         let living = &self.living_entity;
+        if living.entity.entity_type == EntityType::TNT_MINECART
+            && amount > 0.
+            && living.health.load() > 0.
+        {
+            use pumpkin_data::damage::DamageType as D;
+            let ride = self.ride.lock().await;
+            if ride.tnt_fuse.is_some() {
+                return false;
+            }
+            let fast = ride.velocity.0.hypot(ride.velocity.1) >= 0.1;
+            drop(ride);
+            if matches!(
+                kind,
+                D::IN_FIRE
+                    | D::ON_FIRE
+                    | D::LAVA
+                    | D::CAMPFIRE
+                    | D::HOT_FLOOR
+                    | D::EXPLOSION
+                    | D::PLAYER_EXPLOSION
+                    | D::LIGHTNING_BOLT
+            ) || (fast && amount >= living.health.load())
+            {
+                let short = rand::random::<u32>() % 20 + rand::random::<u32>() % 20;
+                self.prime_cart(short).await;
+                return true;
+            }
+        }
         if living.entity.entity_type == EntityType::END_CRYSTAL {
             return amount > 0. && living.health.swap(0.) > 0.;
         }

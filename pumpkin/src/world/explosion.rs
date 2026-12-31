@@ -16,14 +16,26 @@ use crate::entity::{
 use pumpkin_data::{damage::DamageType, entity::EntityType};
 use pumpkin_util::GameMode;
 
+async fn rail_at(world: &World, pos: BlockPos) -> bool {
+    crate::entity::ai::path::loaded_state(world, pos)
+        .await
+        .and_then(pumpkin_data::block::Block::from_state_id)
+        .is_some_and(|b| b.name.ends_with("rail"))
+}
+
 pub struct Explosion {
     power: f32,
     pos: Vector3<f64>,
+    pub(super) protect_rails: bool,
 }
 impl Explosion {
     #[must_use]
     pub fn new(power: f32, pos: Vector3<f64>) -> Self {
-        Self { power, pos }
+        Self {
+            power,
+            pos,
+            protect_rails: false,
+        }
     }
     pub(super) async fn damage_entities(
         &self,
@@ -173,6 +185,7 @@ impl Explosion {
 
     async fn get_blocks_to_destroy(&self, world: &World) -> Vec<BlockPos> {
         let mut set = HashSet::new();
+        let mut protected = HashSet::new();
         let mut cell_resistance: std::collections::HashMap<BlockPos, Option<f32>> =
             std::collections::HashMap::new();
         let mut state_resistance: std::collections::HashMap<u16, f32> =
@@ -208,31 +221,40 @@ impl Explosion {
                             let cached = if let Some(&val) = cell_resistance.get(&block_pos) {
                                 val
                             } else {
-                                let loaded =
-                                    crate::entity::ai::path::loaded_state(world, block_pos)
-                                        .await
-                                        .and_then(|state_id| {
-                                            let res = *state_resistance
-                                                .entry(state_id)
-                                                .or_insert_with(|| {
-                                                    let Some(block) =
-                                                        pumpkin_data::block::Block::from_state_id(
-                                                            state_id,
-                                                        )
-                                                    else {
-                                                        return 0.0;
-                                                    };
-                                                    if contains_water(&block, state_id) {
-                                                        block.blast_resistance.max(
-                                                            pumpkin_data::block::Block::WATER
-                                                                .blast_resistance,
-                                                        )
-                                                    } else {
-                                                        block.blast_resistance
-                                                    }
-                                                });
-                                            Some(res)
+                                let state =
+                                    crate::entity::ai::path::loaded_state(world, block_pos).await;
+                                let loaded = state.map(|state_id| {
+                                    let res =
+                                        *state_resistance.entry(state_id).or_insert_with(|| {
+                                            let Some(block) =
+                                                pumpkin_data::block::Block::from_state_id(state_id)
+                                            else {
+                                                return 0.0;
+                                            };
+                                            if contains_water(&block, state_id) {
+                                                block.blast_resistance.max(
+                                                    pumpkin_data::block::Block::WATER
+                                                        .blast_resistance,
+                                                )
+                                            } else {
+                                                block.blast_resistance
+                                            }
                                         });
+                                    res
+                                });
+                                // A primed cart blast passes through rails and their supports.
+                                let loaded = if self.protect_rails
+                                    && loaded.is_some()
+                                    && (state
+                                        .and_then(pumpkin_data::block::Block::from_state_id)
+                                        .is_some_and(|b| b.name.ends_with("rail"))
+                                        || rail_at(world, block_pos.up()).await)
+                                {
+                                    protected.insert(block_pos);
+                                    Some(0.)
+                                } else {
+                                    loaded
+                                };
                                 cell_resistance.insert(block_pos, loaded);
                                 loaded
                             };
@@ -259,7 +281,7 @@ impl Explosion {
             }
         }
 
-        set.into_iter().collect()
+        set.into_iter().filter(|p| !protected.contains(p)).collect()
     }
 
     pub async fn explode(&self, server: &Server, world: &Arc<World>, mob_source: bool) {

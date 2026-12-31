@@ -4,6 +4,9 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
+- **Placement and storage:** Derive facing in `block/fixtures.rs` before collision and payment. Keep anvil facing through wear. Send lid actions for both positions after releasing the menu registry writer. Count all ender chest viewers at a position without sharing inventories.
+- **Skyblock effects and carts:** Keep the [minecart switches](docs/settings-1.21.4.md#minecart-switches) independent of the movement protocol. Preserve disabled carts, inventories and paused TNT fuses on every save. Release ride locks before explosions and revalidate hopper transfers after plugin callbacks. Health Boost changes the healing cap and must be cleared on expiry, death, milk and totem use. Gameplay checks remain with the owner.
+
 - **Target:** `master` branch of the Pumpkin fork, targeting **Minecraft Java Edition 1.21.4 (protocol 769)**.
 - **Protocol coverage:** **234 wired, 0 partial, 0 missing** across all 7 protocol phases (122/122 baseline rows coded). Reference docs: [protocol audit](docs/protocol-1.21.4.md), [packet phases](docs/packet-phases.md), [runtime settings](docs/settings-1.21.4.md).
 - **Phase 15.5 integration:** Preserve both v1 reputation formats, saved boat requests and mob origins. New cures use workstations until their first trade. Keep weighted gossip bounded to visible adult pairs during social hours. Regional librarian and armorer trades are opt-in via `mob_ai.villager_trade_rebalance`. Gameplay checks remain with the owner.

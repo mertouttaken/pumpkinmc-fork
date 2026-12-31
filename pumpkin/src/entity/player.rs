@@ -1414,9 +1414,13 @@ impl Player {
         self.client.close();
     }
 
+    pub(crate) fn max_health(&self) -> f32 {
+        self.living_entity.max_health()
+    }
+
     pub fn can_food_heal(&self) -> bool {
         let health = self.living_entity.health.load();
-        let max_health = 20.0; // TODO
+        let max_health = self.max_health();
         health > 0.0 && health < max_health
     }
 
@@ -1433,7 +1437,9 @@ impl Player {
             return;
         }
         self.living_entity
-            .set_health((self.living_entity.health.load() + additional_health).min(20.0))
+            .set_health(
+                (self.living_entity.health.load() + additional_health).min(self.max_health()),
+            )
             .await;
         self.send_health().await;
     }
@@ -2002,6 +2008,9 @@ impl Player {
     }
 
     pub async fn add_effect(&self, effect: Effect, keep_fading: bool) {
+        if !self.living_entity.try_add_effect(effect.clone()).await {
+            return;
+        }
         let mut flag: i8 = 0;
 
         if effect.ambient {
@@ -2026,7 +2035,9 @@ impl Player {
                 flag,
             ))
             .await;
-        self.living_entity.add_effect(effect).await;
+        if effect.r#type == pumpkin_data::entity::EffectType::HealthBoost {
+            self.sync_player_attributes().await;
+        }
     }
 
     /// Add experience levels to the player.

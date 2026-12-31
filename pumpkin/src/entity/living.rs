@@ -35,6 +35,7 @@ pub struct LivingEntity {
     pub last_damage_taken: AtomicCell<f32>,
     /// The current health level of the entity.
     pub health: AtomicCell<f32>,
+    pub(crate) health_bonus: AtomicCell<f32>,
     pub death_time: AtomicU8,
     pub(super) looting: AtomicU8,
     pub(super) burning: std::sync::atomic::AtomicU16,
@@ -54,6 +55,7 @@ impl LivingEntity {
             time_until_regen: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
             health: AtomicCell::new(health),
+            health_bonus: AtomicCell::new(0.),
             fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             looting: AtomicU8::new(0),
@@ -255,6 +257,28 @@ impl LivingEntity {
         }
     }
     pub async fn add_effect(&self, effect: Effect) {
+        let boost = effect.r#type == EffectType::HealthBoost;
+        if self.try_add_effect(effect).await && boost {
+            self.sync_max_health().await;
+        }
+    }
+
+    pub(crate) fn max_health(&self) -> f32 {
+        (self.entity.entity_type.max_health.unwrap_or(20.) + self.health_bonus.load()).min(1024.)
+    }
+
+    pub(crate) async fn sync_max_health(&self) {
+        use pumpkin_protocol::{client::play::tracking::CAttributes, codec::var_int::VarInt};
+        self.entity
+            .tracked_self(&CAttributes {
+                id: self.entity.entity_id.into(),
+                count: 1.into(),
+                properties: &[(VarInt(18), f64::from(self.max_health()), VarInt(0))],
+            })
+            .await;
+    }
+
+    pub(crate) async fn try_add_effect(&self, effect: Effect) -> bool {
         let mut effects = self.active_effects.lock().await;
         if let Some(old) = effects.get(&effect.r#type)
             && (old.amplifier > effect.amplifier
@@ -262,12 +286,16 @@ impl LivingEntity {
                     && (old.duration < 0
                         || (effect.duration >= 0 && old.duration >= effect.duration))))
         {
-            return;
+            return false;
+        }
+        if effect.r#type == EffectType::HealthBoost {
+            self.health_bonus
+                .store(4. * (1. + f32::from(effect.amplifier)));
         }
         effects.insert(effect.r#type, effect);
         self.has_effects
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        // TODO broadcast metadata
+        true
     }
 
     pub async fn has_effect(&self, effect: EffectType) -> bool {

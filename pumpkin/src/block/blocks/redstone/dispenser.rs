@@ -1382,6 +1382,9 @@ async fn special(
         return fail;
     }
     if riding::vehicle(name) {
+        if !pumpkin_config::advanced_config().minecarts.enabled(name) {
+            return fail;
+        }
         let kind = EntityType::from_name(name)?;
         let below = w.get_block(&p.down()).await.ok()?;
         let y = if riding::boat(name) {

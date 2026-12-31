@@ -19,7 +19,10 @@ fn frame(packet: &impl ClientPacket) -> Bytes {
     buf.into()
 }
 impl Entity {
-    pub(super) async fn spawn_frames(&self, living: bool) -> Vec<Bytes> {
+    pub(super) async fn spawn_frames(
+        &self,
+        living: Option<&super::living::LivingEntity>,
+    ) -> Vec<Bytes> {
         let id = self.entity_id.into();
         let mut frames = vec![
             frame(&self.create_spawn_packet()),
@@ -32,10 +35,11 @@ impl Entity {
                 ground: self.on_ground.load(Relaxed),
             }),
         ];
-        if living
+        if let Some(living) = living
             && !super::riding::vehicle(self.entity_type.resource_name)
-            && let Some(health) = self.entity_type.max_health
+            && self.entity_type.max_health.is_some()
         {
+            let health = living.max_health();
             let props = [(VarInt(18), f64::from(health), VarInt(0))];
             frames.push(frame(&CAttributes {
                 id,
@@ -162,7 +166,7 @@ impl Player {
         // Java 769 registry keys in assets/attributes.json.
         let props = [
             (VarInt(6), self.block_interaction_range(), VarInt(0)),
-            (VarInt(18), 20., VarInt(0)),
+            (VarInt(18), f64::from(self.max_health()), VarInt(0)),
         ];
         self.client
             .enqueue_packet(&CAttributes {

@@ -43,7 +43,7 @@ impl Stack {
     }
 }
 #[derive(Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     id: String,
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +91,8 @@ struct Saved {
     gear: [Option<Stack>; 6],
     cargo: Option<Vec<Option<Stack>>>,
     fuel: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tnt_fuse: Option<u32>,
 }
 impl World {
     pub async fn save_mobs(&self) -> io::Result<()> {
@@ -196,13 +198,22 @@ impl World {
                 gear: a.gear.each_ref().map(|s| s.as_ref().map(Stack::save)),
                 cargo,
                 fuel: r.fuel,
+                tnt_fuse: r.tnt_fuse,
             });
         }
-        if records.is_empty() && !path.exists() {
+        // Inactive carts are never registered or ticked. Preserve their complete
+        // records when rewriting the shared sidecar, including unopened cargo.
+        let dormant = self
+            .dormant_carts
+            .get()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if records.is_empty() && dormant.is_empty() && !path.exists() {
             return Ok(());
         }
         pumpkin_world::data::write_atomic(&path, |file| {
-            serde_json::to_writer(file, &records)?;
+            let mut writer = serde_json::Serializer::new(file);
+            serde::Serializer::collect_seq(&mut writer, records.iter().chain(dormant))?;
             Ok(())
         })
     }
@@ -214,6 +225,7 @@ impl World {
         };
         let records: Vec<Saved> = serde_json::from_slice(&data)?;
         let mut seen = HashSet::new();
+        let mut dormant = Vec::new();
         for s in records {
             let id = Uuid::parse_str(&s.id).map_err(|_| ErrorKind::InvalidData)?;
             let kind = EntityType::from_name(&s.kind).ok_or(ErrorKind::InvalidData)?;
@@ -257,6 +269,13 @@ impl World {
                     && !(mob::accepts_armor(n) && s.gear[2..].iter().any(Option::is_some)))
             {
                 return Err(ErrorKind::InvalidData.into());
+            }
+            if s.tnt_fuse.is_some_and(|t| n != "tnt_minecart" || t > 1200) {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            if !pumpkin_config::advanced_config().minecarts.enabled(n) {
+                dormant.push(s);
+                continue;
             }
             let [x, y, z] = s.pos;
             let mut entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
@@ -339,6 +358,7 @@ impl World {
             a.chest = matches!(n, "donkey" | "mule") && a.gear[1].is_some();
             let mut r = m.ride.lock().await;
             r.fuel = s.fuel;
+            r.tnt_fuse = s.tnt_fuse;
             if let Some(slots) = s.cargo {
                 let storage = r.menu(n, a.chest);
                 let mut menu = storage.lock().await;
@@ -358,7 +378,12 @@ impl World {
             *m.animal.lock().await = a;
             self.insert_entity(target, true).await;
         }
-        log::info!("Restored {} animals, stands and vehicles", seen.len());
+        log::info!(
+            "Restored {} animals, stands and vehicles, {} disabled carts retained",
+            seen.len() - dormant.len(),
+            dormant.len()
+        );
+        let _ = self.dormant_carts.set(dormant);
         Ok(())
     }
 }

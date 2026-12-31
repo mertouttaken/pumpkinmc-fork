@@ -29,6 +29,8 @@ pub struct Ride {
     pub ticks: u32,
     pub last_move: Option<(i32, Vector3<f64>)>,
     pub fuel: u32,
+    pub(crate) tnt_fuse: Option<u32>,
+    fuse_announced: bool,
     jumping: bool,
 }
 pub fn boat(n: &str) -> bool {
@@ -119,6 +121,9 @@ impl Player {
             return;
         }
         let n = s.item.registry_key;
+        if !pumpkin_config::advanced_config().minecarts.enabled(n) {
+            return;
+        }
         let Some(kind) = EntityType::from_name(n) else {
             return;
         };
@@ -522,7 +527,15 @@ impl MobEntity {
             }
         }
     }
-    pub async fn ride_tick(&self) -> bool {
+    /// Prime via damage without exploding inside an explosion damage callback.
+    pub(crate) async fn prime_cart(&self, fuse: u32) {
+        let mut ride = self.ride.lock().await;
+        if self.living_entity.health.load() > 0. && (ride.tnt_fuse.is_none() || fuse == 0) {
+            ride.tnt_fuse = Some(fuse);
+        }
+    }
+
+    pub async fn ride_tick(&self, server: &Server) -> bool {
         let e = &self.living_entity.entity;
         let n = e.entity_type.resource_name;
         if !vehicle(n) && !horse(n) {
@@ -598,7 +611,43 @@ impl MobEntity {
                 .await;
             }
         } else if n.ends_with("minecart") {
-            cart(e, &mut r, passengers.first()).await;
+            let before = r.tnt_fuse;
+            let impact_speed = r.velocity.0.hypot(r.velocity.1);
+            if before != Some(0) {
+                cart(e, &mut r, passengers.first()).await;
+            }
+            if n == "tnt_minecart"
+                && let Some(left) = r.tnt_fuse
+            {
+                let speed = impact_speed.max(r.velocity.0.hypot(r.velocity.1)).min(5.);
+                let announce = !r.fuse_announced;
+                r.fuse_announced = true;
+                r.tnt_fuse = Some(left.saturating_sub(1));
+                // Never hold ride or animal locks across removal, events or area damage.
+                drop(r);
+                drop(a);
+                if left <= 1 {
+                    if self.living_entity.health.swap(0.) > 0. {
+                        let pos = e.pos.load();
+                        e.remove().await;
+                        let power = 4. + rand::random::<f32>() * 1.5 * speed as f32;
+                        w.cart_explosion(server, e.entity_id, pos, power).await;
+                    }
+                } else if announce {
+                    e.tracked(
+                        &w,
+                        &pumpkin_protocol::client::play::CEntityStatus::new(e.entity_id, 10),
+                    )
+                    .await;
+                    w.play_sound(
+                        pumpkin_data::sound::Sound::EntityTntPrimed,
+                        pumpkin_data::sound::SoundCategory::Blocks,
+                        &e.pos.load(),
+                    )
+                    .await;
+                }
+                return true;
+            }
         } else if passengers.is_empty() {
             let at = e.block_pos.load();
             if w.get_block(&at).await.is_ok_and(|b| b.name == "water") {
@@ -645,6 +694,14 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
         r.velocity = (0., 0.);
         return;
     };
+    if e.entity_type == EntityType::TNT_MINECART
+        && r.tnt_fuse.is_none()
+        && b.name == "activator_rail"
+        && (prop(&b, s.id, "powered") == "true"
+            || crate::block::blocks::redstone::block_receives_redstone_power(&world, &at).await)
+    {
+        r.tnt_fuse = Some(80);
+    }
     let shape = prop(&b, s.id, "shape");
     let (mut vx, mut vz) = r.velocity;
     let knock = e.velocity.swap(Vector3::new(0., 0., 0.));
@@ -718,15 +775,42 @@ async fn cart(e: &Entity, r: &mut Ride, p: Option<&Arc<Player>>) {
         0.0625 + if slope < 0. { 1. - d } else { slope * d },
         az + d * dz,
     );
-    if !world
+    let ahead = world
         .get_block_state(&BlockPos::floored(next.x, next.y + 0.5, next.z))
-        .await
-        .is_ok_and(|s| s.collision_shapes.is_empty())
-    {
-        r.velocity = (0., 0.);
+        .await;
+    // Missing terrain can stop a cart, but only a confirmed impact can ignite it.
+    if !ahead.as_ref().is_ok_and(|s| s.collision_shapes.is_empty()) {
+        if ahead.is_ok() && e.entity_type == EntityType::TNT_MINECART && speed.abs() >= 0.1 {
+            r.tnt_fuse = Some(0);
+            r.velocity = (speed * dx, speed * dz);
+        } else {
+            r.velocity = (0., 0.);
+        }
         return;
     }
-    speed *= if p.is_some() { 0.997 } else { 0.96 };
+    speed *= if e.entity_type == EntityType::CHEST_MINECART {
+        // Empty storage carts coast farther. Use the same 0..15 fill level as a comparator.
+        let mut signal = 0.;
+        if let Some(menu) = &r.storage {
+            let menu = menu.lock().await;
+            let slots = menu.all_slots_ref();
+            let fill: f64 = slots
+                .iter()
+                .flatten()
+                .map(|s| {
+                    f64::from(s.item_count) / f64::from(s.item.components.max_stack_size.max(1))
+                })
+                .sum();
+            if fill > 0. {
+                signal = (1. + (14. * fill / slots.len() as f64).floor()).min(15.);
+            }
+        }
+        0.98 + (15. - signal) * 0.001
+    } else if p.is_some() {
+        0.997
+    } else {
+        0.96
+    };
     r.velocity = (speed * dx, speed * dz);
     let yaw = (-dx).atan2(dz).to_degrees() as f32;
     if pumpkin_config::advanced_config().minecart_improvements {
@@ -762,8 +846,8 @@ pub(crate) async fn spawn_vehicle(
     v.get_entity().set_rotation(yaw, 0.);
     if let Some(m) = v.mob() {
         m.living_entity.health.store(4.);
-        if n == "hopper_minecart" {
-            m.ride.lock().await.storage = Some(Arc::new(Mutex::new(Box::<Hopper>::default())));
+        if matches!(n, "hopper_minecart" | "chest_minecart") {
+            m.ride.lock().await.menu(n, false);
         }
     }
     w.spawn_entity(v).await

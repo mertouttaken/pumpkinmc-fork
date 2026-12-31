@@ -387,11 +387,12 @@ impl Player {
         }
 
         self.enchanted_movement().await;
-        if gm == GameMode::Creative {
+        let entity = &self.living_entity.entity;
+        let check_dolphins = tick % 10 == 0 && entity.sprinting.load(Relaxed);
+        if gm == GameMode::Creative && !check_dolphins {
             return;
         }
         let world = self.world().await;
-        let entity = &self.living_entity.entity;
         let sneaking = entity.sneaking.load(Relaxed);
         let eye_y = pos.y + if sneaking { 1.27 } else { 1.62 };
         let head_pos = BlockPos::floored(pos.x, eye_y, pos.z);
@@ -404,6 +405,33 @@ impl Player {
             .as_ref()
             .is_some_and(|(b, _)| b.id == Block::WATER.id);
 
+        // Java clients apply the water drag change from the effect packet.
+        // Reuse the submerged sprint check and avoid scanning unrelated mobs.
+        if check_dolphins
+            && head_block_state
+                .as_ref()
+                .is_some_and(|(b, s)| crate::block::fixtures::contains_water(b, s.id))
+        {
+            let nearby = {
+                let entities = world.entities.read().await;
+                entities.dolphins().iter().any(|id| {
+                    entities.get(id).is_some_and(|d| {
+                        let dolphin = d.get_entity();
+                        dolphin.pos.load().squared_distance_to_vec(pos) <= 100.
+                            && !dolphin.item_traits.get().is_some_and(|t| t.no_ai)
+                            && d.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+                    })
+                })
+            };
+            if nearby {
+                self.receive_effect(EffectType::DolphinsGrace, 100, 0, 1.)
+                    .await;
+            }
+        }
+
+        if gm == GameMode::Creative {
+            return;
+        }
         let old_air = self.survival.air_supply.load(Relaxed);
         let mut new_air = old_air;
         if cfg.drowning_enabled && in_water_head {

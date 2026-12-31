@@ -126,19 +126,162 @@ pub fn other_half(b: &Block, id: u16, pos: BlockPos) -> Option<BlockPos> {
     }
     Some(pos.offset(d.to_offset()))
 }
+pub struct PlacementDirection {
+    pub look: D,
+    pub face: D,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub hit_y: f32,
+}
+
 pub async fn placement(
     w: &Arc<World>,
     b: &Block,
     id: u16,
     pos: BlockPos,
-    look: D,
-    face: D,
+    direction: PlacementDirection,
 ) -> Option<(u16, Option<(BlockPos, u16)>)> {
+    let PlacementDirection {
+        look,
+        face,
+        yaw,
+        pitch,
+        hit_y,
+    } = direction;
+    let vertical = matches!(face, D::Up | D::Down);
+    let half = if face == D::Down || (!vertical && hit_y > 0.5) {
+        "top"
+    } else {
+        "bottom"
+    };
     let front = facing(look.opposite());
     let mut result = id;
     let mut other = None;
     match b.name {
-        "lightning_rod" => result = state(b, id, &[("facing", &facing(face))]),
+        // The anvil model's long axis runs across its facing direction.
+        "anvil" | "chipped_anvil" | "damaged_anvil" => {
+            result = state(b, id, &[("facing", &facing(look.rotate_clockwise()))])
+        }
+        "grindstone" => {
+            let mount = match face {
+                D::Up => "floor",
+                D::Down => "ceiling",
+                _ => "wall",
+            };
+            result = state(
+                b,
+                id,
+                &[
+                    ("face", mount),
+                    ("facing", &facing(if vertical { look } else { face })),
+                ],
+            );
+        }
+        "barrel"
+        | "dispenser"
+        | "dropper"
+        | "observer"
+        | "command_block"
+        | "chain_command_block"
+        | "repeating_command_block" => {
+            // Choose the dominant component of the view vector, including pitch.
+            let (x, z) = yaw.to_radians().sin_cos();
+            let (y, horizontal) = pitch.to_radians().sin_cos();
+            let nearest = if y.abs() > horizontal.abs() * x.abs().max(z.abs()) {
+                if y > 0. { D::Down } else { D::Up }
+            } else {
+                look
+            };
+            let d = if b.name == "observer" {
+                nearest
+            } else {
+                nearest.opposite()
+            };
+            result = state(b, id, &[("facing", &facing(d))]);
+        }
+        "campfire" | "soul_campfire" | "calibrated_sculk_sensor" => {
+            result = state(b, id, &[("facing", &facing(look))])
+        }
+        "carved_pumpkin" | "jack_o_lantern" | "chiseled_bookshelf" | "end_portal_frame"
+        | "pink_petals" | "big_dripleaf" | "small_dripleaf" => {
+            result = state(b, id, &[("facing", &front)])
+        }
+        n if n.ends_with("_glazed_terracotta") => result = state(b, id, &[("facing", &front)]),
+        "ladder" | "tripwire_hook" if !vertical => {
+            result = state(b, id, &[("facing", &facing(face))])
+        }
+        "lightning_rod"
+        | "amethyst_cluster"
+        | "large_amethyst_bud"
+        | "medium_amethyst_bud"
+        | "small_amethyst_bud" => result = state(b, id, &[("facing", &facing(face))]),
+        "end_rod" => {
+            let source = pos.offset(face.opposite().to_offset());
+            let reverse = w
+                .get_block_and_block_state(&source)
+                .await
+                .is_ok_and(|(support, old)| {
+                    support.id == b.id && prop(b, old.id, "facing") == facing(face)
+                });
+            result = state(
+                b,
+                id,
+                &[(
+                    "facing",
+                    &facing(if reverse { face.opposite() } else { face }),
+                )],
+            );
+        }
+        "chain"
+        | "hay_block"
+        | "bone_block"
+        | "basalt"
+        | "polished_basalt"
+        | "quartz_pillar"
+        | "purpur_pillar"
+        | "deepslate"
+        | "infested_deepslate"
+        | "muddy_mangrove_roots"
+        | "creaking_heart"
+        | "bamboo_block"
+        | "stripped_bamboo_block"
+        | "warped_stem"
+        | "stripped_warped_stem"
+        | "warped_hyphae"
+        | "stripped_warped_hyphae"
+        | "crimson_stem"
+        | "stripped_crimson_stem"
+        | "crimson_hyphae"
+        | "stripped_crimson_hyphae"
+        | "ochre_froglight"
+        | "verdant_froglight"
+        | "pearlescent_froglight" => {
+            let axis = match face {
+                D::East | D::West => "x",
+                D::North | D::South => "z",
+                _ => "y",
+            };
+            result = state(b, id, &[("axis", axis)]);
+        }
+        n if n.ends_with("_stairs") => {
+            result = state(b, id, &[("facing", &facing(look)), ("half", half)])
+        }
+        n if n.ends_with("_slab") => result = state(b, id, &[("type", half)]),
+        n if n.ends_with("_trapdoor") => {
+            let d = if vertical { look.opposite() } else { face };
+            result = state(b, id, &[("facing", &facing(d)), ("half", half)]);
+        }
+        n if n.ends_with("_sign")
+            || n.ends_with("_banner")
+            || n.ends_with("_head")
+            || n.ends_with("_skull") =>
+        {
+            // The dragon head path already selects a wall state on side clicks.
+            if !n.contains("_wall_") && !(n == "dragon_head" && !vertical) {
+                let rotation = ((yaw.rem_euclid(360.) / 22.5 + 0.5).floor() as i32 + 8) % 16;
+                result = state(b, id, &[("rotation", &rotation.to_string())]);
+            }
+        }
         "pointed_dripstone" => {
             let down = face == D::Down;
             let support = if down { pos.up() } else { pos.down() };
@@ -208,7 +351,20 @@ pub async fn placement(
             | "decorated_pot"
             | "campfire"
             | "soul_campfire"
-    ) {
+            | "chest"
+            | "trapped_chest"
+            | "ender_chest"
+            | "ladder"
+            | "chain"
+            | "amethyst_cluster"
+            | "large_amethyst_bud"
+            | "medium_amethyst_bud"
+            | "small_amethyst_bud"
+    ) || b.name.ends_with("_stairs")
+        || b.name.ends_with("_trapdoor")
+        || b.name.ends_with("_slab")
+        || b.name.ends_with("_sign")
+    {
         let wet = w.get_block_state_id(&pos).await.ok()? == Block::WATER.default_state_id;
         result = state(
             b,

@@ -154,6 +154,7 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: Arc<RwLock<EntityRegistry>>,
+    pub(crate) dormant_carts: std::sync::OnceLock<Vec<crate::entity::persistence::Saved>>,
     pub(crate) hopper_minecart_count: std::sync::atomic::AtomicUsize,
     pub(crate) crystal_placements: std::sync::Mutex<std::collections::HashSet<BlockPos>>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
@@ -271,6 +272,7 @@ impl World {
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
             entities: Arc::new(RwLock::new(EntityRegistry::default())),
+            dormant_carts: std::sync::OnceLock::new(),
             hopper_minecart_count: std::sync::atomic::AtomicUsize::new(0),
             crystal_placements: Default::default(),
             scoreboard: Mutex::new(scoreboard),
@@ -1760,6 +1762,51 @@ impl World {
         break_blocks: bool,
         charged: bool,
     ) -> bool {
+        self.run_explosion(
+            server,
+            entity_id,
+            position,
+            power,
+            mob_source,
+            break_blocks,
+            charged,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn cart_explosion(
+        self: &Arc<Self>,
+        server: &Server,
+        entity_id: i32,
+        position: Vector3<f64>,
+        power: f32,
+    ) {
+        self.run_explosion(
+            server,
+            entity_id,
+            position,
+            power,
+            false,
+            pumpkin_config::advanced_config().gameplay.tnt_block_damage,
+            false,
+            true,
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_explosion(
+        self: &Arc<Self>,
+        server: &Server,
+        entity_id: i32,
+        position: Vector3<f64>,
+        power: f32,
+        mob_source: bool,
+        break_blocks: bool,
+        charged: bool,
+        protect_rails: bool,
+    ) -> bool {
         if !power.is_finite() || power <= 0.0 {
             return false;
         }
@@ -1776,7 +1823,8 @@ impl World {
         {
             return false;
         }
-        let explosion = Explosion::new(power, position);
+        let mut explosion = Explosion::new(power, position);
+        explosion.protect_rails = protect_rails;
         // Cover must be sampled before the explosion removes any blocks.
         explosion.damage_entities(self, mob_source, charged).await;
         if break_blocks {
@@ -2313,7 +2361,11 @@ impl World {
     pub(crate) async fn insert_entity(&self, entity: Arc<dyn EntityBase>, restoring: bool) -> bool {
         let base = entity.get_entity();
         // Retain the protocol registry ID but reject all Phantom spawn sources.
-        if base.entity_type.resource_name == "phantom" {
+        if base.entity_type.resource_name == "phantom"
+            || !pumpkin_config::advanced_config()
+                .minecarts
+                .enabled(base.entity_type.resource_name)
+        {
             return false;
         }
         if matches!(

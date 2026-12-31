@@ -203,3 +203,13 @@ SpawnCount = 4
 MaxNearbyEntities = 6
 RequiredPlayerRange = 16
 SpawnRange = 4
+
+# Disabled types stay in the save and resume on a later enabled restart.
+[minecarts]
+minecart = true
+chest_minecart = true
+hopper_minecart = true
+furnace_minecart = true
+tnt_minecart = true
+command_block_minecart = true
+spawner_minecart = true

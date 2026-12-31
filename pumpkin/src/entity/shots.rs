@@ -841,6 +841,14 @@ impl EntityBase for Shot {
                 } else {
                     self.damage + bonus
                 };
+                if self.effects.flame
+                    && e.entity_type == EntityType::TNT_MINECART
+                    && let Some(cart) = target.mob()
+                {
+                    cart.prime_cart(0).await;
+                    stop = true;
+                    break;
+                }
                 if target.damage(damage, kind).await {
                     if let Some(l) = target.get_living_entity() {
                         if let Some(ammo) = &self.effects.ammo {

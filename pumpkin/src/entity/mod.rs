@@ -61,7 +61,7 @@ pub type EntityId = i32;
 pub mod animals;
 pub mod fishing;
 pub mod maps;
-mod persistence;
+pub(crate) mod persistence;
 pub mod riding;
 pub mod shots;
 mod shulker;

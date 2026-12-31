@@ -19,6 +19,8 @@ pub struct EntityRegistry {
     iron_golems: HashSet<Uuid>,
     hopper_minecarts: HashSet<Uuid>,
     allays: HashSet<Uuid>,
+    dolphins: HashSet<Uuid>,
+    chest_carts: HashSet<Uuid>,
 }
 
 impl Deref for EntityRegistry {
@@ -64,6 +66,14 @@ impl EntityRegistry {
         &self.allays
     }
 
+    pub fn dolphins(&self) -> &HashSet<Uuid> {
+        &self.dolphins
+    }
+
+    pub fn chest_carts(&self) -> &HashSet<Uuid> {
+        &self.chest_carts
+    }
+
     fn index_species(&mut self, key: Uuid, entity_type: EntityType) {
         if entity_type == EntityType::ITEM {
             self.items.insert(key);
@@ -77,6 +87,10 @@ impl EntityRegistry {
             self.hopper_minecarts.insert(key);
         } else if entity_type == EntityType::ALLAY {
             self.allays.insert(key);
+        } else if entity_type == EntityType::DOLPHIN {
+            self.dolphins.insert(key);
+        } else if entity_type == EntityType::CHEST_MINECART {
+            self.chest_carts.insert(key);
         }
     }
 
@@ -93,6 +107,10 @@ impl EntityRegistry {
             self.hopper_minecarts.remove(key);
         } else if entity_type == EntityType::ALLAY {
             self.allays.remove(key);
+        } else if entity_type == EntityType::DOLPHIN {
+            self.dolphins.remove(key);
+        } else if entity_type == EntityType::CHEST_MINECART {
+            self.chest_carts.remove(key);
         }
     }
 

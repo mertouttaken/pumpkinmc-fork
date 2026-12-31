@@ -269,6 +269,13 @@ fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
 
 impl Player {
     pub(super) async fn remove_visual(&self, kind: E) {
+        if kind == E::HealthBoost {
+            self.sync_player_attributes().await;
+            let cap = self.max_health();
+            if self.living_entity.health.load() > cap {
+                self.set_health(cap).await;
+            }
+        }
         self.client
             .enqueue_packet(&CRemoveMobEffect {
                 entity_id: self.entity_id().into(),
@@ -303,6 +310,7 @@ impl Player {
         }
         let kinds: Vec<_> = {
             let mut active = self.living_entity.active_effects.lock().await;
+            self.living_entity.health_bonus.store(0.);
             let list = active.drain().map(|(e, _)| e).collect();
             self.living_entity.has_effects.store(false, Relaxed);
             list
@@ -321,7 +329,7 @@ impl Player {
             E::InstantHealth => {
                 self.set_health(
                     (self.living_entity.health.load() + (4u32 << amp.min(6)) as f32 * scale)
-                        .min(20.),
+                        .min(self.max_health()),
                 )
                 .await
             }
@@ -387,6 +395,9 @@ impl Player {
                 e.duration -= 1;
             }
             if e.duration == 0 {
+                if *kind == E::HealthBoost {
+                    self.living_entity.health_bonus.store(0.);
+                }
                 expired.push(*kind);
                 false
             } else {
@@ -407,8 +418,8 @@ impl Player {
         if hp <= 0. {
             return;
         }
-        if heal && hp < 20. {
-            self.set_health((hp + 1.).min(20.)).await;
+        if heal && hp < self.max_health() {
+            self.set_health((hp + 1.).min(self.max_health())).await;
         }
         if (wither || (poison && hp > 1.)) && self.gamemode.load() != GameMode::Creative {
             self.damage(1., DamageType::MAGIC).await;
@@ -678,7 +689,7 @@ impl EntityBase for Bottle {
                             .set_health(
                                 (living.health.load()
                                     + 4. * 2f32.powi(i32::from(amp.min(30))) * scale)
-                                    .min(living.entity.entity_type.max_health.unwrap_or(20.)),
+                                    .min(living.max_health()),
                             )
                             .await;
                     }
@@ -781,11 +792,8 @@ pub(super) async fn arrow_mob(stack: &ItemStack, m: &dyn EntityBase, l: &LivingE
                 m.damage((6u32 << amp.min(6)) as f32, DamageType::MAGIC)
                     .await;
             } else {
-                l.set_health(
-                    (l.health.load() + (4u32 << amp.min(6)) as f32)
-                        .min(l.entity.entity_type.max_health.unwrap_or(20.)),
-                )
-                .await;
+                l.set_health((l.health.load() + (4u32 << amp.min(6)) as f32).min(l.max_health()))
+                    .await;
             }
         } else if !l
             .get_effect(kind)

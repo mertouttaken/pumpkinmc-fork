@@ -337,6 +337,52 @@ impl World {
         }
         Some(id)
     }
+    /// Both halves have separate client block entities. Personal ender chest
+    /// menus, conversely, share one lid despite having separate inventories.
+    pub(crate) async fn sync_storage_lid(
+        &self,
+        first: BlockPos,
+        block: &Block,
+        second: Option<BlockPos>,
+        opening: bool,
+    ) {
+        let (open, close) = match block.name {
+            "chest" | "trapped_chest" => (Sound::BlockChestOpen, Sound::BlockChestClose),
+            "ender_chest" => (Sound::BlockEnderChestOpen, Sound::BlockEnderChestClose),
+            n if n.ends_with("shulker_box") => {
+                (Sound::BlockShulkerBoxOpen, Sound::BlockShulkerBoxClose)
+            }
+            _ => return,
+        };
+        let count = {
+            let views = self.open_containers.read().await;
+            views
+                .ids_at(first)
+                .iter()
+                .filter_map(|id| views.get(id))
+                .filter(|v| v.get_block().is_some_and(|b| b.id == block.id))
+                .map(|v| v.get_number_of_players())
+                .sum::<usize>()
+        };
+        for pos in [Some(first), second].into_iter().flatten() {
+            self.broadcast_packet_all(&pumpkin_protocol::client::play::CBlockAction::new(
+                pos,
+                1,
+                count.min(127) as u8,
+                i32::from(block.id).into(),
+            ))
+            .await;
+        }
+        if (opening && count == 1) || (!opening && count == 0) {
+            self.play_block_sound(
+                if opening { open } else { close },
+                SoundCategory::Blocks,
+                first,
+            )
+            .await;
+        }
+    }
+
     pub async fn open_storage(
         self: &Arc<Self>,
         server: &Server,
@@ -351,7 +397,9 @@ impl World {
         let Some(view) = views.get_mut(&id) else {
             return;
         };
-        let double = view.second.is_some();
+        let first = view.get_location().unwrap_or(pos);
+        let second = view.second;
+        let double = second.is_some();
         view.add_player(player.entity_id());
         player.open_container.store(Some(id));
         drop(views);
@@ -365,19 +413,11 @@ impl World {
             WindowType::Generic9x3
         };
         player.open_container(server, kind).await;
-        if b.name != "hopper" {
-            self.play_block_sound(Sound::BlockChestOpen, SoundCategory::Blocks, pos)
-                .await;
-            self.broadcast_packet_all(&pumpkin_protocol::client::play::CBlockAction::new(
-                pos,
-                1,
-                1,
-                pumpkin_protocol::codec::var_int::VarInt(i32::from(b.id)),
-            ))
-            .await;
-        }
+        self.sync_storage_lid(first, b, second, true).await;
         if b.name == "trapped_chest" {
-            self.update_neighbors(&pos, None).await;
+            for at in [Some(first), second].into_iter().flatten() {
+                self.update_neighbors(&at, None).await;
+            }
         }
     }
     pub async fn remove_storage(
@@ -447,6 +487,11 @@ impl World {
             ))
             .await;
         }
+        if let Some(kept) = reset
+            && view.get_number_of_players() > 0
+        {
+            self.sync_storage_lid(kept, b, None, false).await;
+        }
         for viewer in view.all_player_ids() {
             if let Some(p) = self.get_player_by_id(viewer).await
                 && p.open_container.load() == Some(id)
@@ -507,6 +552,125 @@ impl World {
         self.level.is_chunk_watched(&key) && self.level.try_get_chunk(key).is_some()
     }
 
+    async fn transfer_cart(
+        self: &Arc<Self>,
+        hopper: BlockPos,
+        at: BlockPos,
+        target: &Arc<dyn crate::entity::EntityBase>,
+        pushing: bool,
+        mut remaining: usize,
+        notify: bool,
+    ) {
+        let Some(mob) = target.mob() else { return };
+        let Some((key, block)) = self
+            .open_containers
+            .read()
+            .await
+            .by_pos_named(hopper, "hopper")
+            .map(|(id, c)| (id, c.contents()))
+        else {
+            return;
+        };
+        let cart = mob.ride.lock().await.menu("chest_minecart", false);
+        let (from, to, left, right) = if pushing {
+            (hopper, at, &block, &cart)
+        } else {
+            (at, hopper, &cart, &block)
+        };
+        let mut changed = false;
+        while remaining > 0 {
+            let Some(plan) = ({
+                let (Ok(src), Ok(dst)) = (left.try_lock(), right.try_lock()) else {
+                    break;
+                };
+                plan_transfer(&**src, &**dst, from == to.up(), false, remaining)
+            }) else {
+                break;
+            };
+            let mut amount = plan.amount;
+            if notify {
+                let ev = HOPPER_READ
+                    .scope(
+                        false,
+                        crate::plugin::emit(crate::plugin::gameplay::InventoryMoveItemEvent {
+                            source: from,
+                            destination: to,
+                            item: plan.stack.clone(),
+                            amount: usize::from(amount),
+                            pushing,
+                            cancelled: false,
+                        }),
+                    )
+                    .await;
+                if ev.cancelled || ev.amount == 0 || ev.item != plan.stack {
+                    break;
+                }
+                amount = ev.amount.min(usize::from(amount)) as u8;
+            }
+            let entities = self.entities.read().await;
+            let e = target.get_entity();
+            let Ok(ride) = mob.ride.try_lock() else { break };
+            let Ok(all) = self.open_containers.try_read() else {
+                break;
+            };
+            if !entities
+                .get(&e.entity_uuid)
+                .is_some_and(|current| Arc::ptr_eq(current, target))
+                || mob.living_entity.health.load() <= 0.
+                || e.block_pos.load() != at
+                || !ride
+                    .storage
+                    .as_ref()
+                    .is_some_and(|menu| Arc::ptr_eq(menu, &cart))
+                || !all
+                    .get(&key)
+                    .is_some_and(|c| c.is_location(hopper) && Arc::ptr_eq(&c.contents(), &block))
+                || !self.hopper_active(hopper)
+                || !self.hopper_active(at)
+            {
+                break;
+            }
+            let (Ok(mut src), Ok(mut dst)) = (left.try_lock(), right.try_lock()) else {
+                break;
+            };
+            if plan_transfer(&**src, &**dst, from == to.up(), false, remaining).as_ref()
+                != Some(&plan)
+            {
+                break;
+            }
+            let reduced = amount < plan.amount;
+            plan.apply(&mut **src, &mut **dst, amount);
+            remaining -= usize::from(amount);
+            changed = true;
+            if reduced {
+                break;
+            }
+        }
+        if changed {
+            let viewers: Vec<_> = self
+                .players
+                .read()
+                .await
+                .values()
+                .filter_map(|p| Some((p.clone(), p.open_container.load()?)))
+                .collect();
+            for (player, id) in viewers {
+                let menu = self
+                    .open_containers
+                    .read()
+                    .await
+                    .get(&id)
+                    .map(|c| c.contents());
+                if let Some(menu) = menu
+                    && (Arc::ptr_eq(&menu, &cart) || Arc::ptr_eq(&menu, &block))
+                {
+                    player.sync_shared_menu(self, id, &menu).await;
+                }
+            }
+            self.update_comparators(&hopper).await;
+        }
+    }
+
     async fn tick_loaded_hoppers(self: &Arc<Self>, limit: usize) {
         let notify = !pumpkin_config::advanced_config().hopper.disable_move_event
             && crate::plugin::listening::<crate::plugin::gameplay::InventoryMoveItemEvent>().await;
@@ -544,6 +708,19 @@ impl World {
         if positions.is_empty() {
             return;
         }
+        // Snapshot only chest cart candidates once per batch. Each transfer
+        // checks identity, position and both inventories again after plugins.
+        let carts: std::collections::HashMap<_, _> = {
+            let entities = self.entities.read().await;
+            entities
+                .chest_carts()
+                .iter()
+                .filter_map(|id| {
+                    let target = entities.get(id)?;
+                    Some((target.get_entity().block_pos.load(), target.clone()))
+                })
+                .collect()
+        };
         let lookup_hopper_storage =
             |all: &crate::world::ContainerRegistry, p: BlockPos| -> Option<u64> {
                 all.by_pos_matching(p, |v| {
@@ -577,6 +754,14 @@ impl World {
             }
             for (from, to) in [(pos, output), (pos.up(), pos)] {
                 if !self.hopper_active(from) || !self.hopper_active(to) {
+                    continue;
+                }
+                let other = if from == pos { to } else { from };
+                if let Some(cart) = carts.get(&other)
+                    && lookup_hopper_storage(&*self.open_containers.read().await, other).is_none()
+                {
+                    self.transfer_cart(pos, other, cart, from == pos, limit, notify)
+                        .await;
                     continue;
                 }
                 let (a, b, left, right, into_shulker) = {

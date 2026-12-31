@@ -385,6 +385,12 @@ impl Player {
             if name == "golden_apple" || name == "enchanted_golden_apple" {
                 self.apple(name == "enchanted_golden_apple").await;
             }
+            if name == "pufferfish" {
+                use pumpkin_data::entity::EffectType;
+                self.receive_effect(EffectType::Poison, 1200, 1, 1.).await;
+                self.receive_effect(EffectType::Hunger, 300, 2, 1.).await;
+                self.receive_effect(EffectType::Nausea, 300, 0, 1.).await;
+            }
             if name == "milk_bucket" {
                 self.clear_potion_effects().await;
             }
