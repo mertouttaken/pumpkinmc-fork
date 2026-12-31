@@ -80,6 +80,11 @@ impl SpawnTraits {
             entity.standing_eye_height = kind.eye_height * scale;
         }
         entity.invulnerable.store(self.invulnerable, Relaxed);
+        if let Some(name) = &self.name {
+            entity.set_custom_name(name.clone(), self.persistent);
+        } else if self.persistent {
+            entity.persistent.store(true, Relaxed);
+        }
         entity.item_traits.set(self).ok()
     }
 
@@ -175,7 +180,7 @@ fn flag(t: &Tag) -> Option<bool> {
 }
 
 // Retain literal names and bounded nested formatting, never click events or dynamic selectors.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SpawnName {
     #[serde(default)]
@@ -197,7 +202,7 @@ pub(crate) struct SpawnName {
 }
 
 impl SpawnName {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let mut nodes = 0usize;
         let mut chars = 0usize;
         self.valid_inner(0, &mut nodes, &mut chars)
@@ -423,7 +428,7 @@ fn read_nbt_name_compound(
     Some(out)
 }
 
-fn item_name(bytes: &[u8]) -> Option<SpawnName> {
+pub(crate) fn item_name(bytes: &[u8]) -> Option<SpawnName> {
     if bytes.len() > 65536 {
         return None;
     }
@@ -635,7 +640,10 @@ pub(crate) fn bucket_stack(
     let mut stack = ItemStack::new(1, item);
     let age = animal.age;
     let traits = e.item_traits.get();
-    if let Some(name) = traits.and_then(|t| t.name.as_ref()) {
+    if let Some(name) = e
+        .custom_name_clone()
+        .or_else(|| traits.and_then(|t| t.name.clone()))
+    {
         stack.patch.added.push((5, name.encode()));
     }
     let mut tag = NbtCompound::new();
@@ -648,7 +656,10 @@ pub(crate) fn bucket_stack(
         ("Glowing", traits.is_some_and(|t| t.glowing)),
         ("Invulnerable", invulnerable),
         ("CustomNameVisible", traits.is_some_and(|t| t.visible)),
-        ("PersistenceRequired", traits.is_some_and(|t| t.persistent)),
+        (
+            "PersistenceRequired",
+            e.persistent.load(Relaxed) || traits.is_some_and(|t| t.persistent),
+        ),
         ("PumpkinFromSpawner", m.from_spawner.load(Relaxed)),
     ] {
         if enabled {

@@ -56,6 +56,12 @@ impl MobEntity {
         let mut traits = e.item_traits.get().cloned().unwrap_or_default();
         traits.bucket = false;
         traits.persistent = true;
+        if let Some(name) = e.custom_name_clone() {
+            traits.name = Some(name.clone());
+            ne.set_custom_name(name, true);
+        } else {
+            ne.persistent.store(true, Relaxed);
+        }
         traits.variant = Some(variant(&world, ne.block_pos.load()).await);
         if ne.item_traits.set(traits).is_err() {
             return false;

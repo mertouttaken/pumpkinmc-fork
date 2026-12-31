@@ -117,6 +117,9 @@ pub struct Entity {
     pub spawn_data: AtomicI32,
     pub(crate) villager_origin: std::sync::OnceLock<mob::villager::VillagerBiome>,
     pub(crate) item_traits: std::sync::OnceLock<Box<mob::spawn_data::SpawnTraits>>,
+    pub(crate) custom_name: std::sync::RwLock<Option<mob::spawn_data::SpawnName>>,
+    pub(crate) has_custom_name: AtomicBool,
+    pub(crate) persistent: AtomicBool,
     pub(crate) leash: tokio::sync::Mutex<Option<(i32, bool)>>,
     pub(crate) has_leash: AtomicBool,
     pub entity_id: EntityId,
@@ -187,6 +190,9 @@ impl Entity {
             spawn_data: AtomicI32::new(0),
             villager_origin: Default::default(),
             item_traits: Default::default(),
+            custom_name: std::sync::RwLock::new(None),
+            has_custom_name: AtomicBool::new(false),
+            persistent: AtomicBool::new(false),
             leash: Default::default(),
             has_leash: AtomicBool::new(false),
             entity_id: CURRENT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -493,6 +499,45 @@ impl Entity {
         }
         buf.put_u8(255);
         self.tracked_self(&CSetEntityMetadata::new(self.entity_id.into(), buf))
+            .await;
+    }
+
+    #[inline]
+    pub(crate) fn has_custom_name(&self) -> bool {
+        self.has_custom_name
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn custom_name_clone(&self) -> Option<mob::spawn_data::SpawnName> {
+        if !self.has_custom_name() {
+            return None;
+        }
+        self.custom_name
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_custom_name(&self, name: mob::spawn_data::SpawnName, persist: bool) {
+        *self.custom_name.write().unwrap_or_else(|e| e.into_inner()) = Some(name);
+        self.has_custom_name
+            .store(true, std::sync::atomic::Ordering::Release);
+        if persist {
+            self.persistent
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) async fn send_custom_name(&self, encoded: &[u8]) {
+        let mut entry = Vec::with_capacity(encoded.len() + 4);
+        entry.extend_from_slice(&[2, MetaDataType::OptionalTextComponent as u8, 1]);
+        entry.extend_from_slice(encoded);
+        self.remember(&entry);
+        if self.entity_type != EntityType::PLAYER && !self.has_viewers() {
+            return;
+        }
+        entry.push(255);
+        self.tracked_self(&CSetEntityMetadata::new(self.entity_id.into(), entry))
             .await;
     }
 

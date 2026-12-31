@@ -48,6 +48,10 @@ struct Saved {
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     item_traits: Option<Box<mob::spawn_data::SpawnTraits>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_name: Option<mob::spawn_data::SpawnName>,
+    #[serde(default)]
+    persistent: bool,
     #[serde(default)]
     variant: bool,
     #[serde(default)]
@@ -100,6 +104,8 @@ impl World {
             let e = target.get_entity();
             let kind = e.entity_type.resource_name;
             if e.item_traits.get().is_none()
+                && !e.has_custom_name()
+                && !e.persistent.load(std::sync::atomic::Ordering::Relaxed)
                 && !matches!(
                     kind,
                     "shulker"
@@ -140,13 +146,23 @@ impl World {
             } else {
                 None
             };
+            let custom_name = e.custom_name_clone();
+            let persistent = e.persistent.load(std::sync::atomic::Ordering::Relaxed);
             records.push(Saved {
                 id: e.entity_uuid.to_string(),
                 kind: kind.into(),
                 item_traits: e.item_traits.get().cloned().map(|mut data| {
                     data.hunting_cooldown = a.hunting_cooldown;
+                    if let Some(name) = &custom_name {
+                        data.name = Some(name.clone());
+                    }
+                    if persistent {
+                        data.persistent = true;
+                    }
                     data
                 }),
+                custom_name,
+                persistent,
                 villager_origin: e.villager_origin.get().copied(),
                 from_spawner: m.from_spawner.load(std::sync::atomic::Ordering::Relaxed),
                 regional_difficulty: (mob::accepts_armor(kind)
@@ -204,6 +220,12 @@ impl World {
             let n = kind.resource_name;
             if !seen.insert(id)
                 || s.health <= 0.
+                || s.custom_name.as_ref().is_some_and(|name| !name.valid())
+                || ((s.custom_name.is_some() || s.persistent)
+                    && (kind.max_health.is_none()
+                        || matches!(n, "player" | "phantom" | "end_crystal")
+                        || vehicle(n)
+                        || super::animals::frame(n)))
                 || s.item_traits.as_ref().is_some_and(|data| {
                     !data.valid(n)
                         || n == "phantom"
@@ -214,6 +236,8 @@ impl World {
                             && !matches!(n, "villager" | "tadpole")
                 })
                 || (s.item_traits.is_none()
+                    && s.custom_name.is_none()
+                    && !s.persistent
                     && !matches!(
                         n,
                         "shulker"
@@ -243,6 +267,13 @@ impl World {
             }
             if let Some(data) = s.item_traits {
                 data.install(&mut entity).ok_or(ErrorKind::InvalidData)?;
+            }
+            if let Some(name) = s.custom_name {
+                entity.set_custom_name(name, s.persistent);
+            } else if s.persistent {
+                entity
+                    .persistent
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             entity.set_rotation(s.yaw, s.pitch);
             entity
@@ -356,16 +387,16 @@ impl MobEntity {
             .iter()
             .map(|(slot, item)| (*slot, Slot::from(item)))
             .collect();
+        if let Some(name) = e.custom_name_clone() {
+            // Optional text uses a presence byte followed by one unnamed NBT value.
+            buf.extend([2, MetaDataType::OptionalTextComponent as u8, 1]);
+            buf.extend(name.encode());
+        }
         if let Some(data) = e.item_traits.get() {
             use pumpkin_protocol::codec::var_int::VarInt;
             if data.glowing {
                 let flags = 64i8 | i8::from(e.on_fire.load(std::sync::atomic::Ordering::Relaxed));
                 meta(&mut buf, 0, MetaDataType::Byte, flags);
-            }
-            if let Some(name) = &data.name {
-                // Optional text uses a presence byte followed by one unnamed NBT value.
-                buf.extend([2, MetaDataType::OptionalTextComponent as u8, 1]);
-                buf.extend(name.encode());
             }
             for (index, enabled) in [(3, data.visible), (4, data.silent), (5, data.no_gravity)] {
                 if enabled {

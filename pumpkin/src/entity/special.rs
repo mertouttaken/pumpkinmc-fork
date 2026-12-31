@@ -300,6 +300,11 @@ impl MobEntity {
                     ne.pitch.store(e.pitch.load());
                     ne.velocity.store(e.velocity.load());
                     ne.invulnerable.store(e.invulnerable.load(Relaxed), Relaxed);
+                    if let Some(name) = e.custom_name_clone() {
+                        ne.set_custom_name(name, e.persistent.load(Relaxed));
+                    } else if e.persistent.load(Relaxed) {
+                        ne.persistent.store(true, Relaxed);
+                    }
 
                     let old_max = e.entity_type.max_health.unwrap_or(20.).max(1.);
                     let new_max = kind.max_health.unwrap_or(20.).max(1.);

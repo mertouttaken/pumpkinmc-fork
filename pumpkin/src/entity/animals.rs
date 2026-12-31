@@ -143,6 +143,50 @@ impl Player {
         }
         let held = self.hand_stack(hand).await;
         let key = held.as_ref().map_or("", |(_, s)| s.item.registry_key);
+        if key == "name_tag"
+            && let Some((slot, ref stack)) = held
+            && let Some(m) = target.mob()
+        {
+            let kind = e.entity_type.resource_name;
+            if e.entity_type.max_health.is_some()
+                && !super::riding::vehicle(kind)
+                && !frame(kind)
+                && !matches!(kind, "end_crystal" | "ender_dragon" | "phantom")
+                && let Some(new_name) = stack
+                    .patch
+                    .added
+                    .iter()
+                    .find(|(k, _)| *k == 5)
+                    .and_then(|(_, b)| mob::spawn_data::item_name(b))
+            {
+                let mut animal = m.animal.lock().await;
+                let tick = self.tick_counter.load(Relaxed);
+                let debounced = animal
+                    .last
+                    .is_some_and(|(p, t)| p == self.entity_id() && tick.wrapping_sub(t) < 3);
+                let already_same =
+                    e.custom_name_clone().as_ref() == Some(&new_name) && e.persistent.load(Relaxed);
+                let registered = world
+                    .entities
+                    .read()
+                    .await
+                    .get(&e.entity_uuid)
+                    .is_some_and(|entry| entry.get_entity().entity_id == id);
+                if !debounced
+                    && !already_same
+                    && registered
+                    && m.living_entity.health.load() > 0.0
+                    && self.consume_one(slot, stack, None).await
+                {
+                    let encoded = new_name.encode();
+                    e.set_custom_name(new_name, true);
+                    animal.last = Some((self.entity_id(), tick));
+                    drop(animal);
+                    e.send_custom_name(&encoded).await;
+                }
+                return;
+            }
+        }
         if e.entity_type == EntityType::VILLAGER
             && matches!(key, "bread" | "carrot" | "potato" | "beetroot")
             && let Some((slot, ref stack)) = held
@@ -179,6 +223,18 @@ impl Player {
                 villager
                     .from_spawner
                     .store(m.from_spawner.load(Relaxed), Relaxed);
+                if let Some(name) = e.custom_name_clone() {
+                    villager
+                        .living_entity
+                        .entity
+                        .set_custom_name(name, e.persistent.load(Relaxed));
+                } else if e.persistent.load(Relaxed) {
+                    villager
+                        .living_entity
+                        .entity
+                        .persistent
+                        .store(true, Relaxed);
+                }
             }
             // Commit payment and replacement together. No await while both locks are held.
             let mut inv = self.inventory.lock().await;
@@ -239,9 +295,17 @@ impl Player {
         {
             if let Some(mob) = target.mob()
                 && mob.living_entity.health.load() > 0.0
-                && mob.animal.lock().await.age >= 0
             {
-                self.open_trader(server, id).await;
+                let tick = self.tick_counter.load(Relaxed);
+                let a = mob.animal.lock().await;
+                let debounced = a
+                    .last
+                    .is_some_and(|(p, t)| p == self.entity_id() && tick.wrapping_sub(t) < 3);
+                let adult = a.age >= 0;
+                drop(a);
+                if adult && !debounced {
+                    self.open_trader(server, id).await;
+                }
             }
             return;
         }
