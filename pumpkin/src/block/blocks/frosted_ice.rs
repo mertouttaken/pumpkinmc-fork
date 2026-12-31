@@ -44,14 +44,18 @@ async fn frozen(w: &World, p: BlockPos) -> Option<u16> {
     let id = loaded_state(w, p).await?;
     (get_block_by_state_id(id)?.id == Block::FROSTED_ICE.id).then_some(id)
 }
-async fn neighbors(w: &World, p: BlockPos) -> Vec<BlockPos> {
+async fn neighbors(w: &World, p: BlockPos) -> Option<Vec<BlockPos>> {
     let mut result = Vec::new();
     for n in around(p) {
-        if frozen(w, n).await.is_some() {
+        if !(-64..320).contains(&n.0.y) {
+            continue;
+        }
+        let id = loaded_state(w, n).await?;
+        if get_block_by_state_id(id)?.id == Block::FROSTED_ICE.id {
             result.push(n);
         }
     }
-    result
+    Some(result)
 }
 pub(crate) async fn sky_darken(w: &World) -> u8 {
     let time = w.level_time.lock().await.query_daytime().rem_euclid(24000) as f64;
@@ -303,9 +307,7 @@ impl PumpkinBlock for FrostedIce {
         true
     }
     async fn random_tick(&self, b: &Block, w: &Arc<World>, p: &BlockPos) {
-        if !w.is_block_tick_scheduled(p, b).await {
-            self.on_scheduled_tick(w, b, p).await;
-        }
+        self.on_scheduled_tick(w, b, p).await;
     }
     async fn on_scheduled_tick(&self, w: &Arc<World>, _: &Block, p: &BlockPos) {
         if !pumpkin_config::advanced_config()
@@ -317,7 +319,10 @@ impl PumpkinBlock for FrostedIce {
         let Some(id) = frozen(w, *p).await else {
             return;
         };
-        let adjacent = neighbors(w, *p).await;
+        let Some(adjacent) = neighbors(w, *p).await else {
+            schedule(w, *p).await;
+            return;
+        };
         if (adjacent.len() >= 4 && rand::random::<u32>() % 3 != 0)
             || !light_at_least(w, *p, 11 - age(id)).await
         {
@@ -345,7 +350,7 @@ impl PumpkinBlock for FrostedIce {
             .frosted_ice_melt_enabled
             && source.id == Block::FROSTED_ICE.id
             && let Some(id) = frozen(w, *p).await
-            && neighbors(w, *p).await.len() < 2
+            && neighbors(w, *p).await.is_some_and(|v| v.len() < 2)
         {
             advance(w, *p, id, 3).await;
         }

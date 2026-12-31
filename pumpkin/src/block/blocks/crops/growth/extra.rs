@@ -164,6 +164,8 @@ pub(super) async fn fertilize(
         "seagrass" if plan.read(w, p.up()).await? == Block::WATER.default_state_id => {
             plan.double(p, Block::TALL_SEAGRASS)
         }
+        "water" if id == Block::WATER.default_state_id => return underwater(plan, w, p).await,
+        "glow_lichen" => return spread_lichen(plan, w, p, id).await,
         "sea_pickle" => return pickles(plan, w, p, id).await,
         "twisting_vines" | "twisting_vines_plant" => return extend_vine(plan, w, p, true).await,
         "weeping_vines" | "weeping_vines_plant" => return extend_vine(plan, w, p, false).await,
@@ -219,11 +221,14 @@ async fn mushroom(plan: &mut Growth, w: &World, p: BlockPos, b: &Block) -> Optio
     if !rand::thread_rng().gen_bool(0.4) {
         return Some(());
     }
-    let height = if nether {
+    let mut height = if nether {
         rand::thread_rng().gen_range(4..=12)
     } else {
         rand::thread_rng().gen_range(4..=6)
     };
+    if !nether && rand::thread_rng().gen_ratio(1, 12) {
+        height *= 2;
+    }
     for y in 0..height {
         let at = p.offset(Vector3::new(0, y, 0));
         if y > 0 && !plan.air(w, at).await {
@@ -278,4 +283,117 @@ async fn mushroom(plan: &mut Growth, w: &World, p: BlockPos, b: &Block) -> Optio
         }
     }
     Some(())
+}
+
+async fn underwater(plan: &mut Growth, w: &World, p: BlockPos) -> Option<()> {
+    use pumpkin_world::block::registry::{LIGHT_FACE_POS_Y, support_faces};
+    let (chunk, _) = p.chunk_and_chunk_relative_position();
+    let warm = w
+        .admin
+        .read()
+        .await
+        .chunk_biomes
+        .get(&chunk)
+        .and_then(|ids| ids.get((p.0.y.div_euclid(16) + 4) as usize))
+        .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
+        .is_some_and(|n| n.trim_start_matches("minecraft:") == "warm_ocean");
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..64 {
+        let delta = || rand::thread_rng().gen_range(-1..=1);
+        let mut at = p;
+        for _ in 0..i / 12 {
+            let next = at.offset(Vector3::new(
+                delta(),
+                if rand::random() { 0 } else { delta() },
+                delta(),
+            ));
+            if plan.read(w, next).await != Some(Block::WATER.default_state_id) {
+                break;
+            }
+            at = next;
+        }
+        if !seen.insert(at) {
+            continue;
+        }
+        let Some(floor) = plan.read(w, at.down()).await else {
+            continue;
+        };
+        if support_faces(floor) & LIGHT_FACE_POS_Y == 0
+            || Block::from_state_id(floor)?.name == "magma_block"
+        {
+            continue;
+        }
+        let plant = if warm && rand::thread_rng().gen_ratio(1, 4) {
+            let kind =
+                ["tube", "brain", "bubble", "fire", "horn"][rand::thread_rng().gen_range(0..5)];
+            let suffix = if rand::random() { "coral" } else { "coral_fan" };
+            Block::from_registry_key(&format!("{kind}_{suffix}"))?
+        } else {
+            Block::SEAGRASS
+        };
+        plan.writes.push((at, plant.default_state_id));
+    }
+    (!plan.writes.is_empty()).then_some(())
+}
+
+async fn spread_lichen(plan: &mut Growth, w: &World, p: BlockPos, id: u16) -> Option<()> {
+    use crate::block::fixtures::facing;
+    use pumpkin_world::block::{BlockDirection as D, registry::*};
+    use rand::seq::SliceRandom;
+    let b = &Block::GLOW_LICHEN;
+    let mut sides = [D::North, D::South, D::East, D::West, D::Up, D::Down];
+    sides.shuffle(&mut rand::thread_rng());
+    for side in sides {
+        if prop(b, id, facing(side)) != "true" {
+            continue;
+        }
+        for along in sides {
+            if along == side || along == side.opposite() {
+                continue;
+            }
+            let across = p.offset(along.to_offset());
+            for (at, face) in [
+                (p, along),
+                (across, side),
+                (across.offset(side.to_offset()), along.opposite()),
+            ] {
+                let Some(old) = plan.read(w, at).await else {
+                    continue;
+                };
+                let water = old == Block::WATER.default_state_id;
+                let start = if Block::from_state_id(old)?.id == b.id {
+                    old
+                } else if water || get_state_by_state_id(old)?.air {
+                    state(
+                        b,
+                        b.default_state_id,
+                        &[("waterlogged", if water { "true" } else { "false" })],
+                    )
+                } else {
+                    continue;
+                };
+                if prop(b, start, facing(face)) == "true" {
+                    continue;
+                }
+                let Some(support) = plan.read(w, at.offset(face.to_offset())).await else {
+                    continue;
+                };
+                let mask = match face {
+                    D::North => LIGHT_FACE_POS_Z,
+                    D::South => LIGHT_FACE_NEG_Z,
+                    D::West => LIGHT_FACE_POS_X,
+                    D::East => LIGHT_FACE_NEG_X,
+                    D::Down => LIGHT_FACE_POS_Y,
+                    D::Up => LIGHT_FACE_NEG_Y,
+                };
+                if support_faces(support) & mask == 0 {
+                    continue;
+                }
+                plan.writes
+                    .push((at, state(b, start, &[(facing(face), "true")])));
+                return Some(());
+            }
+        }
+    }
+    None
 }

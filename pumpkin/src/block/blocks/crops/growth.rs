@@ -91,6 +91,45 @@ impl Growth {
     }
 }
 
+pub(super) async fn pitcher(w: &World, at: BlockPos, id: u16) -> Option<Growth> {
+    let b = &Block::PITCHER_CROP;
+    let mut plan = Growth::new(at, id);
+    let p = if prop(b, id, "half") == "upper" {
+        at.down()
+    } else {
+        at
+    };
+    let lo = plan.read(w, p).await?;
+    if Block::from_state_id(lo)?.id != b.id
+        || prop(b, lo, "half") != "lower"
+        || Block::from_state_id(plan.read(w, p.down()).await?)?.id != Block::FARMLAND.id
+    {
+        return None;
+    }
+    let age = prop(b, lo, "age").parse::<u8>().ok()?;
+    if age >= 4 {
+        return None;
+    }
+    let next = (age + 1).to_string();
+    if age >= 2 {
+        let top = plan.read(w, p.up()).await?;
+        if age == 2 {
+            if !get_state_by_state_id(top)?.air {
+                return None;
+            }
+        } else if Block::from_state_id(top)?.id != b.id
+            || prop(b, top, "half") != "upper"
+            || prop(b, top, "age") != prop(b, lo, "age")
+        {
+            return None;
+        }
+        plan.writes
+            .push((p.up(), state(b, lo, &[("age", &next), ("half", "upper")])));
+    }
+    plan.writes.push((p, state(b, lo, &[("age", &next)])));
+    Some(plan)
+}
+
 pub(crate) async fn bone_meal(
     world: &World,
     p: BlockPos,
@@ -103,6 +142,9 @@ pub(crate) async fn bone_meal(
     }
     let mut plan = Growth::new(p, id);
     let name = b.name;
+    if name == "pitcher_crop" {
+        return pitcher(world, p, id).await;
+    }
     if FARMLAND_CROPS.contains(&name)
         || (SAPLINGS.contains(&name)
             && !(name == "mangrove_propagule" && prop(&b, id, "hanging") == "true"))

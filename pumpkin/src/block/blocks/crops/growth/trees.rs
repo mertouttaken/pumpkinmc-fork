@@ -50,6 +50,7 @@ impl Shape {
             ("jungle", 2) => rng.gen_range(12..=24),
             ("spruce", _) => rng.gen_range(6..=10),
             ("jungle", _) => rng.gen_range(5..=10),
+            ("oak", _) if rng.gen_ratio(1, 10) => rng.gen_range(8..=11),
             ("birch", _) => rng.gen_range(5..=7),
             ("dark_oak" | "pale_oak", _) => rng.gen_range(6..=9),
             ("cherry" | "acacia" | "mangrove", _) => rng.gen_range(5..=8),
@@ -91,6 +92,17 @@ impl Shape {
                 }
             }
             _ => {
+                if wood == "oak" && height >= 8 {
+                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let fork = top.offset(Vector3::new(0, -rng.gen_range(2..=4), 0));
+                        shape.logs.insert(fork.offset(Vector3::new(dx, 0, dz)));
+                        let tip = fork.offset(Vector3::new(2 * dx, 1, 2 * dz));
+                        shape.logs.insert(tip.down());
+                        shape.logs.insert(tip);
+                        shape.layer(tip, 1, 2);
+                        shape.layer(tip.up(), 1, 1);
+                    }
+                }
                 let radius = if width == 2 { 3 } else { 2 };
                 for (dy, r) in [(-2, radius - 1), (-1, radius), (0, radius), (1, radius - 1)] {
                     shape.layer(top.offset(Vector3::new(0, dy, 0)), width, r);

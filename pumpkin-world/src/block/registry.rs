@@ -57,6 +57,10 @@ pub const LIGHT_FACE_POS_Z: u8 = 1 << 3;
 pub const LIGHT_FACE_NEG_Y: u8 = 1 << 4;
 pub const LIGHT_FACE_POS_Y: u8 = 1 << 5;
 
+/// Collision support includes opaque cubes and transparent blocks, independently of light.
+pub fn support_faces(id: u16) -> u8 {
+    get_state_by_state_id(id).map_or(0, |s| shape_face_mask(s.collision_shapes))
+}
 fn shape_face_mask(shapes: &[u16]) -> u8 {
     if shapes.is_empty() {
         return 0;

@@ -20,6 +20,7 @@ use crate::{
 pub(super) const FARMLAND_CROPS: &[&str] = &[
     "wheat",
     "torchflower_crop",
+    "pitcher_crop",
     "carrots",
     "potatoes",
     "beetroots",
@@ -87,6 +88,15 @@ async fn can_crop_survive(world: &World, name: &str, pos: &BlockPos) -> bool {
     let Ok((below, below_state)) = world.get_block_and_block_state(&pos.down()).await else {
         return false;
     };
+    if name == "pitcher_crop" && below.id == Block::PITCHER_CROP.id {
+        let Some(here) = loaded_state(world, *pos).await else {
+            return false;
+        };
+        return Block::from_state_id(here).is_some_and(|v| v.id == below.id)
+            && prop(&below, here, "half") == "upper"
+            && prop(&below, below_state.id, "half") == "lower"
+            && prop(&below, below_state.id, "age") == prop(&below, here, "age");
+    }
     if FARMLAND_CROPS.contains(&name) {
         return below.name == "farmland";
     }
@@ -298,6 +308,14 @@ impl PumpkinBlock for CropBlock {
         let state_id = cur.id;
 
         match self.0 {
+            "pitcher_crop" => {
+                if prop(block, state_id, "half") == "lower"
+                    && farmland_tick(world, block, *pos).await.is_some()
+                    && let Some(plan) = growth::pitcher(world, *pos, state_id).await
+                {
+                    plan.commit(world).await;
+                }
+            }
             "wheat" | "carrots" | "potatoes" | "beetroots" | "melon_stem" | "pumpkin_stem"
             | "torchflower_crop" => {
                 let beet = self.0 == "beetroots";

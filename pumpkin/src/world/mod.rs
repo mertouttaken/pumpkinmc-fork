@@ -2623,7 +2623,7 @@ impl World {
         let paired = old_block
             .as_ref()
             .filter(|old| {
-                matches!(old.name, "tall_grass" | "large_fern")
+                matches!(old.name, "tall_grass" | "large_fern" | "pitcher_crop")
                     && new_block.as_ref().is_some_and(|new| new.id != old.id)
             })
             .and_then(|old| {

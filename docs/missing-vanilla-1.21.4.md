@@ -35,10 +35,15 @@ The separate local report `missing-enchantments-1.21.4.md` describes the origina
 
 Remaining minor vanilla 1.21.4 gaps inside Skyblock scope (source-reviewed; gameplay verification separate):
 
-#### 2. Block, plant & redstone edge cases
-- [ ] **Bone meal / plant growth details:** Exact vanilla tree/mushroom/moss template parity, underwater coral garden generation, `glow_lichen` spread and `pitcher_crop` growth.
-- [ ] **Complex rail junctions & partial supports:** Complex redstone-switched T-junction rail transitions and full partial-shape support coverage on connected/attached blocks.
-- [ ] **Ice melt & unloaded light boundaries:** Unloaded-chunk light boundaries beyond the loaded 3×3 neighborhood remain open/dark until loaded; `frosted_ice` thaw remains timer-weighted rather than full light/neighbor aging.
+#### 16.2 — Block, plant and redstone edge cases
+
+- [x] Pitcher crops now advance through ages 0–4 with natural ticks and bone meal. Ages 3 and 4 require both halves. Removing either half clears its partner under the same chunk lock.
+- [x] Bone meal spreads glow lichen across supported faces and produces seagrass in source water, with coral and fans in warm oceans. Hand use and dispensers share the growth planner. Tall oak branches, occasional double-height mushrooms and moss elevation sampling extend the existing templates.
+- [x] Ordinary rail junctions choose corners by redstone power, including updates from above and below. Connections use the union of collision faces for stair and other multipart supports.
+- [x] Frosted ice runs random aging independently of scheduled ticks. Missing horizontal neighbors defer thaw decisions until the chunk is available. Existing light thresholds and adjacent ice aging remain in effect.
+- [ ] Remaining approximations include exact world-generation templates, coral wall fans, per-block attachment exceptions and light from unloaded chunks. No missing chunk is generated for growth or thaw checks.
+
+**Owner checks pending.** Grow a pitcher pod under a ceiling, clear the ceiling, fertilize the upper half and break either half. Compare a warm ocean with ordinary water. Toggle each orientation of a rail T-junction and inspect frosted ice at a chunk edge.
 
 #### 3. Component, NBT & client sync subtleties
 - [ ] **Runtime gameplay overrides for imported components:** Imported `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` and `debug_stick_state` payloads are preserved on storage/transport, while runtime gameplay still reads base item defaults (`attribute_modifiers` armor/toughness is active). Unsupported nested NBT stacks remain in `archived-slots.json`.

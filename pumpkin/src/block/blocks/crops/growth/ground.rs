@@ -125,7 +125,9 @@ pub(super) async fn scatter(plan: &mut Growth, w: &World, p: BlockPos, b: &Block
                 continue;
             }
             let center = p.offset(Vector3::new(x, 0, z));
-            for base in [center.up(), center, center.down()] {
+            let reach = if nether { 1 } else { 5 };
+            for dy in std::iter::once(0).chain((1..=reach).flat_map(|n| [n, -n])) {
+                let base = center.offset(Vector3::new(0, dy, 0));
                 let Some(soil) = plan.read(w, base).await.and_then(Block::from_state_id) else {
                     break;
                 };

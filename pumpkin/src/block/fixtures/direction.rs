@@ -149,6 +149,22 @@ async fn rail_shape(w: &World, pos: BlockPos, curves: bool, initial: &str) -> &'
         }
     }
     if curves {
+        if links.count_ones() >= 3 {
+            let powered =
+                crate::block::blocks::redstone::block_receives_redstone_power(w, &pos).await;
+            let corners = [
+                (5, "north_west"),
+                (9, "north_east"),
+                (6, "south_west"),
+                (10, "south_east"),
+            ];
+            for i in 0..4 {
+                let (mask, shape) = corners[if powered { i } else { 3 - i }];
+                if links & mask == mask {
+                    return shape;
+                }
+            }
+        }
         match links {
             5 => return "north_west",
             9 => return "north_east",
@@ -188,34 +204,17 @@ pub(crate) fn sturdy_neighbor(b: &Block, id: u16, side: D) -> bool {
     {
         return false;
     }
-    collision_shapes(id).is_some_and(|shapes| {
-        shapes.iter().any(|s| {
-            if s.min[1] > 0. || s.max[1] < 1. {
-                return false;
-            }
-            match side {
-                D::East | D::West => {
-                    s.min[2] <= 0.
-                        && s.max[2] >= 1.
-                        && if side == D::East {
-                            s.min[0] <= 0.
-                        } else {
-                            s.max[0] >= 1.
-                        }
-                }
-                D::North | D::South => {
-                    s.min[0] <= 0.
-                        && s.max[0] >= 1.
-                        && if side == D::South {
-                            s.min[2] <= 0.
-                        } else {
-                            s.max[2] >= 1.
-                        }
-                }
-                _ => false,
-            }
-        })
-    })
+    use pumpkin_world::block::registry::{
+        LIGHT_FACE_NEG_X, LIGHT_FACE_NEG_Z, LIGHT_FACE_POS_X, LIGHT_FACE_POS_Z, support_faces,
+    };
+    let face = match side {
+        D::East => LIGHT_FACE_NEG_X,
+        D::West => LIGHT_FACE_POS_X,
+        D::North => LIGHT_FACE_POS_Z,
+        D::South => LIGHT_FACE_NEG_Z,
+        _ => return false,
+    };
+    support_faces(id) & face != 0
 }
 
 async fn wall_or_pane(w: &World, b: &Block, id: u16, pos: BlockPos) -> u16 {

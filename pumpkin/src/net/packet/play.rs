@@ -1613,6 +1613,24 @@ impl Player {
             }
         }
         if let Some(stack) = held_item.as_ref()
+            && stack.item.id == Item::BONE_MEAL.id
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Creative | GameMode::Survival
+            )
+            && block.id != Block::WATER.id
+        {
+            let water = location.offset(face.to_offset());
+            if crate::entity::ai::path::loaded_state(world, water).await
+                == Some(Block::WATER.default_state_id)
+                && self
+                    .fertilize(world, &Block::WATER, water, slot_id, stack)
+                    .await
+            {
+                return Ok(());
+            }
+        }
+        if let Some(stack) = held_item.as_ref()
             && matches!(
                 self.gamemode.load(),
                 GameMode::Survival | GameMode::Creative
