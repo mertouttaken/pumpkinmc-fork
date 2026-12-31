@@ -106,7 +106,6 @@ plugins/**/*.dylib
 plugins/**/*.dll
 world/*
 
-graphify-out
 docs
 
 GEMINI.md
