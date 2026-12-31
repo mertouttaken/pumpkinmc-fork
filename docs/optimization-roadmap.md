@@ -1,6 +1,6 @@
 # Pumpkin 1.21.4 optimization handoff
 
-**Gemini, start at phase 3 on master.** This plan is independent of the missing-vanilla feature phases. Phases 3–10 are investigation targets, not confirmed bottlenecks. Read memory.md and any current repository instructions first. Use Graphify to locate callers, then verify them against HEAD. Keep the owner's updates in Turkish and Git messages in English.
+**Gemini, start at phase 4 on master.** This plan is independent of the missing-vanilla feature phases. Phases 4–10 are investigation targets, not confirmed bottlenecks. Read memory.md and any current repository instructions first. Use Graphify to locate callers, then verify them against HEAD. Keep the owner's updates in Turkish and Git messages in English.
 
 ## Operating rules
 
@@ -14,14 +14,9 @@
 
 - [x] **1 — Registry and entity queries** (166afb901). Shared state tables and support masks, species and item ID indexes, cheaper proximity queries. Keep indexes consistent on replacement and removal. Item component and stack checks remain mandatory.
 - [x] **2 — Chunk encoding, light queries and random ticks** (55cff4e20). Validated thread-local palette hints, diamond-shaped light search and registry-specific random tick lookup. Preserve the 256/257 palette transition, first-seen order and handler registration invalidation. Both phases passed cargo check. No gameplay or performance runs.
+- [x] **3 — Entity tracking and viewer updates** (df3717f06). Files: `pumpkin/src/entity/tracker.rs`, `pumpkin/src/world/mod.rs`, `pumpkin/src/entity/player.rs`, `pumpkin/src/entity/mod.rs`. Replaced per-entity viewer `HashMap`s with sorted `Vec<(usize, Weak<Player>)>` + `AtomicUsize` viewer counts, cached static `EntityType` tracking/activation classes (config values still read live), reused flat CSR spatial grids and per-tick `PlayerSnap` scratch buffers (`TrackerScratch` / `ActivationGuard`, releasing locks before `.await` and clearing player `Arc`s on drop), matched active viewers via `ptr::eq` before falling back to `Weak::upgrade()`, pre-filtered visible recipients in `publish_spawn` and `send_mobs`, avoided holding `world.read()` across awaits in `look_at`/`sync_motion`, and streamlined metadata storage/replay and `forget_all`. Checks: `rustfmt --edition 2024 --config skip_children=true`, `git diff --check`, `cargo +stable-x86_64-pc-windows-gnu check --locked --offline --package pumpkin` (0 code warnings; pre-existing `tauri-winres` manifest warning only), plus independent read-only subagent review (0 critical/high; 1 medium + 2 low edge cases fixed and re-checked). Remaining risks: live gameplay/runtime validation pending for late joins, teleports, dimension changes, disconnects, spectating/riding across grid cells, and scratch high-water-mark capacity under population spikes.
 
 ## Remaining phases
-
-### 3 — Entity tracking and viewer updates
-
-- [ ] Inspect pumpkin/src/entity/tracker.rs (refresh_viewers, send_to_viewers), pumpkin/src/world/entity_registry.rs and World::tick in pumpkin/src/world/mod.rs.
-- Trace the existing viewer grid and known-entity sets. Look for repeated set construction, UUID lookups and Arc clones. Reuse scratch capacity or process set differences where membership is unchanged. Avoid global movement caches without complete invalidation.
-- Preserve per-viewer visibility, spawn before movement, metadata, gear, passengers and removal. Review late joins, teleports, dimension changes, disconnects and reused IDs. Release locks before network awaits.
 
 ### 4 — Mob movement, AI and collisions
 
