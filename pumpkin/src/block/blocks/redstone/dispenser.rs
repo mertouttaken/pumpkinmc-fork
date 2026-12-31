@@ -1490,16 +1490,24 @@ async fn trigger_crafter(world: &Arc<World>, block: &Block, pos: &BlockPos) {
             }
             pumpkin_inventory::crafting::check_if_matches_crafting(grid)
         };
-        if let Some(output) = result {
-            let mut slots = locked.all_slots();
-            for slot in slots.iter_mut().take(9) {
-                pumpkin_inventory::crafting::consume_ingredient(slot, &mut remainders);
+        if let Some(mut output) = result {
+            if pumpkin_inventory::crafting::is_map_extending(&output)
+                && !world.finish_map(&mut output, "paper").await
+            {
+                None
+            } else {
+                let mut slots = locked.all_slots();
+                let count = slots.len().min(9);
+                pumpkin_inventory::crafting::consume_crafting_slots(
+                    &mut slots[..count],
+                    &mut remainders,
+                );
+                // Refresh preview output slot (index 9) if present.
+                if slots.len() > 9 {
+                    *slots[9] = None;
+                }
+                Some(output)
             }
-            // Refresh preview output slot (index 9) if present.
-            if slots.len() > 9 {
-                *slots[9] = None;
-            }
-            Some(output)
         } else {
             None
         }

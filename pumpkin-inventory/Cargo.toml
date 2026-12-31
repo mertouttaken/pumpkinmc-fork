@@ -13,6 +13,7 @@ pumpkin-util = { path = "../pumpkin-util" }
 
 log.workspace = true
 rayon.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 

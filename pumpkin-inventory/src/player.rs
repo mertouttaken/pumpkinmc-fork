@@ -400,9 +400,9 @@ impl Container for PlayerInventory {
     }
 
     fn recipe_used(&mut self, overflow: &mut Vec<ItemStack>) {
-        for slot in &mut self.crafting {
-            crate::crafting::consume_ingredient(slot, overflow);
-        }
+        let [s0, s1, s2, s3] = &mut self.crafting;
+        let mut slots = [s0, s1, s2, s3];
+        crate::crafting::consume_crafting_slots(&mut slots, overflow);
     }
     fn crafting_output_slot(&self) -> Option<usize> {
         Some(SLOT_CRAFT_OUTPUT)

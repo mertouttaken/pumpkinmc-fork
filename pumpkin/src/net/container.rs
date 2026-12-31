@@ -461,6 +461,7 @@ impl Player {
                     OptionallyCombinedContainer::new(&mut inv, opened_container.as_deref_mut());
                 combined.craft();
                 if let Some(stack) = combined.crafted_item_slot().cloned() {
+                    let map_extend = pumpkin_inventory::crafting::is_map_extending(&stack);
                     if shift {
                         // Each batch must fit in full before consuming its ingredients.
                         let mut items = inv
@@ -469,8 +470,17 @@ impl Player {
                             .map(|s| s.cloned())
                             .collect::<Vec<_>>();
                         for _ in 0..64 {
+                            let mut out = stack.clone();
+                            if map_extend {
+                                // A newly extended map receives a fresh map_id, so it needs an empty slot.
+                                if !items.iter().any(Option::is_none)
+                                    || !self.world().await.finish_map(&mut out, "paper").await
+                                {
+                                    break;
+                                }
+                            }
                             let mut next = items.clone();
-                            if !super::recipes::insert(&mut next, stack.clone()) {
+                            if !super::recipes::insert(&mut next, out) {
                                 break;
                             }
                             let mut combined = OptionallyCombinedContainer::new(
@@ -492,20 +502,34 @@ impl Player {
                         }
                     } else {
                         let mut cursor = self.carried_item.lock().await;
-                        let taken = match cursor.as_mut() {
-                            None => {
-                                *cursor = Some(stack);
-                                true
+                        let taken = if map_extend {
+                            if cursor.is_none() {
+                                let mut out = stack;
+                                if self.world().await.finish_map(&mut out, "paper").await {
+                                    *cursor = Some(out);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
                             }
-                            Some(s)
-                                if *s == stack
-                                    && s.item_count.saturating_add(stack.item_count)
-                                        <= s.item.components.max_stack_size =>
-                            {
-                                s.item_count += stack.item_count;
-                                true
+                        } else {
+                            match cursor.as_mut() {
+                                None => {
+                                    *cursor = Some(stack);
+                                    true
+                                }
+                                Some(s)
+                                    if *s == stack
+                                        && s.item_count.saturating_add(stack.item_count)
+                                            <= s.item.components.max_stack_size =>
+                                {
+                                    s.item_count += stack.item_count;
+                                    true
+                                }
+                                _ => false,
                             }
-                            _ => false,
                         };
                         if taken {
                             combined.recipe_used(&mut remainders);

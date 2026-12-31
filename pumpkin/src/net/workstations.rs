@@ -66,9 +66,10 @@ pub fn output(slots: &[&mut Option<ItemStack>]) -> Option<ItemStack> {
             "paper" | "glass_pane" => {
                 out.item_count = 1;
                 out.patch.added.retain(|(id, _)| *id != 38);
+                // Protocol 769 MapPostProcessing: 0 = LOCK, 1 = SCALE.
                 out.patch
                     .added
-                    .push((38, vec![u8::from(second.item.registry_key == "glass_pane")]));
+                    .push((38, vec![u8::from(second.item.registry_key == "paper")]));
             }
             _ => return None,
         }
