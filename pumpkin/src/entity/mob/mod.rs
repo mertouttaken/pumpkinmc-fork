@@ -468,11 +468,41 @@ pub async fn from_type(
 ) -> Arc<dyn EntityBase> {
     from_entity(world.create_entity(position, entity_type)).await
 }
+pub(crate) fn accepts_armor(n: &str) -> bool {
+    matches!(
+        n,
+        "zombie"
+            | "zombie_villager"
+            | "husk"
+            | "drowned"
+            | "zombified_piglin"
+            | "skeleton"
+            | "stray"
+            | "bogged"
+            | "wither_skeleton"
+            | "piglin"
+            | "piglin_brute"
+    )
+}
+
 pub(crate) async fn from_entity(entity: Entity) -> Arc<dyn EntityBase> {
+    from_entity_reserving(entity, [false; 6]).await
+}
+
+// Saved equipment takes precedence over a fresh natural armor roll on reload.
+pub(super) async fn from_entity_reserving(
+    entity: Entity,
+    occupied: [bool; 6],
+) -> Arc<dyn EntityBase> {
     let entity_type = entity.entity_type;
     let difficulty = entity.world.read().await.current_difficulty();
+    let mut natural_gear = drops::equipment(&entity, difficulty);
+    if accepts_armor(entity_type.resource_name) {
+        natural_gear
+            .retain(|(slot, _)| !matches!(*slot as usize, 2..=5) || !occupied[*slot as usize]);
+    }
     let mob = MobEntity {
-        natural_gear: drops::equipment(&entity, difficulty),
+        natural_gear,
         special: Default::default(),
         fuse: Default::default(),
         from_spawner: std::sync::atomic::AtomicBool::new(false),
@@ -582,6 +612,14 @@ impl MobEntity {
             };
         }
         let mut stats = (0., 0.);
+        if accepts_armor(self.living_entity.entity.entity_type.resource_name) {
+            let animal = self.animal.lock().await;
+            for stack in animal.gear[2..].iter().flatten() {
+                let (armor, toughness) = super::survival::armor_stats(stack.item.registry_key);
+                stats.0 += armor;
+                stats.1 += toughness;
+            }
+        }
         for (slot, stack) in &self.natural_gear {
             if matches!(slot, Feet | Legs | Chest | Head) {
                 let (armor, toughness) = super::survival::armor_stats(stack.item.registry_key);

@@ -1179,7 +1179,7 @@ impl Player {
 }
 
 impl MobEntity {
-    async fn sync_wolf_armor(&self, animal: &Animal) {
+    pub(crate) async fn sync_wolf_armor(&self, animal: &Animal) {
         self.living_entity
             .send_equipment_changes(&[(
                 EquipmentSlot::Body,

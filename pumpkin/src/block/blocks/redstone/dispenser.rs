@@ -1031,6 +1031,7 @@ async fn special(
                 && dest.is_none()
             {
                 *dest = Some(s.clone());
+                inv.increment_state_id();
                 player.sync_inventory_slot(&mut inv, index).await;
                 drop(inv);
                 player
@@ -1041,7 +1042,10 @@ async fn special(
             }
         }
     }
-    if matches!(name, "shears" | "saddle") || name.ends_with("_horse_armor") || slot.is_some() {
+    if matches!(name, "shears" | "saddle" | "wolf_armor" | "chest")
+        || name.ends_with("_horse_armor")
+        || slot.is_some()
+    {
         let targets: Vec<_> = w
             .entities
             .read()
@@ -1058,6 +1062,62 @@ async fn special(
             let e = t.get_entity();
             let kind = e.entity_type.resource_name;
             let mut a = m.animal.lock().await;
+            // Recheck after waiting on the animal. Removal, death or movement can win the race.
+            if m.living_entity.health.load() <= 0.
+                || !e.bounding_box.load().intersects(&bounds)
+                || !w
+                    .entities
+                    .read()
+                    .await
+                    .get(&e.entity_uuid)
+                    .is_some_and(|live| Arc::ptr_eq(live, &t))
+            {
+                continue;
+            }
+            if name == "wolf_armor"
+                && kind == "wolf"
+                && a.owner.is_some()
+                && a.age >= 0
+                && a.gear[4].is_none()
+            {
+                a.gear[4] = Some(s.clone());
+                m.sync_wolf_armor(&a).await;
+                return Some((true, None));
+            }
+            if name == "chest"
+                && matches!(kind, "donkey" | "mule")
+                && a.owner.is_some()
+                && a.age >= 0
+                && !a.chest
+                && a.gear[1].is_none()
+            {
+                let mut ride = m.ride.lock().await;
+                let old = ride.menu(kind, false);
+                // Do not detach a live horse inventory from its viewers.
+                if w.open_containers
+                    .read()
+                    .await
+                    .values()
+                    .any(|view| Arc::ptr_eq(&view.contents(), &old))
+                {
+                    return fail;
+                }
+                let mut expanded = pumpkin_inventory::HorseMenu::new(false, true);
+                let mut previous = old.lock().await;
+                if previous.all_slots_ref()[1].is_some() {
+                    return fail;
+                }
+                *expanded.all_slots()[0] = previous.all_slots()[0].take();
+                ride.storage = Some(Arc::new(tokio::sync::Mutex::new(Box::new(expanded))));
+                a.gear[1] = Some(s.clone());
+                a.chest = true;
+                drop(previous);
+                drop(ride);
+                drop(a);
+                e.send_meta_data(&[Metadata::new(18, MetaDataType::Boolean, true)])
+                    .await;
+                return Some((true, None));
+            }
             if name == "shears" && kind == "sheep" && a.age >= 0 && a.sheared == 0 {
                 a.sheared = 400;
                 drop(a);
@@ -1077,18 +1137,41 @@ async fn special(
                 && crate::entity::animals::horse(kind)
                 && (name == "saddle" || (kind == "horse" && name.ends_with("_horse_armor")))
             {
-                let storage = m.ride.lock().await.menu(kind, a.chest);
+                let mut ride = m.ride.lock().await;
+                let storage = ride.menu(kind, a.chest);
+                if w.open_containers
+                    .read()
+                    .await
+                    .values()
+                    .any(|view| Arc::ptr_eq(&view.contents(), &storage))
+                {
+                    return fail;
+                }
                 let mut menu = storage.lock().await;
                 let index = usize::from(name != "saddle");
                 if let Some(dest) = menu.all_slots().get_mut(index)
                     && dest.is_none()
                 {
                     **dest = Some(s.clone());
+                    drop(menu);
+                    if index == 0 {
+                        a.saddle = true;
+                        riding::horse_flags(e, &a).await;
+                    } else {
+                        ride.armor = Some(s.clone());
+                        m.living_entity
+                            .send_equipment_changes(&[(EquipmentSlot::Body, s.clone())])
+                            .await;
+                    }
                     return Some((true, None));
                 }
             }
-            if kind == "armor_stand"
+            if (kind == "armor_stand" || mob::accepts_armor(kind))
                 && let Some((index, equipment)) = slot
+                && !m
+                    .natural_gear
+                    .iter()
+                    .any(|(slot, _)| *slot as usize == equipment as usize)
             {
                 let gear = 2 + SLOT_BOOT - index;
                 if a.gear[gear].is_none() {
@@ -1143,7 +1226,12 @@ async fn special(
             .added
             .iter()
             .any(|(key, _)| matches!(key, 5 | 47..=49 | 62));
-    if custom_spawn && !w.worldborder.lock().await.contains_block(&p) {
+    if (name.ends_with("_spawn_egg")
+        || name
+            .strip_suffix("_bucket")
+            .is_some_and(mob::spawn_data::aquatic))
+        && (!(-64..320).contains(&p.0.y) || !w.worldborder.lock().await.contains_block(&p))
+    {
         return fail;
     }
     let Ok((block, bs)) = w.get_block_and_block_state(&p).await else {

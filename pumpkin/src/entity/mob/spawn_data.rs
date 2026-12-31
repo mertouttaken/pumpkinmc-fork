@@ -25,6 +25,7 @@ pub(crate) struct SpawnTraits {
     pub invulnerable: bool,
     pub persistent: bool,
     pub bucket: bool,
+    pub baby: bool,
     pub variant: Option<i32>,
     pub color: u8,
     #[serde(default, skip_serializing_if = "zero_i64")]
@@ -42,9 +43,49 @@ pub(crate) fn aquatic(n: &str) -> bool {
     )
 }
 
+fn zombie_family(n: &str) -> bool {
+    matches!(
+        n,
+        "zombie" | "husk" | "drowned" | "zombie_villager" | "zombified_piglin"
+    )
+}
+
+const SALMON_SIZES: [&str; 3] = ["small", "medium", "large"];
+const FROG_VARIANTS: [&str; 3] = ["temperate", "warm", "cold"];
+
 impl SpawnTraits {
+    // Only call on a new, unpublished entity. Derive size from the species on every load.
+    pub(crate) fn install(self: Box<Self>, entity: &mut Entity) -> Option<()> {
+        let kind = entity.entity_type;
+        if !self.valid(kind.resource_name) {
+            return None;
+        }
+        let scale = match (kind.resource_name, self.variant) {
+            ("salmon", Some(0)) => 0.5,
+            ("salmon", Some(2)) => 1.5,
+            _ if self.baby => 0.5,
+            _ => 1.0,
+        };
+        if scale != 1.0 {
+            let mut size = entity.bounding_box_size.load();
+            size.width = kind.dimension[0] * scale;
+            size.height = kind.dimension[1] * scale;
+            let pos = entity.pos.load();
+            entity.bounding_box_size.store(size);
+            entity
+                .bounding_box
+                .store(pumpkin_util::math::boundingbox::BoundingBox::new_from_pos(
+                    pos.x, pos.y, pos.z, &size,
+                ));
+            entity.standing_eye_height = kind.eye_height * scale;
+        }
+        entity.invulnerable.store(self.invulnerable, Relaxed);
+        entity.item_traits.set(self).ok()
+    }
+
     pub(crate) fn valid(&self, n: &str) -> bool {
         if (self.bucket && !aquatic(n))
+            || (self.baby && !zombie_family(n))
             || self.color > 15
             || (self.color != 0 && n != "sheep")
             || self.hunting_cooldown < 0
@@ -55,7 +96,10 @@ impl SpawnTraits {
         }
         match (n, self.variant) {
             (_, None) => true,
-            ("frog", Some(v)) => (0..=2).contains(&v),
+            ("frog" | "salmon", Some(v)) => (0..=2).contains(&v),
+            ("rabbit", Some(v)) => (0..=5).contains(&v),
+            ("parrot", Some(v)) => (0..=4).contains(&v),
+            ("horse", Some(v)) => (0..=6).contains(&(v & 255)) && (0..=4).contains(&(v >> 8)),
             ("axolotl", Some(v)) => (0..=4).contains(&v),
             ("tropical_fish", Some(v)) => {
                 let [size, pattern, body, accent] = v.to_le_bytes();
@@ -238,7 +282,16 @@ pub(crate) async fn from_item(
     bucket: bool,
 ) -> Option<Arc<dyn EntityBase>> {
     let n = kind.resource_name;
-    if n == "phantom" || (bucket && !aquatic(n)) {
+    let suffix = if bucket { "_bucket" } else { "_spawn_egg" };
+    if n == "phantom"
+        || (bucket && !aquatic(n))
+        || stack.item.registry_key.strip_suffix(suffix) != Some(n)
+        || stack
+            .patch
+            .added
+            .iter()
+            .any(|(key, _)| matches!(key, 5 | 47..=49 | 62) && stack.patch.removed.contains(key))
+    {
         return None;
     }
     let mut data = SpawnTraits {
@@ -263,6 +316,7 @@ pub(crate) async fn from_item(
     let mut age = 0;
     let mut sheared = false;
     let mut powered = false;
+    let mut brown = false;
     let mut from_spawner = false;
     for (key, value) in payload.unwrap_or_default().child_tags {
         match key.as_str() {
@@ -297,7 +351,28 @@ pub(crate) async fn from_item(
                 health = Some(h.min(kind.max_health.unwrap_or(20.)));
             }
             "Age" if animal_kind(n) || matches!(n, "villager" | "tadpole") => {
-                age = value.extract_int()?
+                age = value.extract_int()?;
+                if n == "tadpole" && !(0..=super::TADPOLE_TICKS).contains(&age) {
+                    return None;
+                }
+            }
+            "IsBaby" if zombie_family(n) => data.baby = flag(&value)?,
+            "type" if n == "salmon" => {
+                let size = value.extract_string()?;
+                data.variant = Some(SALMON_SIZES.iter().position(|s| *s == size)? as i32);
+            }
+            "variant" if n == "frog" => {
+                let raw = value.extract_string()?;
+                let key = raw.strip_prefix("minecraft:").unwrap_or(raw);
+                data.variant = Some(FROG_VARIANTS.iter().position(|s| *s == key)? as i32);
+            }
+            "RabbitType" if n == "rabbit" => data.variant = Some(value.extract_int()?),
+            "Type" if n == "mooshroom" => {
+                brown = match value.extract_string()?.as_str() {
+                    "brown" => true,
+                    "red" => false,
+                    _ => return None,
+                }
             }
             "HuntingCooldown" if n == "axolotl" => {
                 data.hunting_cooldown = match value {
@@ -311,7 +386,10 @@ pub(crate) async fn from_item(
             "Color" if n == "sheep" => data.color = value.extract_byte()?.try_into().ok()?,
             "Sheared" if n == "sheep" => sheared = flag(&value)?,
             "powered" if n == "creeper" => powered = flag(&value)?,
-            "Variant" if matches!(n, "axolotl" | "tropical_fish") && data.variant.is_none() => {
+            "Variant"
+                if matches!(n, "axolotl" | "tropical_fish" | "horse" | "parrot")
+                    && data.variant.is_none() =>
+            {
                 data.variant = Some(value.extract_int()?)
             }
             "BucketVariantTag" if n == "tropical_fish" && data.variant.is_none() => {
@@ -322,27 +400,24 @@ pub(crate) async fn from_item(
         }
     }
     data.name = data.name.or(title);
-    if !data.valid(n) {
-        return None;
-    }
-    let target = super::from_type(kind, pos, world).await;
+    let cooldown = data.hunting_cooldown;
+    let mut entity = world.create_entity(pos, kind);
+    Box::new(data).install(&mut entity)?;
+    let target = super::from_entity(entity).await;
     let m = target.mob()?;
-    let e = target.get_entity();
     if let Some(h) = health {
         m.living_entity.health.store(h);
     }
     m.from_spawner.store(from_spawner, Relaxed);
-    if powered {
+    if powered || brown {
         m.special.variant.store(true, Relaxed);
     }
     {
         let mut animal = m.animal.lock().await;
         animal.age = age;
-        animal.hunting_cooldown = data.hunting_cooldown;
+        animal.hunting_cooldown = cooldown;
         animal.sheared = if sheared { 400 } else { 0 };
     }
-    e.invulnerable.store(data.invulnerable, Relaxed);
-    e.item_traits.set(Box::new(data)).ok()?;
     Some(target)
 }
 
@@ -385,8 +460,16 @@ pub(crate) fn bucket_stack(
             tag.put_long("HuntingCooldown", animal.hunting_cooldown);
             tag.put_int("Variant", traits.and_then(|t| t.variant).unwrap_or(0));
         }
+        "salmon" => {
+            if let Some(v) = traits.and_then(|t| t.variant) {
+                tag.put_string(
+                    "type",
+                    SALMON_SIZES.get(usize::try_from(v).ok()?)?.to_string(),
+                );
+            }
+        }
         "tadpole" => {
-            tag.put_int("Age", age);
+            tag.put_int("Age", age.clamp(0, super::TADPOLE_TICKS));
         }
         "tropical_fish" => {
             if let Some(v) = traits.and_then(|t| t.variant) {

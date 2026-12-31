@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.7 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.8 implemented pending gameplay verification |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -51,7 +51,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 - [x] 15.5 Add villager reputation sharing and negative price adjustments. Review biome-dependent trades.
 - [x] 15.6 Expand bone meal targets, tree shapes and grass or moss distribution.
 - [x] 15.7 Implement tadpole metamorphosis and refine Warden and other special mob behavior.
-- [ ] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
+- [x] 15.8 Extend dispenser equipment handling and validated entity data for spawn eggs and buckets.
 - [ ] 15.9 Refine spawn habitat, regional difficulty, iron golem placement and irrigation near unloaded chunks.
 
 #### Low priority
@@ -166,6 +166,35 @@ A melee strike requires sight, has a 36-tick interval and disables a blocking sh
 **Limits.** Vibration sensing samples nearby players and does not reproduce the complete game-event, scent, projectile, burrowing or non-player target system. The conversion uses a new entity identity. A missing biome override uses temperate. Region and inventory saves remain separate transactions.
 
 **Owner verification pending.** Capture and release a nearly mature tadpole, feed it, observe the variant in warm and cold sections and reconnect after saving. Try simultaneous capture at maturity and a full chunk. Compare walking, sneaking, wool floors and a wool wall. Check idle Darkness with sonic attacks disabled, a blocked melee hit, charge cancellation and a through-wall sonic hit. Observe an injured idle Wither and witch and a submerged idle Enderman.
+
+#### 15.8 — Dispenser equipment and validated spawn data
+
+**Equipment.** Dispensers preserve a single stack with its components. Adult tamed wolves can receive wolf armor. Adult tamed donkeys and mules can receive a chest without losing the saddle. Horse saddles and body armor update tracked equipment immediately. A horse inventory that is open blocks the change and returns the item through dispenser recovery. Droppers continue to use the transfer path.
+
+Zombies, zombie villagers, husks, drowned, zombified piglins, skeletons, strays, bogged, wither skeletons, piglins and piglin brutes accept wearable head, chest, leg and foot items in empty slots. Natural equipment takes precedence at insertion. Saved equipment reserves its slots before the next natural roll. Worn armor contributes to defense and toughness when the vanilla armor formula is enabled. The normal death path handles equipped items and the vanishing curse. No dropped-item persistence was added.
+
+**Egg and bucket data.** Both player and dispenser paths check the actual item species, recognized fields and ranges before admission. The existing flat NBT limit and component checks still apply. No passengers, custom inventories or arbitrary command data are accepted.
+
+| Species | Additional accepted data |
+| --- | --- |
+| Salmon | Lowercase `type` with `small`, `medium` or `large`. Recapture preserves the size. |
+| Frog | Lowercase `variant` with temperate, warm or cold names, optionally prefixed with `minecraft:`. |
+| Horse | Integer `Variant` with coat 0–6 and markings 0–4 in the next byte. |
+| Parrot and rabbit | Integer `Variant` 0–4 for parrots and `RabbitType` 0–5 for rabbits. |
+| Mooshroom | String `Type` with red or brown. |
+| Zombie family | Byte `IsBaby` 0 or 1 for zombies, husks, drowned, zombie villagers and zombified piglins. |
+| Tadpole | Integer `Age` between 0 and 24,000 inclusive. |
+
+**Source review**
+
+| Severity | Risk | Change |
+| --- | --- | --- |
+| HIGH | Replacing a pack inventory while a viewer has the old menu could detach a live saddle. | Hold the animal and ride locks, reject open storage and move the saddle exactly once. |
+| HIGH | A new natural equipment roll could overlap saved armor and count both pieces. | Reserve restored slots at construction and reuse the same gear for tracking, defense and drops. |
+| MEDIUM | Creature variants use different metadata indices. A common slot overwrites horse or parrot flags. | Select the metadata slot by species and restore salmon and baby zombie dimensions from base dimensions. |
+| MEDIUM | A payload could describe an incompatible species or value. | Validate the item suffix and species, reject conflicting component additions and removals, and check variant ranges before publication. |
+
+**Limits and owner checks.** No new llama cargo menu, pig or strider riding, or arbitrary equipment component parser is included. Compare hand and dispenser spawning with valid and invalid data. Capture a sized salmon, release it into an existing source, save and reconnect. Compare zombie armor before and after a restart and check drops. Try a wolf, an occupied equipment slot and a saddled donkey with the menu both open and closed. Repeat with a dropper.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 

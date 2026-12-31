@@ -114,6 +114,8 @@ impl World {
                 && !vehicle(kind)
                 && kind != "armor_stand"
                 && !super::animals::animal_kind(kind)
+                && !(mob::accepts_armor(kind)
+                    && m.animal.lock().await.gear[2..].iter().any(Option::is_some))
             {
                 continue;
             }
@@ -222,25 +224,20 @@ impl World {
                     && !super::animals::frame(n)
                     && !vehicle(n)
                     && n != "armor_stand"
-                    && !super::animals::animal_kind(n))
+                    && !super::animals::animal_kind(n)
+                    && !(mob::accepts_armor(n) && s.gear[2..].iter().any(Option::is_some)))
             {
                 return Err(ErrorKind::InvalidData.into());
             }
             let [x, y, z] = s.pos;
-            let entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
+            let mut entity = Entity::new(id, self.clone(), Vector3::new(x, y, z), kind, false);
             if matches!(n, "villager" | "zombie_villager")
                 && let Some(origin) = s.villager_origin
             {
                 let _ = entity.villager_origin.set(origin);
             }
             if let Some(data) = s.item_traits {
-                entity
-                    .invulnerable
-                    .store(data.invulnerable, std::sync::atomic::Ordering::Relaxed);
-                entity
-                    .item_traits
-                    .set(data)
-                    .map_err(|_| ErrorKind::InvalidData)?;
+                data.install(&mut entity).ok_or(ErrorKind::InvalidData)?;
             }
             entity.set_rotation(s.yaw, s.pitch);
             entity
@@ -253,7 +250,8 @@ impl World {
                     return Err(ErrorKind::InvalidData.into());
                 }
             }
-            let target = mob::from_entity(entity).await;
+            let target =
+                mob::from_entity_reserving(entity, s.gear.each_ref().map(Option::is_some)).await;
             let m = target.mob().ok_or(ErrorKind::InvalidData)?;
             m.living_entity.health.store(s.health);
             m.from_spawner
@@ -374,6 +372,9 @@ impl MobEntity {
             if data.no_ai {
                 meta(&mut buf, 15, MetaDataType::Byte, 1i8);
             }
+            if data.baby {
+                meta(&mut buf, 16, MetaDataType::Boolean, true);
+            }
             if data.bucket {
                 meta(
                     &mut buf,
@@ -385,7 +386,11 @@ impl MobEntity {
             if let Some(v) = data.variant {
                 meta(
                     &mut buf,
-                    17,
+                    match n {
+                        "horse" => 18,
+                        "parrot" => 19,
+                        _ => 17,
+                    },
                     if n == "frog" {
                         MetaDataType::FrogVariant
                     } else {
@@ -526,6 +531,18 @@ impl MobEntity {
                 MetaDataType::OptionalUuid,
                 Some(*id.as_bytes()),
             );
+        }
+        if mob::accepts_armor(n) {
+            for slot in [
+                EquipmentSlot::Feet,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Head,
+            ] {
+                if let Some(stack) = &a.gear[slot as usize] {
+                    equipment.push((slot, Slot::from(stack)));
+                }
+            }
         }
         if n == "wolf"
             && let Some(stack) = &a.gear[4]

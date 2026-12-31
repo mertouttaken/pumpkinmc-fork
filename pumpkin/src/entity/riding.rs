@@ -323,7 +323,7 @@ impl Player {
         ride.sync(e).await;
     }
 }
-async fn horse_flags(e: &Entity, a: &Animal) {
+pub(crate) async fn horse_flags(e: &Entity, a: &Animal) {
     e.send_meta_data(&[Metadata::new(
         17,
         MetaDataType::Byte,
