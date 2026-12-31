@@ -437,6 +437,9 @@ impl Level {
         // Keep deadlines visible to cancellation and deduplication during disk I/O.
         // Snapshot only the requested chunks, preserving insertion order on disk.
         let mut snapshot = HashMap::new();
+        if self
+            .has_block_ticks
+            .load(std::sync::atomic::Ordering::Acquire)
         {
             let ticks = self.block_ticks.lock().await;
             if !ticks.is_empty() {
@@ -448,15 +451,47 @@ impl Level {
                 }
             }
         }
+        let mut dirty_chunks = Vec::new();
         for (coord, chunk) in &chunks {
-            let mut data = chunk.write().await;
-            let pending = snapshot.remove(coord).unwrap_or_default();
-            if data.block_ticks != pending {
-                data.block_ticks = pending;
+            let pending = snapshot.remove(coord);
+            let (unchanged, is_dirty) = {
+                let data = chunk.read().await;
+                let unchanged = match &pending {
+                    Some(pending) => data.block_ticks == *pending,
+                    None => data.block_ticks.is_empty(),
+                };
+                (unchanged, data.dirty)
+            };
+            if !unchanged {
+                let mut data = chunk.write().await;
+                data.block_ticks = pending.unwrap_or_default();
                 data.dirty = true;
+                if !unload {
+                    dirty_chunks.push((*coord, chunk.clone()));
+                }
+            } else if !unload && is_dirty {
+                dirty_chunks.push((*coord, chunk.clone()));
             }
         }
         drop(snapshot);
+
+        if !unload {
+            if dirty_chunks.is_empty() {
+                return true;
+            }
+            let result = self
+                .chunk_saver
+                .save_chunks(&self.level_folder, dirty_chunks.clone())
+                .await;
+            if let Err(error) = &result {
+                log::error!("Chunk save failed, retaining batch for retry: {error}");
+                for (_, chunk) in dirty_chunks {
+                    chunk.write().await.dirty = true;
+                }
+                return false;
+            }
+            return true;
+        }
 
         let result = self
             .chunk_saver
@@ -464,9 +499,6 @@ impl Level {
             .await;
         if let Err(error) = &result {
             log::error!("Chunk save failed, retaining batch for retry: {error}");
-        }
-        if result.is_ok() && !unload {
-            return true;
         }
         let mut ticks = self.block_ticks.lock().await;
         let mut evicted = HashSet::new();
@@ -477,8 +509,7 @@ impl Level {
                 data.dirty = true;
                 continue;
             }
-            if unload
-                && !data.dirty
+            if !data.dirty
                 && self
                     .loaded_chunks
                     .remove_if(&pos, |_, current| {
@@ -549,25 +580,35 @@ impl Level {
             } else if let Some(spawn_chunk) = self.spawn_chunks.get(chunk) {
                 let arc = spawn_chunk.value().clone();
                 let pending = arc.read().await.block_ticks.clone();
-                let mut ticks = self.block_ticks.lock().await;
-                let value = match self.loaded_chunks.entry(*chunk) {
-                    Entry::Occupied(entry) => entry.get().clone(),
-                    Entry::Vacant(entry) => {
-                        self.light_changes
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(*chunk);
-                        for tick in pending {
-                            ticks.push(tick);
+                let value = if pending.is_empty() {
+                    match self.loaded_chunks.entry(*chunk) {
+                        Entry::Occupied(entry) => entry.get().clone(),
+                        Entry::Vacant(entry) => {
+                            self.light_changes
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(*chunk);
+                            entry.insert(arc).value().clone()
                         }
-                        if !ticks.is_empty() {
+                    }
+                } else {
+                    let mut ticks = self.block_ticks.lock().await;
+                    match self.loaded_chunks.entry(*chunk) {
+                        Entry::Occupied(entry) => entry.get().clone(),
+                        Entry::Vacant(entry) => {
+                            self.light_changes
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(*chunk);
+                            for tick in pending {
+                                ticks.push(tick);
+                            }
                             self.has_block_ticks
                                 .store(true, std::sync::atomic::Ordering::Release);
+                            entry.insert(arc).value().clone()
                         }
-                        entry.insert(arc).value().clone()
                     }
                 };
-                drop(ticks);
                 send_chunk(false, value, &channel);
             } else {
                 remaining_chunks.push(*chunk);
@@ -596,28 +637,39 @@ impl Level {
                 }
                 match data {
                     LoadedData::Loaded(chunk) => {
-                        let position = chunk.read().await.position;
-
-                        let block_ticks = chunk.read().await.block_ticks.clone();
-                        let mut ticks = level_block_ticks.lock().await;
-                        let value = match loaded_chunks.entry(position) {
-                            Entry::Occupied(entry) => entry.get().clone(),
-                            Entry::Vacant(entry) => {
-                                changes
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(position);
-                                for tick in block_ticks {
-                                    ticks.push(tick);
+                        let (position, block_ticks) = {
+                            let guard = chunk.read().await;
+                            (guard.position, guard.block_ticks.clone())
+                        };
+                        let value = if block_ticks.is_empty() {
+                            match loaded_chunks.entry(position) {
+                                Entry::Occupied(entry) => entry.get().clone(),
+                                Entry::Vacant(entry) => {
+                                    changes
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(position);
+                                    entry.insert(chunk).value().clone()
                                 }
-                                if !ticks.is_empty() {
+                            }
+                        } else {
+                            let mut ticks = level_block_ticks.lock().await;
+                            match loaded_chunks.entry(position) {
+                                Entry::Occupied(entry) => entry.get().clone(),
+                                Entry::Vacant(entry) => {
+                                    changes
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(position);
+                                    for tick in block_ticks {
+                                        ticks.push(tick);
+                                    }
                                     level_has_block_ticks
                                         .store(true, std::sync::atomic::Ordering::Release);
+                                    entry.insert(chunk).value().clone()
                                 }
-                                entry.insert(chunk).value().clone()
                             }
                         };
-                        drop(ticks);
                         send_chunk(false, value, &load_channel);
                     }
                     LoadedData::Missing(pos) => generate_bridge_send

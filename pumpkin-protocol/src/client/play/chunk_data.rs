@@ -227,8 +227,13 @@ impl ClientPacket for CChunkData<'_> {
             w.write_u8_be(packed_xz)?;
             w.write_i16_be(be.y)?;
             w.write_var_int(&be.kind)?;
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), be.data.clone()).write_unnamed();
-            w.write_slice(&bytes)
+            let mut nbt_writer = pumpkin_nbt::serializer::WriteAdaptor::new(w);
+            nbt_writer
+                .write_u8_be(pumpkin_nbt::COMPOUND_ID)
+                .map_err(|err| WritingError::Serde(err.to_string()))?;
+            be.data
+                .serialize_content(&mut nbt_writer)
+                .map_err(|err| WritingError::Serde(err.to_string()))
         })?;
 
         let (

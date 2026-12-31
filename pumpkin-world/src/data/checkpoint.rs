@@ -52,9 +52,23 @@ fn valid(key: &str) -> bool {
     {
         return uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id);
     }
-    let parts: Vec<_> = key.split('.').collect();
-    matches!(parts.as_slice(), ["region/r", x, z, "mca" | "linear"]
-        if x.parse::<i32>().is_ok() && z.parse::<i32>().is_ok())
+    let mut parts = key.split('.');
+    matches!(
+        (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next()
+        ),
+        (
+            Some("region/r"),
+            Some(x),
+            Some(z),
+            Some("mca" | "linear"),
+            None
+        ) if x.parse::<i32>().is_ok() && z.parse::<i32>().is_ok()
+    )
 }
 
 fn directory(path: &Path) -> io::Result<()> {
@@ -96,21 +110,33 @@ fn list(root: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
+thread_local! {
+    static IO_BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; 128 * 1024]);
+}
+
 fn transfer(src: &Path, mut dst: impl Write) -> io::Result<[u8; 32]> {
     if !fs::symlink_metadata(src)?.is_file() {
         return Err(invalid("Unsafe checkpoint file"));
     }
     let mut reader = fs::File::open(src)?;
     let mut hash = Sha256::new();
-    let mut buf = vec![0; 128 * 1024];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
+    let mut copy_with = |buf: &mut [u8]| -> io::Result<()> {
+        loop {
+            let n = reader.read(buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            hash.update(&buf[..n]);
+            dst.write_all(&buf[..n])?;
         }
-        hash.update(&buf[..n]);
-        dst.write_all(&buf[..n])?;
-    }
+    };
+    IO_BUF.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut buf) => copy_with(&mut buf),
+        Err(_) => {
+            let mut fallback = vec![0; 128 * 1024];
+            copy_with(&mut fallback)
+        }
+    })?;
     Ok(hash.finalize().into())
 }
 
@@ -176,8 +202,19 @@ fn snapshot(root: &Path, running: bool) -> io::Result<()> {
             let to = dest.join(&name);
             // Keep an unchanged copy in the inactive slot without re-writing and
             // syncing every cold region on every save. Never link live world files.
-            let hash = if to.try_exists()? && fs::metadata(&from)?.len() == fs::metadata(&to)?.len()
-            {
+            let same_size_dest = match fs::symlink_metadata(&to) {
+                Ok(to_meta) if to_meta.is_file() => {
+                    let from_meta = fs::symlink_metadata(&from)?;
+                    if !from_meta.is_file() {
+                        return Err(invalid("Unsafe checkpoint file"));
+                    }
+                    from_meta.len() == to_meta.len()
+                }
+                Ok(_) => return Err(invalid("Unsafe checkpoint file")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+            let hash = if same_size_dest {
                 let current = transfer(&from, io::sink())?;
                 if transfer(&to, io::sink())? == current {
                     current

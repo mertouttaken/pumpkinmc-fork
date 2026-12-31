@@ -376,12 +376,24 @@ impl World {
         if chunks.is_empty() {
             return;
         }
+        self.invalidate_chunk_caches_iter(chunks.iter().copied());
+    }
+
+    pub(crate) fn invalidate_chunk_caches_iter(
+        &self,
+        chunks: impl IntoIterator<Item = Vector2<i32>>,
+    ) {
+        let mut iter = chunks.into_iter();
+        let Some(first) = iter.next() else {
+            return;
+        };
         let mut cache = self
             .chunk_packet_cache
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        for pos in chunks {
-            cache.remove(pos);
+        cache.remove(&first);
+        for pos in iter {
+            cache.remove(&pos);
         }
     }
 
@@ -405,18 +417,22 @@ impl World {
         let (biomes, admin_entries) = {
             let admin = self.admin.read().await;
             let biomes = admin.chunk_biomes.get(&pos).copied();
-            let min_x = pos.x << 4;
-            let max_x = min_x + 15;
-            let min_z = pos.z << 4;
-            let max_z = min_z + 15;
-            let entries: Vec<_> = admin
-                .blocks
-                .iter()
-                .filter(|(p, _)| {
-                    p.0.x >= min_x && p.0.x <= max_x && p.0.z >= min_z && p.0.z <= max_z
-                })
-                .map(|(p, data)| (*p, data.clone()))
-                .collect();
+            let entries = if admin.blocks.is_empty() {
+                Vec::new()
+            } else {
+                let min_x = pos.x << 4;
+                let max_x = min_x + 15;
+                let min_z = pos.z << 4;
+                let max_z = min_z + 15;
+                admin
+                    .blocks
+                    .iter()
+                    .filter(|(p, _)| {
+                        p.0.x >= min_x && p.0.x <= max_x && p.0.z >= min_z && p.0.z <= max_z
+                    })
+                    .map(|(p, data)| (*p, data.clone()))
+                    .collect()
+            };
             (biomes, entries)
         };
         // Keep the sorted read guards through cache publication. A writer
@@ -431,7 +447,7 @@ impl World {
                 &block_entities,
                 neighbors,
             );
-            let mut buf = Vec::new();
+            let mut buf = Vec::with_capacity(8192);
             if let Err(err) = packet.write(&mut buf) {
                 log::error!("Failed to serialize chunk ({}, {}): {}", pos.x, pos.z, err);
                 return None;
@@ -495,16 +511,19 @@ impl World {
             complete = false;
             log::error!("Cannot save scoreboard state: {err}");
         }
-        if let Err(err) = self.admin.read().await.save(&world_path) {
+        let admin_encoded = self.admin.read().await.encode_for_save();
+        if let Err(err) = admin_encoded.and_then(|bytes| {
+            crate::net::world_admin::WorldAdminState::write_saved(&world_path, bytes.as_deref())
+        }) {
             complete = false;
             log::error!("Cannot save world admin state: {err}");
         }
-        if let Err(err) = self
+        let gamerules = self
             .gamerules
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .save(&world_path)
-        {
+            .clone();
+        if let Err(err) = gamerules.save(&world_path) {
             complete = false;
             log::error!("Cannot save gamerules: {err}");
         }
@@ -592,24 +611,44 @@ impl World {
     where
         P: ClientPacket,
     {
-        let recipients: Vec<Arc<Player>> = {
+        let mut inline: [Option<Arc<Player>>; 4] = [None, None, None, None];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<Arc<Player>> = Vec::new();
+        {
             let current_players = self.players.read().await;
-            current_players
-                .iter()
-                .filter(|(uuid, _)| !except.contains(uuid))
-                .map(|(_, player)| player.clone())
-                .collect()
-        };
-        if recipients.is_empty() {
+            for (uuid, player) in current_players.iter() {
+                if !except.contains(uuid) {
+                    if inline_len < inline.len() {
+                        inline[inline_len] = Some(player.clone());
+                        inline_len += 1;
+                    } else {
+                        overflow.push(player.clone());
+                    }
+                }
+            }
+        }
+        if inline_len == 0 {
             return;
         }
-        let mut packet_buf = Vec::new();
+        let mut packet_buf = Vec::with_capacity(64);
         if let Err(err) = packet.write(&mut packet_buf) {
             log::error!("Failed to serialize packet {}: {}", P::PACKET_ID, err);
             return;
         }
         let packet_data: Bytes = packet_buf.into();
-        for player in recipients {
+        if inline_len == 1 {
+            inline[0]
+                .take()
+                .unwrap()
+                .client
+                .enqueue_packet_data(packet_data)
+                .await;
+            return;
+        }
+        for player in inline.into_iter().take(inline_len).flatten() {
+            player.client.enqueue_packet_data(packet_data.clone()).await;
+        }
+        for player in overflow {
             player.client.enqueue_packet_data(packet_data.clone()).await;
         }
     }
@@ -622,12 +661,17 @@ impl World {
         particle_count: i32,
         pariticle: Particle,
     ) {
-        let players: Vec<Arc<Player>> = self.players.read().await.values().cloned().collect();
-        for player in players {
-            player
-                .spawn_particle(position, offset, max_speed, particle_count, pariticle)
-                .await;
-        }
+        self.broadcast_packet_all(&pumpkin_protocol::client::play::CParticle::new(
+            false,
+            false,
+            position,
+            offset,
+            max_speed,
+            particle_count,
+            VarInt(pariticle as i32),
+            &[],
+        ))
+        .await;
     }
 
     pub async fn play_sound(&self, sound: Sound, category: SoundCategory, position: &Vector3<f64>) {
@@ -1009,18 +1053,29 @@ impl World {
     }
 
     pub async fn flush_block_updates(&self) {
-        let mut block_state_updates_by_chunk_section = HashMap::new();
-        for (position, block_state_id) in self.unsent_block_changes.lock().await.drain() {
-            let chunk_section = chunk_section_from_pos(&position);
-            block_state_updates_by_chunk_section
-                .entry(chunk_section)
-                .or_insert_with(Vec::new)
-                .push((position, block_state_id));
+        let mut block_state_updates_by_chunk_section: HashMap<_, Vec<_>> = HashMap::new();
+        {
+            let mut unsent = self.unsent_block_changes.lock().await;
+            if !unsent.is_empty() {
+                for (position, block_state_id) in unsent.drain() {
+                    let chunk_section = chunk_section_from_pos(&position);
+                    block_state_updates_by_chunk_section
+                        .entry(chunk_section)
+                        .or_default()
+                        .push((position, block_state_id));
+                }
+            }
         }
 
         self.refresh_light_borders().await;
-        let dirty_light_chunks: Vec<Vector2<i32>> =
-            self.unsent_light_chunks.lock().await.drain().collect();
+        let dirty_light_chunks: Vec<Vector2<i32>> = {
+            let mut unsent = self.unsent_light_chunks.lock().await;
+            if unsent.is_empty() {
+                Vec::new()
+            } else {
+                unsent.drain().collect()
+            }
+        };
 
         if block_state_updates_by_chunk_section.is_empty() && dirty_light_chunks.is_empty() {
             return;
@@ -1035,7 +1090,31 @@ impl World {
             if updates.is_empty() {
                 continue;
             }
-            let mut packet_buf = Vec::new();
+            let mut inline: [Option<&Arc<Player>>; 4] = [None; 4];
+            let mut inline_len = 0usize;
+            let mut overflow: Vec<&Arc<Player>> = Vec::new();
+            for player in &players {
+                if player
+                    .watched_section
+                    .load()
+                    .is_within_distance(chunk_section.x, chunk_section.z)
+                {
+                    if inline_len < inline.len() {
+                        inline[inline_len] = Some(player);
+                        inline_len += 1;
+                    } else {
+                        overflow.push(player);
+                    }
+                }
+            }
+            if inline_len == 0 {
+                continue;
+            }
+            let mut packet_buf = Vec::with_capacity(if updates.len() == 1 {
+                16
+            } else {
+                16 + updates.len() * 6
+            });
             let serialized = if updates.len() == 1 {
                 let (block_pos, block_state_id) = updates[0];
                 CBlockUpdate::new(block_pos, i32::from(block_state_id).into())
@@ -1048,14 +1127,19 @@ impl World {
                 continue;
             }
             let packet_data: Bytes = packet_buf.into();
-            for player in &players {
-                if player
-                    .watched_section
-                    .load()
-                    .is_within_distance(chunk_section.x, chunk_section.z)
-                {
-                    player.client.enqueue_packet_data(packet_data.clone()).await;
-                }
+            if inline_len == 1 {
+                inline[0]
+                    .unwrap()
+                    .client
+                    .enqueue_packet_data(packet_data)
+                    .await;
+                continue;
+            }
+            for player in inline.into_iter().take(inline_len).flatten() {
+                player.client.enqueue_packet_data(packet_data.clone()).await;
+            }
+            for player in overflow {
+                player.client.enqueue_packet_data(packet_data.clone()).await;
             }
         }
 
@@ -1073,12 +1157,14 @@ impl World {
             else {
                 continue;
             };
-            let Some(block) = Block::from_state_id(state_id) else {
-                continue;
-            };
-            if scheduled_tick.target_block_id != block.id {
+            if pumpkin_world::block::registry::get_block_id_by_state_id(state_id)
+                != Some(scheduled_tick.target_block_id)
+            {
                 continue;
             }
+            let Some(block) = Block::from_id(scheduled_tick.target_block_id) else {
+                continue;
+            };
             if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(&block) {
                 pumpkin_block
                     .on_scheduled_tick(self, &block, &scheduled_tick.block_pos)
@@ -1857,24 +1943,45 @@ impl World {
             Particle::ExplosionEmitter
         };
         let sound = IdOr::<SoundEvent>::Id(Sound::EntityGenericExplode as u32);
-        let recipients: Vec<_> = self
-            .players
-            .read()
-            .await
-            .values()
-            .filter(|p| p.position().squared_distance_to_vec(position) <= 4096.0)
-            .cloned()
-            .collect();
-        for player in recipients {
-            player
-                .client
-                .enqueue_packet(&CExplosion::new(
-                    position,
-                    None,
-                    VarInt(particle as i32),
-                    sound.clone(),
-                ))
-                .await;
+        let mut inline: [Option<Arc<Player>>; 4] = [None, None, None, None];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<Arc<Player>> = Vec::new();
+        {
+            let players = self.players.read().await;
+            for player in players.values() {
+                if player.position().squared_distance_to_vec(position) <= 4096.0 {
+                    if inline_len < inline.len() {
+                        inline[inline_len] = Some(player.clone());
+                        inline_len += 1;
+                    } else {
+                        overflow.push(player.clone());
+                    }
+                }
+            }
+        }
+        if inline_len > 0 {
+            let mut packet_buf = Vec::with_capacity(64);
+            let packet = CExplosion::new(position, None, VarInt(particle as i32), sound);
+            if let Err(err) = packet.write(&mut packet_buf) {
+                log::error!("Failed to serialize CExplosion: {err}");
+            } else {
+                let packet_data: Bytes = packet_buf.into();
+                if inline_len == 1 {
+                    inline[0]
+                        .take()
+                        .unwrap()
+                        .client
+                        .enqueue_packet_data(packet_data)
+                        .await;
+                } else {
+                    for player in inline.into_iter().take(inline_len).flatten() {
+                        player.client.enqueue_packet_data(packet_data.clone()).await;
+                    }
+                    for player in overflow {
+                        player.client.enqueue_packet_data(packet_data.clone()).await;
+                    }
+                }
+            }
         }
         true
     }
@@ -2338,8 +2445,8 @@ impl World {
             && entities
                 .values()
                 .filter(|other| {
-                    Some(other.get_entity().entity_id) != replacing
-                        && other.get_entity().chunk_pos.load() == chunk
+                    let e = other.get_entity();
+                    Some(e.entity_id) != replacing && e.chunk_pos.load() == chunk
                 })
                 .take(cfg.limits.max_entities_per_chunk)
                 .count()
@@ -2373,10 +2480,7 @@ impl World {
                     || entities.ids_of(base.entity_type).len() >= *limit
                         && entities
                             .of_type(base.entity_type)
-                            .filter(|other| {
-                                let e = other.get_entity();
-                                e.entity_type == base.entity_type && e.chunk_pos.load() == chunk
-                            })
+                            .filter(|other| other.get_entity().chunk_pos.load() == chunk)
                             .take(*limit)
                             .count()
                             >= *limit

@@ -387,23 +387,19 @@ impl WorldAdminState {
         Ok(state)
     }
 
-    pub fn save(&self, world_path: &Path) -> io::Result<()> {
+    pub(crate) fn encode_for_save(&self) -> io::Result<Option<Vec<u8>>> {
         if self.failed {
             return Err(io::Error::other(
                 "Refusing to overwrite unreadable world admin state",
             ));
         }
-        let path = world_path.join(ADMIN_FILE);
         if self.blocks.is_empty()
             && self.command_minecarts.is_empty()
             && self.chunk_biomes.is_empty()
             && self.command_storage.is_empty()
             && !self.imported_vanilla_storage
         {
-            if path.exists() {
-                fs::remove_file(path)?;
-            }
-            return Ok(());
+            return Ok(None);
         }
         let saved = SavedWorldAdmin {
             blocks: self
@@ -426,17 +422,37 @@ impl WorldAdminState {
                 .iter()
                 .filter(|(_, tag)| !tag.child_tags.is_empty())
                 .map(|(id, tag)| {
-                    (
-                        id.clone(),
-                        pumpkin_nbt::Nbt::new(String::new(), tag.clone())
-                            .write_unnamed()
-                            .to_vec(),
-                    )
+                    let mut buf = Vec::new();
+                    let mut writer = pumpkin_nbt::serializer::WriteAdaptor::new(&mut buf);
+                    writer
+                        .write_u8_be(pumpkin_nbt::COMPOUND_ID)
+                        .map_err(io::Error::other)?;
+                    tag.serialize_content(&mut writer)
+                        .map_err(io::Error::other)?;
+                    Ok((id.clone(), buf))
                 })
-                .collect(),
+                .collect::<io::Result<Vec<_>>>()?,
             imported_vanilla_storage: self.imported_vanilla_storage,
         };
-        pumpkin_world::data::write_bytes_atomic(&path, &serde_json::to_vec(&saved)?)
+        Ok(Some(serde_json::to_vec(&saved)?))
+    }
+
+    pub(crate) fn write_saved(world_path: &Path, encoded: Option<&[u8]>) -> io::Result<()> {
+        let path = world_path.join(ADMIN_FILE);
+        match encoded {
+            None => {
+                if path.exists() {
+                    fs::remove_file(path)?;
+                }
+                Ok(())
+            }
+            Some(bytes) => pumpkin_world::data::write_bytes_atomic(&path, bytes),
+        }
+    }
+
+    pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        let encoded = self.encode_for_save()?;
+        Self::write_saved(world_path, encoded.as_deref())
     }
 }
 
@@ -463,8 +479,12 @@ impl World {
         chunk: &pumpkin_world::chunk::ChunkData,
         admin_entries: &[(BlockPos, AdminBlockData)],
     ) -> Vec<ChunkBlockEntity> {
-        let mut out = Vec::new();
-        for (pos, name, data) in self.devices.chunk_entities(chunk_pos) {
+        let devices = self.devices.chunk_entities(chunk_pos);
+        if devices.is_empty() && admin_entries.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(devices.len() + admin_entries.len());
+        for (pos, name, data) in devices {
             let rel = pumpkin_world::coordinates::ChunkRelativeBlockCoordinates::from(
                 pos.chunk_and_chunk_relative_position().1,
             );
@@ -529,15 +549,24 @@ impl World {
         chunk_pos: Vector2<i32>,
         players: &[Arc<Player>],
     ) {
-        let watchers: Vec<&Arc<Player>> = players
-            .iter()
-            .filter(|p| {
-                p.watched_section
-                    .load()
-                    .is_within_distance(chunk_pos.x, chunk_pos.z)
-            })
-            .collect();
-        if watchers.is_empty() {
+        let mut inline: [Option<&Arc<Player>>; 4] = [None; 4];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<&Arc<Player>> = Vec::new();
+        for player in players {
+            if player
+                .watched_section
+                .load()
+                .is_within_distance(chunk_pos.x, chunk_pos.z)
+            {
+                if inline_len < inline.len() {
+                    inline[inline_len] = Some(player);
+                    inline_len += 1;
+                } else {
+                    overflow.push(player);
+                }
+            }
+        }
+        if inline_len == 0 {
             return;
         }
         let Some(chunk_arc) = self
@@ -552,13 +581,20 @@ impl World {
             let (center, neighbors) = guards.parts();
             pumpkin_protocol::client::play::chunk_light_packet_with_neighbors(center, neighbors)
         };
-        let mut buf = Vec::new();
+        let mut buf = Vec::with_capacity(2048);
         if let Err(err) = pumpkin_protocol::ClientPacket::write(&packet, &mut buf) {
             log::error!("Failed to serialize CLightUpdate: {err}");
             return;
         }
         let data: bytes::Bytes = buf.into();
-        for player in watchers {
+        if inline_len == 1 {
+            inline[0].unwrap().client.enqueue_packet_data(data).await;
+            return;
+        }
+        for player in inline.into_iter().take(inline_len).flatten() {
+            player.client.enqueue_packet_data(data.clone()).await;
+        }
+        for player in overflow {
             player.client.enqueue_packet_data(data.clone()).await;
         }
     }

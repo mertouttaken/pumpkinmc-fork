@@ -81,18 +81,24 @@ impl World {
             1 => 16 - v.rem_euclid(16),
             _ => 0,
         };
-        let mut affected = Vec::with_capacity(9);
+        let mut affected = [center; 9];
+        let mut len = 0usize;
         for (x, z) in OFFSETS {
             if gap(p.0.x, x) + gap(p.0.z, z) > 14 {
                 continue;
             }
             let pos = Vector2::new(center.x + x, center.z + z);
             if pos == center || self.level.loaded_chunks.contains_key(&pos) {
-                affected.push(pos);
+                affected[len] = pos;
+                len += 1;
             }
         }
-        self.invalidate_chunk_caches(&affected);
-        self.unsent_light_chunks.lock().await.extend(affected);
+        let affected = &affected[..len];
+        self.invalidate_chunk_caches(affected);
+        self.unsent_light_chunks
+            .lock()
+            .await
+            .extend(affected.iter().copied());
     }
 
     // A neighbor may arrive after the first packet, or leave without a block
@@ -126,7 +132,7 @@ impl World {
             }
         }
         if !dirty.is_empty() {
-            self.invalidate_chunk_caches(&dirty.iter().copied().collect::<Vec<_>>());
+            self.invalidate_chunk_caches_iter(dirty.iter().copied());
             self.unsent_light_chunks.lock().await.extend(dirty);
         }
     }

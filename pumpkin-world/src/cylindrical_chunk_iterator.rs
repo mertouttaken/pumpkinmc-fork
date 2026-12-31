@@ -22,17 +22,23 @@ impl Cylindrical {
         mut newly_included: impl FnMut(Vector2<i32>),
         mut just_removed: impl FnMut(Vector2<i32>),
     ) {
-        for new_cylindrical_chunk in new_cylindrical.all_chunks_within() {
-            if !old_cylindrical.is_within_distance(new_cylindrical_chunk.x, new_cylindrical_chunk.z)
-            {
-                newly_included(new_cylindrical_chunk);
+        for x in new_cylindrical.left()..=new_cylindrical.right() {
+            for z in new_cylindrical.bottom()..=new_cylindrical.top() {
+                if new_cylindrical.is_within_distance(x, z)
+                    && !old_cylindrical.is_within_distance(x, z)
+                {
+                    newly_included(Vector2::new(x, z));
+                }
             }
         }
 
-        for old_cylindrical_chunk in old_cylindrical.all_chunks_within() {
-            if !new_cylindrical.is_within_distance(old_cylindrical_chunk.x, old_cylindrical_chunk.z)
-            {
-                just_removed(old_cylindrical_chunk);
+        for x in old_cylindrical.left()..=old_cylindrical.right() {
+            for z in old_cylindrical.bottom()..=old_cylindrical.top() {
+                if old_cylindrical.is_within_distance(x, z)
+                    && !new_cylindrical.is_within_distance(x, z)
+                {
+                    just_removed(Vector2::new(x, z));
+                }
             }
         }
     }
@@ -64,20 +70,18 @@ impl Cylindrical {
         hyp_sqr < (i64::from(self.view_distance.get()).pow(2))
     }
 
-    /// Returns an iterator of all chunks within this cylinder
+    /// Returns all chunks within this cylinder
     pub fn all_chunks_within(&self) -> Vec<Vector2<i32>> {
-        // This is a naive implementation: start with square and cut out ones that dont fit
-        let mut all_chunks = Vec::new();
+        let side = (usize::from(self.view_distance.get()) + 1) * 2 + 1;
+        let mut all_chunks = Vec::with_capacity(side * side);
         for x in self.left()..=self.right() {
             for z in self.bottom()..=self.top() {
-                all_chunks.push(Vector2::new(x, z));
+                if self.is_within_distance(x, z) {
+                    all_chunks.push(Vector2::new(x, z));
+                }
             }
         }
-
         all_chunks
-            .into_iter()
-            .filter(|chunk| self.is_within_distance(chunk.x, chunk.z))
-            .collect()
     }
 }
 

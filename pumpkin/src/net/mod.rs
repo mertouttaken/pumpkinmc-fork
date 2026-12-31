@@ -426,7 +426,12 @@ impl Client {
     where
         P: ClientPacket,
     {
-        let mut packet_buf = Vec::new();
+        if self.session.paused.load(Ordering::Acquire)
+            || self.outgoing_packet_queue_send.is_closed()
+        {
+            return;
+        }
+        let mut packet_buf = Vec::with_capacity(64);
         if let Err(err) = packet.write(&mut packet_buf) {
             log::error!("Failed to serialize packet {}: {}", P::PACKET_ID, err);
             return;
@@ -439,7 +444,13 @@ impl Client {
     }
 
     async fn try_enqueue_play<P: ClientPacket>(&self, packet: &P) -> bool {
-        let mut bytes = Vec::new();
+        if self.session.paused.load(Ordering::Acquire)
+            || self.outgoing_packet_queue_send.is_closed()
+            || self.connection_state.load() != ConnectionState::Play
+        {
+            return false;
+        }
+        let mut bytes = Vec::with_capacity(64);
         if packet.write(&mut bytes).is_err() {
             return false;
         }
@@ -448,6 +459,8 @@ impl Client {
 
     async fn queue_data(&self, data: Bytes, play_only: bool) -> bool {
         if self.session.paused.load(Ordering::Acquire)
+            || self.outgoing_packet_queue_send.is_closed()
+            || (play_only && self.connection_state.load() != ConnectionState::Play)
             || !crate::plugin::network::send(self, &data).await
         {
             return false;
@@ -466,15 +479,25 @@ impl Client {
 
     pub(crate) async fn spawn_bundle(&self, frames: Vec<Bytes>) -> bool {
         use pumpkin_protocol::client::play::tracking::CBundleDelimiter;
-        if self.play_paused() || frames.is_empty() || frames.len() > 4096 {
+        if self.play_paused()
+            || self.outgoing_packet_queue_send.is_closed()
+            || frames.is_empty()
+            || frames.len() > 4096
+        {
             return false;
         }
-        let mut buf = Vec::new();
-        if CBundleDelimiter.write(&mut buf).is_err() {
-            return false;
-        }
-        let delimiter = Bytes::from(buf);
-        let mut batch = vec![delimiter.clone()];
+        static DELIMITER: std::sync::OnceLock<Bytes> = std::sync::OnceLock::new();
+        let delimiter = DELIMITER
+            .get_or_init(|| {
+                let mut buf = Vec::with_capacity(2);
+                CBundleDelimiter
+                    .write(&mut buf)
+                    .expect("bundle delimiter serialization is infallible");
+                Bytes::from(buf)
+            })
+            .clone();
+        let mut batch = Vec::with_capacity(frames.len() + 2);
+        batch.push(delimiter.clone());
         for (index, frame) in frames.into_iter().enumerate() {
             if crate::plugin::network::send(self, &frame).await {
                 batch.push(frame);
@@ -595,10 +618,10 @@ impl Client {
     }
 
     async fn write_immediate<P: ClientPacket>(&self, packet: &P, control: bool) {
-        if !control && self.play_paused() {
+        if (!control && self.play_paused()) || self.closed.load(Ordering::Relaxed) {
             return;
         }
-        let mut packet_buf = Vec::new();
+        let mut packet_buf = Vec::with_capacity(64);
         if let Err(err) = packet.write(&mut packet_buf) {
             log::error!("Failed to serialize packet {}: {}", P::PACKET_ID, err);
             return;
@@ -612,7 +635,7 @@ impl Client {
         if !control && self.play_paused() {
             return;
         }
-        if let Err(err) = writer.write_packet(packet_buf.into()).await {
+        if let Err(err) = writer.write_packet(packet_buf).await {
             // It is expected that the packet will fail if we are closed
             if !self.closed.load(std::sync::atomic::Ordering::Relaxed) {
                 log::warn!("Failed to send packet to client {}: {}", self.id, err);

@@ -111,8 +111,14 @@ pub async fn update_position(player: &Arc<Player>) {
         // self-deadlock if a concurrent teleport_world acquires entity.world.write().
         let world = entity.world.read().await.clone();
         let level = &world.level;
-        level.mark_chunks_as_newly_watched(&loading_chunks).await;
-        let chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks).await;
+        if !loading_chunks.is_empty() {
+            level.mark_chunks_as_newly_watched(&loading_chunks).await;
+        }
+        let chunks_to_clean = if unloading_chunks.is_empty() {
+            Vec::new()
+        } else {
+            level.mark_chunks_as_not_watched(&unloading_chunks).await
+        };
 
         {
             // After marking the chunks as watched, remove chunks that we are already in the process
