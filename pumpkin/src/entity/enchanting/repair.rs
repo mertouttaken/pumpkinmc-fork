@@ -318,7 +318,7 @@ pub(crate) fn repair(
 }
 pub(crate) fn fishing_loot(mut s: ItemStack) -> ItemStack {
     if matches!(s.item.registry_key, "book" | "bow" | "fishing_rod") {
-        let result = roll(s.item.registry_key, 30, rand::random(), true);
+        let result = roll(&s, 30, rand::random(), true);
         if !result.is_empty() {
             if s.item.id == Item::BOOK.id {
                 s.item = Item::ENCHANTED_BOOK;
@@ -358,7 +358,7 @@ pub(crate) fn librarian_book(
 
 pub(crate) fn trade_equipment(stack: &mut ItemStack, power: u8, seed: u64) {
     let entries = super::roll_from(
-        stack.item.registry_key,
+        stack,
         i32::from(power),
         seed,
         "#minecraft:on_traded_equipment",
@@ -373,7 +373,7 @@ pub(crate) fn trade_equipment(stack: &mut ItemStack, power: u8, seed: u64) {
 }
 
 pub(crate) fn mob_equipment(stack: &mut ItemStack, power: u8, seed: u64) {
-    let entries = roll(stack.item.registry_key, i32::from(power), seed, false);
+    let entries = roll(stack, i32::from(power), seed, false);
     if !entries.is_empty() {
         put(
             stack,

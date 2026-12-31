@@ -242,11 +242,20 @@ impl Player {
     }
 
     pub async fn start_eating(&self, slot: usize, stack: &ItemStack) -> bool {
-        if stack.item.registry_key == "chorus_fruit" && self.on_item_cooldown("chorus_fruit").await
+        if let Some((key, _)) = super::components::cooldown(
+            stack,
+            if stack.item.registry_key == "chorus_fruit" {
+                20
+            } else {
+                0
+            },
+        ) && self.on_item_cooldown(key).await
         {
             return true;
         }
-        let Some((_, _, always, left)) = food(stack.item.registry_key) else {
+        let Some((_, _, always, left)) =
+            super::components::food(stack, food(stack.item.registry_key))
+        else {
             return false;
         };
         if !always
@@ -350,7 +359,11 @@ impl Player {
         let eat = active.take().unwrap();
         drop(active);
         let name = eat.stack.item.registry_key;
-        let (nutrition, saturation, _, _) = food(name).unwrap();
+        let Some((nutrition, saturation, _, _)) = super::components::food(&eat.stack, food(name))
+        else {
+            self.hand_animation(0).await;
+            return;
+        };
         let remainder = match name {
             "honey_bottle" | "potion" => Some(Item::GLASS_BOTTLE),
             "milk_bucket" => Some(Item::BUCKET),
@@ -365,7 +378,9 @@ impl Player {
             h.level.store(level);
             h.saturation
                 .store((h.saturation.load() + saturation).min(level as f32));
-            if name == "chorus_fruit" && self.begin_cooldown("chorus_fruit", 20).await {
+            self.begin_stack_cooldown(&eat.stack, if name == "chorus_fruit" { 20 } else { 0 })
+                .await;
+            if name == "chorus_fruit" {
                 self.chorus_teleport().await;
             }
             if name == "ominous_bottle" {
@@ -709,7 +724,7 @@ impl Player {
                 let Some((sound, ticks, range)) = instrument(s) else {
                     return;
                 };
-                if !self.begin_cooldown("goat_horn", ticks).await {
+                if !self.begin_stack_cooldown(s, ticks).await {
                     return;
                 }
                 let pos = self.position();

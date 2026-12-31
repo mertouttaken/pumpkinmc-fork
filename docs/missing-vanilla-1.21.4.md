@@ -45,8 +45,20 @@ Remaining minor vanilla 1.21.4 gaps inside Skyblock scope (source-reviewed; game
 
 **Owner checks pending.** Grow a pitcher pod under a ceiling, clear the ceiling, fertilize the upper half and break either half. Compare a warm ocean with ordinary water. Toggle each orientation of a rail T-junction and inspect frosted ice at a chunk edge.
 
-#### 3. Component, NBT & client sync subtleties
-- [ ] **Runtime gameplay overrides for imported components:** Imported `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` and `debug_stick_state` payloads are preserved on storage/transport, while runtime gameplay still reads base item defaults (`attribute_modifiers` armor/toughness is active). Unsupported nested NBT stacks remain in `archived-slots.json`.
+#### 16.3 — Item component behavior and client synchronization
+
+- [x] Resolve stack patches at use time. Explicit removals suppress defaults. Unsupported nested NBT stacks still stay in `archived-slots.json`.
+- [x] Replay the primed TNT cart status for a new viewer after spawn. The packet starts a local animation without a remaining-time field. Server timing and the original priming sound are unchanged.
+
+| Component | Runtime behavior and limits |
+| --- | --- |
+| `food` | Check nutrition, saturation and permission to eat at full hunger at start and completion. Keep the existing use duration, effects and container return path. |
+| `use_cooldown` | Apply the duration and optional shared group to food, thrown items and horns. Send the same group to the client. A player can have up to 256 active groups. |
+| `damage_resistant` | Match the registered damage tag for dropped items. Apply fire and lava contact damage in loaded cells every ten ticks, staggered by entity. |
+| `enchantable` | Use the stack value for enchanting rolls, bounded at 65,535. Existing target restrictions still apply. |
+| `jukebox_playable` | Resolve registered keys or holder IDs from the held stack. Record inventory persistence and custom inline songs remain outside this change. |
+| `debug_stick_state` | Creative operators at level 2 or higher select a property with left click and cycle it with right click. Sneaking reverses the order. Preserve per-block selections on the same stack. |
+
 - [ ] **Client visual/animation timing:** Live client verification of late-tracking TNT minecart fuse animations, Totem/Elder Guardian visuals, Llama/Pig/Strider client sync and container lid counts.
 - [ ] **Separate persistence transactions:** Region chunks and sidecar JSON stores are coordinated via `.pumpkin-checkpoints-v1/` crash recovery, not a single atomic database transaction.
 - [ ] **Full Spigot Java plugin API compatibility:** Out of scope for the native Rust plugin bus.
@@ -130,7 +142,7 @@ The shared armor bypass list now includes cramming, flying into a wall, generic 
 | HIGH | An interrupted import could resume with a missing or added region after publishing inventories. Record the sorted source names in `regions.json` before publication and compare both names and archived region bytes on retry. Keep the existing completion receipt and position checks. | Resume an interrupted import on a copy, first with a missing region and then with the original set. Empty a successfully imported chest and confirm that another launch does not refill it. |
 | MEDIUM | Extend Java conversion and the protocol 769 slot codec together. Re-read each converted top-level stack with a component patch through the slot codec and compare type, count, patch bytes and end of input. | Inspect the eight component types below in ordinary and nested stacks. Compare a renamed, signed player head before and after moving it between containers and saving. |
 
-**New component payloads.** `profile` (name, four-int UUID and a property list with optional signatures), `attribute_modifiers`, `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` (registered song keys) and `debug_stick_state`. The conversion preserves supported data for storage and transport. Gameplay systems can still use the base item's attributes, food, cooldown or song. Unknown components, unsupported representations and unsupported nested contents leave the entire affected stack in the archive.
+**New component payloads.** `profile` (name, four-int UUID and a property list with optional signatures), `attribute_modifiers`, `food`, `use_cooldown`, `damage_resistant`, `enchantable`, `jukebox_playable` (registered song keys) and `debug_stick_state`. The conversion preserves supported data for storage and transport. Phase 16.3 documents runtime handling for these overrides. Unknown components, unsupported representations and unsupported nested contents leave the entire affected stack in the archive.
 
 **Import boundaries.** `pumpkin-vanilla-1.21.4/archived-slots.json` lists failed source conversions by block coordinates, local slot, item ID and component keys. The list is diagnostic and may include positions already owned by the fork. It does not enumerate every structurally invalid or excluded container and cannot be replayed. The original region files hold the full source data. Hoppers, furnaces, brewing stands, dispensers, droppers and crafters remain all-or-nothing. Existing completed imports stay closed. This phase changes neither dropped-item persistence nor player profile migration.
 

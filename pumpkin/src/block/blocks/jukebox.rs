@@ -9,13 +9,34 @@ use async_trait::async_trait;
 use pumpkin_data::block::{Block, BlockProperties, BlockState, Boolean, JukeboxLikeProperties};
 use pumpkin_data::item::Item;
 use pumpkin_macros::pumpkin_block;
-use pumpkin_registry::SYNCED_REGISTRIES;
 use pumpkin_util::math::position::BlockPos;
 
 #[pumpkin_block("minecraft:jukebox")]
 pub struct JukeboxBlock;
 
 impl JukeboxBlock {
+    pub(crate) async fn use_stack(
+        &self,
+        block: &Block,
+        location: BlockPos,
+        stack: &pumpkin_world::item::ItemStack,
+        world: &Arc<World>,
+    ) -> BlockActionResult {
+        if self.has_record(block, location, world).await {
+            self.stop_music(block, location, world).await;
+            return BlockActionResult::Consume;
+        }
+        let Some(jukebox_song) = crate::entity::components::song(stack) else {
+            return BlockActionResult::Continue;
+        };
+        //TODO: Update block nbt
+
+        self.set_record(true, block, location, world).await;
+        world.play_record(jukebox_song as i32, location).await;
+
+        BlockActionResult::Consume
+    }
+
     async fn has_record(&self, block: &Block, location: BlockPos, world: &World) -> bool {
         let Ok((cur, state)) = world.get_block_and_block_state(&location).await else {
             return false;
@@ -85,31 +106,13 @@ impl PumpkinBlock for JukeboxBlock {
         _server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        // if the jukebox already has a record, stop playing
-        if self.has_record(block, location, world).await {
-            self.stop_music(block, location, world).await;
-            return BlockActionResult::Consume;
-        }
-
-        let Some(jukebox_playable) = &item.components.jukebox_playable else {
-            return BlockActionResult::Continue;
-        };
-
-        let Some(song) = jukebox_playable.song.split(':').nth(1) else {
-            return BlockActionResult::Continue;
-        };
-
-        let Some(jukebox_song) = SYNCED_REGISTRIES.jukebox_song.get_index_of(song) else {
-            log::error!("Jukebox playable song not registered!");
-            return BlockActionResult::Continue;
-        };
-
-        //TODO: Update block nbt
-
-        self.set_record(true, block, location, world).await;
-        world.play_record(jukebox_song as i32, location).await;
-
-        BlockActionResult::Consume
+        self.use_stack(
+            block,
+            location,
+            &pumpkin_world::item::ItemStack::new(1, item.clone()),
+            world,
+        )
+        .await
     }
 
     async fn broken(

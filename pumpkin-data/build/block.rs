@@ -1372,7 +1372,7 @@ pub(crate) fn build() -> TokenStream {
             }
 
             #[doc = r" Get the properties of the block."]
-            fn property_layout(&self) -> &'static [(&'static str, u16, &'static [&'static str])] {
+            pub fn property_layout(&self) -> &'static [(&'static str, u16, &'static [&'static str])] {
                 match self.id {
                     #property_layouts
                     _ => &[],

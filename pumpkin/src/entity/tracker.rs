@@ -214,10 +214,27 @@ pub(crate) async fn watch(t: &dyn EntityBase, p: &Arc<Player>, replay: bool) {
     }
     if let Some(m) = t.mob() {
         m.send_state(p).await;
-        let packet = {
+        let (packet, fuse) = {
             let r = m.ride.lock().await;
-            (!r.seats.is_empty()).then(|| r.packet(e.entity_id))
+            (
+                (!r.seats.is_empty()).then(|| r.packet(e.entity_id)),
+                r.replay_fuse(),
+            )
         };
+        // Status 10 starts the local animation only. The server owns the remaining ticks.
+        if fuse
+            && e.entity_type == pumpkin_data::entity::EntityType::TNT_MINECART
+            && pumpkin_config::advanced_config()
+                .minecarts
+                .enabled("tnt_minecart")
+        {
+            p.client
+                .enqueue_packet(&pumpkin_protocol::client::play::CEntityStatus::new(
+                    e.entity_id,
+                    10,
+                ))
+                .await;
+        }
         if let Some(packet) = packet {
             p.client.enqueue_packet(&packet).await;
         }

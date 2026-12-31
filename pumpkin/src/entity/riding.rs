@@ -55,6 +55,9 @@ fn cargo(n: &str) -> bool {
     n.contains("chest") || n == "hopper_minecart"
 }
 impl Ride {
+    pub(super) fn replay_fuse(&self) -> bool {
+        self.fuse_announced && self.tnt_fuse.is_some_and(|left| left > 0)
+    }
     pub fn packet(&self, id: i32) -> CPassengers {
         CPassengers {
             vehicle: id.into(),

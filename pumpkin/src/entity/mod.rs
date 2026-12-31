@@ -41,6 +41,7 @@ pub mod effect;
 pub mod enchanting;
 pub mod potions;
 
+pub(crate) mod components;
 pub mod experience_orb;
 pub mod falling_block;
 pub mod hunger;

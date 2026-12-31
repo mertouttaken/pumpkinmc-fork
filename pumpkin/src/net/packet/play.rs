@@ -1105,6 +1105,21 @@ impl Player {
                         return;
                     };
 
+                    if gm == GameMode::Creative
+                        && let Some((slot, held)) = self.hand_stack(0).await
+                        && held.item.id == Item::DEBUG_STICK.id
+                    {
+                        self.debug_property(world, location, &block, state.id, slot, &held, true)
+                            .await;
+                        self.client
+                            .enqueue_packet(&CBlockUpdate::new(
+                                location,
+                                VarInt(i32::from(state.id)),
+                            ))
+                            .await;
+                        self.update_sequence(player_action.sequence.0);
+                        return;
+                    }
                     if let Some(held) = self.inventory.lock().await.held_item() {
                         if !server.item_registry.can_mine(&held.item, self) {
                             self.client
@@ -1539,6 +1554,23 @@ impl Player {
             .entity
             .sneaking
             .load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(stack) = held_item.as_ref() {
+            if let Some((group, _)) = crate::entity::components::cooldown(stack, 0)
+                && self.on_item_cooldown(group).await
+            {
+                return Ok(());
+            }
+            if stack.item.id == Item::DEBUG_STICK.id && self.gamemode.load() == GameMode::Creative {
+                if world.worldborder.lock().await.contains_block(&location)
+                    && let Some(id) = crate::entity::ai::path::loaded_state(world, location).await
+                    && Block::from_state_id(id).is_some_and(|b| b.id == block.id)
+                {
+                    self.debug_property(world, location, &block, id, slot_id, stack, false)
+                        .await;
+                }
+                return Ok(());
+            }
+        }
         if matches!(block.name, "suspicious_sand" | "suspicious_gravel")
             && let Some(tool) = held_item.as_ref().filter(|s| s.item.id == Item::BRUSH.id)
         {
@@ -1728,7 +1760,7 @@ impl Player {
         if !sneaking {
             let action_result = server
                 .block_registry
-                .use_with_item(&block, self, location, &stack.item, server, world)
+                .use_with_item(&block, self, location, &stack, server, world)
                 .await;
             match action_result {
                 BlockActionResult::Continue => {}
@@ -2134,6 +2166,11 @@ impl Player {
             return;
         }
         if let Some((slot, held)) = self.hand_stack(_use_item.hand.0).await {
+            if let Some((group, _)) = crate::entity::components::cooldown(&held, 0)
+                && self.on_item_cooldown(group).await
+            {
+                return;
+            }
             if matches!(held.item.registry_key, "goat_horn" | "spyglass") {
                 self.hold_tool(slot, &held, None).await;
                 return;
@@ -2157,7 +2194,7 @@ impl Player {
                     "wind_charge" => 10,
                     _ => 4,
                 };
-                if !self.begin_cooldown(held.item.registry_key, cd).await {
+                if !self.begin_stack_cooldown(&held, cd).await {
                     return;
                 }
                 self.toss(slot, &held).await;

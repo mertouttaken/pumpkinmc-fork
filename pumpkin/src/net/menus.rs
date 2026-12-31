@@ -24,7 +24,7 @@ use tokio::sync::Mutex;
 #[derive(Default)]
 pub struct MenuState {
     local: Mutex<Local>,
-    cooldowns: Mutex<HashMap<&'static str, i32>>,
+    cooldowns: Mutex<HashMap<String, i32>>,
     pub(super) hidden: Mutex<HashSet<i32>>,
     pub(super) seen: Mutex<HashSet<i32>>,
 }
@@ -197,17 +197,35 @@ impl Player {
             .get(key)
             .is_some_and(|end| end.wrapping_sub(now) > 0)
     }
-    pub(crate) async fn begin_cooldown(&self, key: &'static str, ticks: i32) -> bool {
+    pub(crate) async fn begin_stack_cooldown(
+        &self,
+        stack: &pumpkin_world::item::ItemStack,
+        default: i32,
+    ) -> bool {
+        match crate::entity::components::cooldown(stack, default) {
+            Some((key, ticks)) => self.begin_cooldown(key, ticks).await,
+            None => true,
+        }
+    }
+    pub(crate) async fn begin_cooldown(&self, key: &str, ticks: i32) -> bool {
         let now = self.tick_counter.load(Relaxed);
         let mut times = self.menus.cooldowns.lock().await;
         if times.get(key).is_some_and(|end| end.wrapping_sub(now) > 0) {
             return false;
         }
-        times.insert(key, now.wrapping_add(ticks));
+        times.retain(|_, end| end.wrapping_sub(now) > 0);
+        if times.len() >= 256 {
+            return false;
+        }
+        times.insert(key.to_owned(), now.wrapping_add(ticks));
         drop(times);
         self.client
             .enqueue_packet(&CCooldown {
-                group: &format!("minecraft:{key}"),
+                group: &if key.contains(':') {
+                    key.to_owned()
+                } else {
+                    format!("minecraft:{key}")
+                },
                 ticks: VarInt(ticks),
             })
             .await;

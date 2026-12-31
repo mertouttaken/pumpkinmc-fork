@@ -77,9 +77,9 @@ fn tagged(reg: &str, tag: &str, key: &str) -> bool {
     }
 }
 
-fn roll(name: &str, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
+fn roll(stack: &ItemStack, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
     roll_from(
-        name,
+        stack,
         cost,
         seed,
         if treasure {
@@ -89,11 +89,13 @@ fn roll(name: &str, cost: i32, seed: u64, treasure: bool) -> Vec<(u8, u8)> {
         },
     )
 }
-fn roll_from(name: &str, cost: i32, seed: u64, pool: &str) -> Vec<(u8, u8)> {
+fn roll_from(stack: &ItemStack, cost: i32, seed: u64, pool: &str) -> Vec<(u8, u8)> {
     let mut rng = StdRng::seed_from_u64(seed);
+    let name = stack.item.registry_key;
     let book = name == "book";
-    let value = ENCHANTABILITY.get(name).copied().unwrap_or(0);
-    if !book && value == 0 {
+    let value =
+        super::components::enchantability(stack, ENCHANTABILITY.get(name).copied().unwrap_or(0));
+    if value == 0 && (!book || stack.patch.removed.contains(&27)) {
         return vec![];
     }
     let base = cost + 1 + rng.gen_range(0..=value / 4) + rng.gen_range(0..=value / 4);
@@ -236,7 +238,7 @@ impl Player {
                 if cost <= i as i32 {
                     continue;
                 }
-                let result = roll(name, cost, seed.wrapping_add(i as i32) as u64, false);
+                let result = roll(stack, cost, seed.wrapping_add(i as i32) as u64, false);
                 let Some(&(preview, lvl)) = result.first() else {
                     continue;
                 };

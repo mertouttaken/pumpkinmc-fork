@@ -30,8 +30,42 @@ pub struct ItemEntity {
 impl ItemEntity {
     /// Returns true if there is no surviving stack to knock back.
     pub(crate) async fn blast(&self, amount: f32) -> bool {
+        self.hurt_stack(amount, DamageType::EXPLOSION).await
+    }
+
+    async fn hurt_stack(&self, amount: f32, kind: DamageType) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        if self.item.id == Item::NETHER_STAR.id || amount <= 0.0 {
+        let base = match kind {
+            DamageType::EXPLOSION | DamageType::PLAYER_EXPLOSION => {
+                self.item.id == Item::NETHER_STAR.id
+            }
+            DamageType::IN_FIRE
+            | DamageType::ON_FIRE
+            | DamageType::LAVA
+            | DamageType::CAMPFIRE
+            | DamageType::HOT_FLOOR => matches!(
+                self.item.registry_key,
+                "ancient_debris"
+                    | "netherite_block"
+                    | "netherite_ingot"
+                    | "netherite_scrap"
+                    | "netherite_sword"
+                    | "netherite_shovel"
+                    | "netherite_pickaxe"
+                    | "netherite_axe"
+                    | "netherite_hoe"
+                    | "netherite_helmet"
+                    | "netherite_chestplate"
+                    | "netherite_leggings"
+                    | "netherite_boots"
+            ),
+            _ => false,
+        };
+        if !amount.is_finite()
+            || amount <= 0.
+            || self.entity.is_invulnerable_to(&kind)
+            || super::components::resists(&self.patch, base, kind)
+        {
             return false;
         }
         {
@@ -188,6 +222,25 @@ impl EntityBase for ItemEntity {
         let age = self
             .item_age
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Stagger contact probes across loaded drops and never request a new chunk.
+        if age.wrapping_add(self.entity.entity_id as u32) % 10 == 0 {
+            let world = self.entity.world.read().await.clone();
+            if let Some(block) = super::ai::path::loaded_state(&world, self.entity.block_pos.load())
+                .await
+                .and_then(pumpkin_data::block::Block::from_state_id)
+            {
+                let contact = match block.name {
+                    "fire" | "soul_fire" => Some((1., DamageType::IN_FIRE)),
+                    "lava" => Some((4., DamageType::LAVA)),
+                    _ => None,
+                };
+                if let Some((amount, kind)) = contact
+                    && self.hurt_stack(amount, kind).await
+                {
+                    return;
+                }
+            }
+        }
         let hopper = &pumpkin_config::advanced_config().hopper;
         if hopper.enabled
             && hopper.pickup_interval_ticks != 0
@@ -350,16 +403,21 @@ impl EntityBase for ItemEntity {
         }
     }
     async fn damage(&self, amount: f32, damage_type: DamageType) -> bool {
-        if damage_type != DamageType::EXPLOSION
-            || !amount.is_finite()
-            || amount <= 0.
-            || self.item.id == Item::NETHER_STAR.id
-            || self.entity.is_invulnerable_to(&damage_type)
-        {
+        if !matches!(
+            damage_type,
+            DamageType::EXPLOSION
+                | DamageType::PLAYER_EXPLOSION
+                | DamageType::IN_FIRE
+                | DamageType::ON_FIRE
+                | DamageType::LAVA
+                | DamageType::CAMPFIRE
+                | DamageType::HOT_FLOOR
+        ) {
             return false;
         }
-        self.blast(amount).await;
-        true
+        let before = self.health.load(std::sync::atomic::Ordering::Relaxed);
+        self.hurt_stack(amount, damage_type).await
+            || self.health.load(std::sync::atomic::Ordering::Relaxed) < before
     }
 
     async fn on_player_collision(&self, player: Arc<Player>) {

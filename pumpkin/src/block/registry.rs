@@ -3,7 +3,6 @@ use crate::entity::player::Player;
 use crate::server::Server;
 use crate::world::{BlockFlags, World};
 use pumpkin_data::block::{Block, BlockState, HorizontalFacing};
-use pumpkin_data::item::Item;
 use pumpkin_inventory::OpenContainer;
 use pumpkin_protocol::server::play::SUseItemOn;
 use pumpkin_util::math::position::BlockPos;
@@ -91,14 +90,19 @@ impl BlockRegistry {
         block: &Block,
         player: &Player,
         location: BlockPos,
-        item: &Item,
+        stack: &pumpkin_world::item::ItemStack,
         server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
+        if block.id == Block::JUKEBOX.id {
+            return super::blocks::jukebox::JukeboxBlock
+                .use_stack(block, location, stack, world)
+                .await;
+        }
         let pumpkin_block = self.get_pumpkin_block(block);
         if let Some(pumpkin_block) = pumpkin_block {
             return pumpkin_block
-                .use_with_item(block, player, location, item, server, world)
+                .use_with_item(block, player, location, &stack.item, server, world)
                 .await;
         }
         BlockActionResult::Continue
