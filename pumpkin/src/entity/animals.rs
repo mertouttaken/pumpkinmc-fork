@@ -781,7 +781,8 @@ impl MobEntity {
         }
         let pos = e.pos.load();
         let name = e.entity_type.resource_name;
-        if !animal_kind(name)
+        let is_animal = animal_kind(name);
+        if !is_animal
             && !matches!(
                 name,
                 "villager"
@@ -809,14 +810,14 @@ impl MobEntity {
         a.ai_ticks = a.ai_ticks.wrapping_add(1);
         let mut goal = None;
         let mut speed = 0.18;
-        if self.living_entity.time_until_regen.load(Relaxed) >= 19 && animal_kind(name) {
+        if self.living_entity.time_until_regen.load(Relaxed) >= 19 && is_animal {
             a.panic = 80;
             a.love = 0;
             a.roam = None;
         }
         if let Some(owner) = a.owner
             && !a.sit
-            && !horse(e.entity_type.resource_name)
+            && !horse(name)
             && let Some(player) = world.players.read().await.get(&owner).cloned()
         {
             let target = player.position();
@@ -893,7 +894,7 @@ impl MobEntity {
             self.navigator.lock().await.cancel();
             return;
         }
-        if a.ai_ticks % 10 == 1 && (animal_kind(name) || name == "tadpole") {
+        if a.ai_ticks % 10 == 1 && (is_animal || name == "tadpole") {
             a.interest = None;
             let mut players: Vec<_> = world
                 .nearby_player_list(pos, 10.)
@@ -902,12 +903,10 @@ impl MobEntity {
                 .filter(|p| {
                     p.gamemode.load() != GameMode::Spectator && p.living_entity.health.load() > 0.
                 })
+                .map(|p| (pos.squared_distance_to_vec(p.position()), p))
                 .collect();
-            players.sort_by(|p, q| {
-                pos.squared_distance_to_vec(p.position())
-                    .total_cmp(&pos.squared_distance_to_vec(q.position()))
-            });
-            for player in &players {
+            players.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, player) in &players {
                 for hand in [0, 1] {
                     if let Some((_, stack)) = player.hand_stack(hand).await {
                         let key = stack.item.registry_key;
@@ -927,7 +926,7 @@ impl MobEntity {
                 }
             }
             if a.panic > 0
-                && let Some(p) = players.first()
+                && let Some((_, p)) = players.first()
             {
                 let away = pos.sub(&p.position());
                 let scale = 9. / away.length().max(0.1);
@@ -943,18 +942,17 @@ impl MobEntity {
                             return None;
                         }
                         let p = other.pos.load();
-                        if pos.squared_distance_to_vec(p) > 256. {
+                        let dist_sq = pos.squared_distance_to_vec(p);
+                        if dist_sq > 256. {
                             return None;
                         }
                         let adult = t.mob()?;
                         (adult.living_entity.health.load() > 0.
                             && adult.animal.try_lock().ok()?.age >= 0)
-                            .then_some(p)
+                            .then_some((dist_sq, p))
                     })
-                    .min_by(|p, q| {
-                        pos.squared_distance_to_vec(*p)
-                            .total_cmp(&pos.squared_distance_to_vec(*q))
-                    });
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, p)| p);
             }
         }
         if a.age < 0 && goal.is_none() {

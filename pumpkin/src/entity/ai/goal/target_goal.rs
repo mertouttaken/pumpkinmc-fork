@@ -8,10 +8,11 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_protocol::client::play::{Animation, CEntityAnimation, CEntityVelocity};
 use pumpkin_util::{
     Difficulty, GameMode,
-    math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
+    math::{boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
-use pumpkin_world::block::registry::collision_shapes;
+use pumpkin_world::{block::registry::collision_shapes, chunk::ChunkData};
 use std::sync::atomic::{AtomicU8, Ordering};
+use tokio::sync::OwnedRwLockReadGuard;
 
 use pumpkin_data::{
     entity::{EffectType, EntityPose, EntityType},
@@ -187,34 +188,49 @@ async fn clear_segment(world: &World, a: Vector3<f64>, b: Vector3<f64>, vibratio
         edge[i] = (f64::from(cell[i] + step[i].max(0)) - start) / delta;
         interval[i] = 1. / delta.abs();
     }
+    let mut cached: Option<(Vector2<i32>, OwnedRwLockReadGuard<ChunkData>)> = None;
     loop {
-        for y in [cell[1], cell[1] - 1] {
-            if y < -64 || vibration && y != cell[1] {
-                continue;
+        if cell[1] >= -64 {
+            let key = Vector2::new(cell[0].div_euclid(16), cell[2].div_euclid(16));
+            let rx = cell[0].rem_euclid(16) as usize;
+            let rz = cell[2].rem_euclid(16) as usize;
+            if cached.as_ref().is_none_or(|(k, _)| *k != key) {
+                // Drop previous chunk lock before awaiting the next chunk.
+                drop(cached.take());
+                let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+                    return false;
+                };
+                cached = Some((key, chunk.read_owned().await));
             }
-            let pos = BlockPos::new(cell[0], y, cell[2]);
-            let Some(state) = crate::entity::ai::path::loaded_state(world, pos).await else {
-                return false;
+            let Some((_, guard)) = cached.as_ref() else {
+                unreachable!();
             };
-            if state == 0 {
-                continue;
-            }
-            if vibration {
-                if pumpkin_data::block::Block::from_state_id(state).is_some_and(|b| {
-                    b.is_tagged_with("minecraft:occludes_vibration_signals") == Some(true)
-                }) {
-                    return false;
+            for y in [cell[1], cell[1] - 1] {
+                if y < -64 || (vibration && y != cell[1]) {
+                    continue;
                 }
-                continue;
-            }
-            let base = BoundingBox::from_block_raw(&pos);
-            for shape in collision_shapes(state).unwrap_or_default().iter() {
-                if intersects(
-                    a,
-                    b,
-                    &base.offset(BoundingBox::new_array(shape.min, shape.max)),
-                ) {
-                    return false;
+                let state = crate::entity::ai::path::chunk_block_at(guard, rx, y, rz);
+                if state == 0 {
+                    continue;
+                }
+                if vibration {
+                    if pumpkin_data::block::Block::from_state_id(state).is_some_and(|b| {
+                        b.is_tagged_with("minecraft:occludes_vibration_signals") == Some(true)
+                    }) {
+                        return false;
+                    }
+                    continue;
+                }
+                let pos = BlockPos::new(cell[0], y, cell[2]);
+                let base = BoundingBox::from_block_raw(&pos);
+                for shape in collision_shapes(state).unwrap_or_default().iter() {
+                    if intersects(
+                        a,
+                        b,
+                        &base.offset(BoundingBox::new_array(shape.min, shape.max)),
+                    ) {
+                        return false;
+                    }
                 }
             }
         }
@@ -395,10 +411,13 @@ impl Goal for TargetGoal {
                             continue;
                         }
                         let at = p.position();
-                        let dx = at.x - pos.x;
-                        let dz = at.z - pos.z;
-                        if dx * dx + dz * dz <= 36. && (at.y - pos.y).abs() <= 20. {
-                            let d = pos.squared_distance_to_vec(at);
+                        let dx = pos.x - at.x;
+                        let dy = pos.y - at.y;
+                        let dz = pos.z - at.z;
+                        let dx2 = dx * dx;
+                        let dz2 = dz * dz;
+                        if dx2 + dz2 <= 36. && dy.abs() <= 20. {
+                            let d = dx2 + dy * dy + dz2;
                             if best.is_none_or(|(_, _, bd)| d < bd) {
                                 best = Some((p.gameprofile.id, at, d));
                             }
@@ -420,10 +439,13 @@ impl Goal for TargetGoal {
                                 continue;
                             }
                             let at = ee.pos.load();
-                            let dx = at.x - pos.x;
-                            let dz = at.z - pos.z;
-                            if dx * dx + dz * dz <= 36. && (at.y - pos.y).abs() <= 20. {
-                                let d = pos.squared_distance_to_vec(at);
+                            let dx = pos.x - at.x;
+                            let dy = pos.y - at.y;
+                            let dz = pos.z - at.z;
+                            let dx2 = dx * dx;
+                            let dz2 = dz * dz;
+                            if dx2 + dz2 <= 36. && dy.abs() <= 20. {
+                                let d = dx2 + dy * dy + dz2;
                                 if best.is_none_or(|(_, _, bd)| d < bd) {
                                     best = Some((ee.entity_uuid, at, d));
                                 }
@@ -480,16 +502,31 @@ impl Goal for TargetGoal {
         {
             return;
         }
-        let mut candidates: Vec<_> = world
-            .nearby_player_list(pos, self.range)
-            .await
-            .into_iter()
-            .filter(|p| eligible(p))
-            .collect();
-        candidates.sort_by(|a, b| {
-            pos.squared_distance_to_vec(a.position())
-                .total_cmp(&pos.squared_distance_to_vec(b.position()))
-        });
+        let nearby_players = world.nearby_player_list(pos, self.range).await;
+        let candidates: Vec<(f64, Vector3<f64>, Arc<Player>)> = if name != "warden"
+            && let Some(tracked_id) = focus.id
+        {
+            nearby_players
+                .into_iter()
+                .find(|p| p.gameprofile.id == tracked_id && eligible(p))
+                .map(|p| {
+                    let at = p.position();
+                    (pos.squared_distance_to_vec(at), at, p)
+                })
+                .into_iter()
+                .collect()
+        } else {
+            let mut list: Vec<_> = nearby_players
+                .into_iter()
+                .filter(|p| eligible(p))
+                .map(|p| {
+                    let at = p.position();
+                    (pos.squared_distance_to_vec(at), at, p)
+                })
+                .collect();
+            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+            list
+        };
         let eye = pos.add_raw(0., f64::from(attacker.standing_eye_height), 0.);
 
         let provoked_by = |p: &Player| {
@@ -511,23 +548,28 @@ impl Goal for TargetGoal {
             focus.warden_last_hit = hit.map(|id| (id, remaining));
             let sample = focus.ticks % 10 == 1;
             if sample || fresh.is_some() {
-                let mut positions = std::collections::HashMap::with_capacity(candidates.len());
+                let mut positions = if sample {
+                    std::collections::HashMap::with_capacity(candidates.len())
+                } else {
+                    std::collections::HashMap::new()
+                };
                 let mut heard = None;
-                for p in &candidates {
+                for &(d, at, ref p) in &candidates {
                     let pid = p.gameprofile.id;
-                    let at = p.position();
                     let pe = p.get_entity();
-                    let d = pos.squared_distance_to_vec(at);
-                    let moved = focus
-                        .warden_last_pos
-                        .get(&pid)
-                        .is_some_and(|old| old.squared_distance_to_vec(at) > 0.04);
-                    positions.insert(pid, at);
+                    if sample {
+                        positions.insert(pid, at);
+                    }
                     let struck = fresh == Some(p.entity_id());
                     let vibrated = sample
                         && focus.warden_listen == 0
                         && d <= 256.
-                        && (d <= 2.25 || (!pe.sneaking.load(Relaxed) && moved));
+                        && (d <= 2.25
+                            || (!pe.sneaking.load(Relaxed)
+                                && focus
+                                    .warden_last_pos
+                                    .get(&pid)
+                                    .is_some_and(|old| old.squared_distance_to_vec(at) > 0.04)));
                     if (struck
                         || (vibrated
                             && heard.is_none()
@@ -579,12 +621,13 @@ impl Goal for TargetGoal {
                             }
                             let kind = ee.entity_type.resource_name;
                             if warden_projectile(kind) {
-                                let moved = focus
-                                    .warden_mob_last_pos
-                                    .get(&ee.entity_uuid)
-                                    .is_none_or(|old| old.squared_distance_to_vec(at) > 0.02);
                                 mob_positions.insert(ee.entity_uuid, at);
-                                if moved && proj_candidate.is_none() {
+                                if proj_candidate.is_none()
+                                    && focus
+                                        .warden_mob_last_pos
+                                        .get(&ee.entity_uuid)
+                                        .is_none_or(|old| old.squared_distance_to_vec(at) > 0.02)
+                                {
                                     proj_candidate = Some(at);
                                 }
                             } else if warden_living_target(kind)
@@ -592,12 +635,16 @@ impl Goal for TargetGoal {
                                     .get_living_entity()
                                     .is_some_and(|l| l.health.load() > 0.)
                             {
-                                let moved = focus
-                                    .warden_mob_last_pos
-                                    .get(&ee.entity_uuid)
-                                    .is_some_and(|old| old.squared_distance_to_vec(at) > 0.04);
                                 mob_positions.insert(ee.entity_uuid, at);
-                                if (d <= 2.25 || moved) && mob_candidate.is_none() {
+                                if mob_candidate.is_none()
+                                    && (d <= 2.25
+                                        || focus
+                                            .warden_mob_last_pos
+                                            .get(&ee.entity_uuid)
+                                            .is_some_and(|old| {
+                                                old.squared_distance_to_vec(at) > 0.04
+                                            }))
+                                {
                                     mob_candidate = Some((ee.entity_uuid, at));
                                 }
                             }
@@ -658,13 +705,28 @@ impl Goal for TargetGoal {
             }
         }
         let mut selected = None;
-        for p in candidates {
+        for (pre_dist, pre_dest, p) in candidates {
             let tracking = focus.id == Some(p.gameprofile.id);
             if focus.id.is_some() && !tracking || p.abilities.lock().await.invulnerable {
                 continue;
             }
-            let dest = p.position();
-            let dist = pos.squared_distance_to_vec(dest);
+            // Warden only locks on and attacks players with anger >= 80.
+            if name == "warden" {
+                let anger = focus
+                    .warden_anger
+                    .get(&p.gameprofile.id)
+                    .copied()
+                    .unwrap_or(0);
+                if anger < 80 {
+                    continue;
+                }
+            }
+            let (dest, dist) = if name == "warden" {
+                let dest = p.position();
+                (dest, pos.squared_distance_to_vec(dest))
+            } else {
+                (pre_dest, pre_dist)
+            };
             // Enderman neutrality: stays passive until stared at in the eyes or provoked by damage.
             if name == "enderman" && !tracking {
                 let hurt = provoked_by(&p);
@@ -680,17 +742,6 @@ impl Goal for TargetGoal {
                         continue;
                     }
                     attacker.play_sound(Sound::EntityEndermanStare).await;
-                }
-            }
-            // Warden only locks on and attacks players with anger >= 80.
-            if name == "warden" {
-                let anger = focus
-                    .warden_anger
-                    .get(&p.gameprofile.id)
-                    .copied()
-                    .unwrap_or(0);
-                if anger < 80 {
-                    continue;
                 }
             }
             let check = !tracking
@@ -837,8 +888,9 @@ impl Goal for TargetGoal {
                             let ray = tpos
                                 .add_raw(0., f64::from(te.standing_eye_height), 0.)
                                 .sub(&start);
-                            let direction = ray * (1. / ray.length().max(0.001));
-                            let steps = (ray.length().ceil() as u32).clamp(1, 27);
+                            let len = ray.length();
+                            let direction = ray * (1. / len.max(0.001));
+                            let steps = (len.ceil() as u32).clamp(1, 27);
                             let viewers = world.nearby_player_list(pos, 48.).await;
                             for step in 1..=steps {
                                 let point = start.add(&(direction * f64::from(step)));
@@ -1086,8 +1138,9 @@ impl Goal for TargetGoal {
                     let ray = dest
                         .add_raw(0., f64::from(victim.standing_eye_height), 0.)
                         .sub(&start);
-                    let direction = ray * (1. / ray.length().max(0.001));
-                    let steps = (ray.length().ceil() as u32).clamp(1, 27);
+                    let len = ray.length();
+                    let direction = ray * (1. / len.max(0.001));
+                    let steps = (len.ceil() as u32).clamp(1, 27);
                     // Resolve local viewers once, not once per particle across the whole world.
                     let viewers = world.nearby_player_list(pos, 48.).await;
                     for step in 1..=steps {
@@ -1327,20 +1380,33 @@ mod tests {
 }
 
 async fn teleport_enderman(world: &World, attacker: &crate::entity::Entity, around: Vector3<f64>) {
+    let base_y = around.y.floor() as i32;
     for _ in 0..8 {
         let tx = around.x + (rand::random::<f64>() - 0.5) * 16.0;
         let tz = around.z + (rand::random::<f64>() - 0.5) * 16.0;
-        let base_y = around.y.floor() as i32;
+        let bx = tx.floor() as i32;
+        let bz = tz.floor() as i32;
+        let (key, rel) = BlockPos::new(bx, base_y, bz).chunk_and_chunk_relative_position();
+        let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+            continue;
+        };
+        let mut col = [0u16; 8];
+        {
+            let guard = chunk.read().await;
+            let rx = rel.x as usize;
+            let rz = rel.z as usize;
+            for (i, state) in col.iter_mut().enumerate() {
+                *state =
+                    crate::entity::ai::path::chunk_block_at(&guard, rx, base_y - 3 + i as i32, rz);
+            }
+        }
         for dy in [0, 1, -1, 2, -2] {
-            let p = BlockPos::new(tx.floor() as i32, base_y + dy, tz.floor() as i32);
-            let (Some(below), Some(feet), Some(head), Some(top)) = (
-                crate::entity::ai::path::loaded_state(world, p.down()).await,
-                crate::entity::ai::path::loaded_state(world, p).await,
-                crate::entity::ai::path::loaded_state(world, p.up()).await,
-                crate::entity::ai::path::loaded_state(world, p.offset(Vector3::new(0, 2, 0))).await,
-            ) else {
-                continue;
-            };
+            let idx = (dy + 2) as usize;
+            let below = col[idx];
+            let feet = col[idx + 1];
+            let head = col[idx + 2];
+            let top = col[idx + 3];
+            let p = BlockPos::new(bx, base_y + dy, bz);
             if below != 0
                 && !collision_shapes(below).unwrap_or_default().is_empty()
                 && feet == 0

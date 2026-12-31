@@ -7,7 +7,8 @@ use pumpkin_util::math::{
     position::BlockPos,
 };
 use pumpkin_world::{
-    block::registry::collision_shapes, coordinates::ChunkRelativeBlockCoordinates,
+    block::registry::collision_shapes,
+    chunk::{ChunkBlocks, ChunkData, SubchunkBlocks},
 };
 use std::sync::atomic::Ordering;
 
@@ -35,6 +36,26 @@ pub struct NavigatorGoal {
     pub speed: f64,
 }
 
+#[inline]
+pub(crate) fn chunk_block_at(chunk: &ChunkData, rx: usize, y: i32, rz: usize) -> u16 {
+    debug_assert!(rx < 16 && rz < 16);
+    if !(-64..320).contains(&y) {
+        return 0;
+    }
+    match &chunk.blocks {
+        ChunkBlocks::Homogeneous(block) => *block,
+        ChunkBlocks::Subchunks(subchunks) => {
+            let abs_y = (y + 64) as usize;
+            match &subchunks[abs_y >> 4] {
+                SubchunkBlocks::Homogeneous(block) => *block,
+                SubchunkBlocks::Heterogeneous(blocks) => {
+                    blocks[((abs_y & 15) << 8) | (rz << 4) | rx]
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn loaded_state(world: &crate::world::World, at: BlockPos) -> Option<u16> {
     let (key, relative) = at.chunk_and_chunk_relative_position();
     let chunk = world.level.try_get_chunk(key)?.value().clone();
@@ -42,9 +63,12 @@ pub(crate) async fn loaded_state(world: &crate::world::World, at: BlockPos) -> O
         return Some(0);
     }
     let guard = chunk.read().await;
-    guard
-        .blocks
-        .get_block(ChunkRelativeBlockCoordinates::from(relative))
+    Some(chunk_block_at(
+        &guard,
+        relative.x as usize,
+        at.0.y,
+        relative.z as usize,
+    ))
 }
 
 impl Navigator {
@@ -180,12 +204,29 @@ impl Navigator {
             let step = speed.min(dist) / dist;
             let next = pos.add(&delta.multiply(step, step, step));
             let height = f64::from(entity.bounding_box_size.load().height);
-            for y in [next.y, next.y + height * 0.9] {
-                let Some(id) = loaded_state(&world, BlockPos::floored(next.x, y, next.z)).await
-                else {
-                    self.idle_target = None;
-                    return;
+            let y0 = next.y.floor() as i32;
+            let y1 = (next.y + height * 0.9).floor() as i32;
+            let (key, rel) = BlockPos::new(next.x.floor() as i32, y0, next.z.floor() as i32)
+                .chunk_and_chunk_relative_position();
+            let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
+                self.idle_target = None;
+                return;
+            };
+            let (id0, id1) = if (-64..320).contains(&y0) || (-64..320).contains(&y1) {
+                let guard = chunk.read().await;
+                let rx = rel.x as usize;
+                let rz = rel.z as usize;
+                let id0 = chunk_block_at(&guard, rx, y0, rz);
+                let id1 = if y1 == y0 {
+                    id0
+                } else {
+                    chunk_block_at(&guard, rx, y1, rz)
                 };
+                (id0, id1)
+            } else {
+                (0, 0)
+            };
+            for id in [id0, id1] {
                 if aquatic
                     && pumpkin_world::block::registry::get_block_id_by_state_id(id)
                         != Some(pumpkin_data::block::Block::WATER.id)
@@ -201,7 +242,8 @@ impl Navigator {
             entity.teleport(next, yaw, pitch).await;
             return;
         }
-        living.last_pos.store(entity.pos.load());
+        let pos = entity.pos.load();
+        living.last_pos.store(pos);
         // Refresh 3D A* waypoints periodically for ground/climbing mobs when chasing a distant goal.
         if self.repath_cooldown > 0 {
             self.repath_cooldown -= 1;
@@ -210,11 +252,7 @@ impl Navigator {
         if ai_cfg.astar_enabled
             && let Some(goal) = &mut self.current_goal
         {
-            let start_block = BlockPos::floored(
-                entity.pos.load().x,
-                entity.pos.load().y,
-                entity.pos.load().z,
-            );
+            let start_block = BlockPos::floored(pos.x, pos.y, pos.z);
             let dest_block =
                 BlockPos::floored(goal.destination.x, goal.destination.y, goal.destination.z);
             let dist_sq = start_block.0.squared_distance_to_vec(dest_block.0);
@@ -349,34 +387,34 @@ impl Navigator {
                     start.z + dz * 0.9 / steering,
                 );
                 let mut safe = !started_grounded;
-                if started_grounded {
-                    for down in 0..=4 {
-                        let Some(id) =
-                            loaded_state(&world, ahead.offset(Vector3::new(0, -down, 0))).await
-                        else {
-                            break;
-                        };
-                        if id == 0 {
-                            continue;
-                        }
-                        if pumpkin_world::block::registry::get_block_by_state_id(id).is_some_and(
-                            |b| {
-                                matches!(
-                                    b.name,
-                                    "lava"
-                                        | "fire"
-                                        | "cactus"
-                                        | "magma_block"
-                                        | "sweet_berry_bush"
-                                        | "campfire"
-                                )
-                            },
-                        ) {
-                            break;
-                        }
-                        if !collision_shapes(id).unwrap_or_default().is_empty() {
-                            safe = true;
-                            break;
+                if started_grounded && ahead.0.y >= -64 && ahead.0.y - 4 < 320 {
+                    let (key, rel) = ahead.chunk_and_chunk_relative_position();
+                    if let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) {
+                        let guard = chunk.read().await;
+                        let rx = rel.x as usize;
+                        let rz = rel.z as usize;
+                        for down in 0..=4 {
+                            let id = chunk_block_at(&guard, rx, ahead.0.y - down, rz);
+                            if id == 0 {
+                                continue;
+                            }
+                            if pumpkin_world::block::registry::get_block_id_by_state_id(id)
+                                .is_some_and(|bid| {
+                                    use pumpkin_data::block::Block;
+                                    bid == Block::LAVA.id
+                                        || bid == Block::FIRE.id
+                                        || bid == Block::CACTUS.id
+                                        || bid == Block::MAGMA_BLOCK.id
+                                        || bid == Block::SWEET_BERRY_BUSH.id
+                                        || bid == Block::CAMPFIRE.id
+                                })
+                            {
+                                break;
+                            }
+                            if !collision_shapes(id).unwrap_or_default().is_empty() {
+                                safe = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -512,18 +550,83 @@ async fn resolve_loaded_into(
     let min_z = (start.z.min(end.z) - radius).floor() as i32;
     let max_z = (start.z.max(end.z) + radius).floor() as i32;
 
-    let mut collect_column = |chunk: &pumpkin_world::chunk::ChunkData, x: i32, z: i32| {
-        let rx = x.rem_euclid(16);
-        let rz = z.rem_euclid(16);
-        for y in bottom..=top {
-            let at = ChunkRelativeBlockCoordinates::from(Vector3::new(rx, y, rz));
-            if let Some(state) = chunk.blocks.get_block(at) {
-                if state == 0 {
-                    continue;
+    let mut collect_region = |chunk: &ChunkData, x0: i32, x1: i32, z0: i32, z1: i32| {
+        if bottom > top {
+            return;
+        }
+        match &chunk.blocks {
+            ChunkBlocks::Homogeneous(0) => {}
+            ChunkBlocks::Homogeneous(state) => {
+                let col_shapes = collision_shapes(*state).unwrap_or_default();
+                if col_shapes.is_empty() {
+                    return;
                 }
-                let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
-                for shape in collision_shapes(state).unwrap_or_default().iter() {
-                    shapes.push(base.offset(BoundingBox::new_array(shape.min, shape.max)));
+                for x in x0..=x1 {
+                    for z in z0..=z1 {
+                        for y in bottom..=top {
+                            let base = BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
+                            for shape in col_shapes.iter() {
+                                shapes.push(
+                                    base.offset(BoundingBox::new_array(shape.min, shape.max)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ChunkBlocks::Subchunks(subchunks) => {
+                let abs_bottom = (bottom + 64) as usize;
+                let abs_top = (top + 64) as usize;
+                let min_sec = abs_bottom >> 4;
+                let max_sec = abs_top >> 4;
+                for x in x0..=x1 {
+                    let rx = x.rem_euclid(16) as usize;
+                    for z in z0..=z1 {
+                        let rz = z.rem_euclid(16) as usize;
+                        let xz = (rz << 4) | rx;
+                        for sec in min_sec..=max_sec {
+                            let ly_start = if sec == min_sec { abs_bottom & 15 } else { 0 };
+                            let ly_end = if sec == max_sec { abs_top & 15 } else { 15 };
+                            let sec_base_y = (sec as i32) * 16 - 64;
+                            match &subchunks[sec] {
+                                SubchunkBlocks::Homogeneous(0) => continue,
+                                SubchunkBlocks::Homogeneous(state) => {
+                                    let col_shapes = collision_shapes(*state).unwrap_or_default();
+                                    if col_shapes.is_empty() {
+                                        continue;
+                                    }
+                                    for ly in ly_start..=ly_end {
+                                        let y = sec_base_y + ly as i32;
+                                        let base =
+                                            BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
+                                        for shape in col_shapes.iter() {
+                                            shapes.push(base.offset(BoundingBox::new_array(
+                                                shape.min, shape.max,
+                                            )));
+                                        }
+                                    }
+                                }
+                                SubchunkBlocks::Heterogeneous(blocks) => {
+                                    for ly in ly_start..=ly_end {
+                                        let state = blocks[(ly << 8) | xz];
+                                        if state == 0 {
+                                            continue;
+                                        }
+                                        let y = sec_base_y + ly as i32;
+                                        let base =
+                                            BoundingBox::from_block_raw(&BlockPos::new(x, y, z));
+                                        for shape in
+                                            collision_shapes(state).unwrap_or_default().iter()
+                                        {
+                                            shapes.push(base.offset(BoundingBox::new_array(
+                                                shape.min, shape.max,
+                                            )));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -539,11 +642,9 @@ async fn resolve_loaded_into(
         let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
             return None;
         };
-        let chunk = chunk.read().await;
-        for x in min_x..=max_x {
-            for z in min_z..=max_z {
-                collect_column(&chunk, x, z);
-            }
+        if bottom <= top {
+            let chunk = chunk.read().await;
+            collect_region(&chunk, min_x, max_x, min_z, max_z);
         }
     } else {
         for cx in min_cx..=max_cx {
@@ -552,15 +653,13 @@ async fn resolve_loaded_into(
                 let Some(chunk) = world.level.try_get_chunk(key).map(|c| c.value().clone()) else {
                     return None;
                 };
-                let chunk = chunk.read().await;
-                let x0 = min_x.max(cx * 16);
-                let x1 = max_x.min(cx * 16 + 15);
-                let z0 = min_z.max(cz * 16);
-                let z1 = max_z.min(cz * 16 + 15);
-                for x in x0..=x1 {
-                    for z in z0..=z1 {
-                        collect_column(&chunk, x, z);
-                    }
+                if bottom <= top {
+                    let chunk = chunk.read().await;
+                    let x0 = min_x.max(cx * 16);
+                    let x1 = max_x.min(cx * 16 + 15);
+                    let z0 = min_z.max(cz * 16);
+                    let z1 = max_z.min(cz * 16 + 15);
+                    collect_region(&chunk, x0, x1, z0, z1);
                 }
             }
         }
@@ -576,7 +675,7 @@ fn resolve(
     can_step: bool,
 ) -> (Vector3<f64>, bool, f64) {
     let body = |p: Vector3<f64>| BoundingBox::new_from_pos(p.x, p.y, p.z, size);
-    let clear = |p| !shapes.iter().any(|s| s.intersects(&body(p)));
+    let clear = |b: &BoundingBox| !shapes.iter().any(|s| s.intersects(b));
     let overlaps = |a: BoundingBox, b: &BoundingBox| {
         a.min.x < b.max.x && a.max.x > b.min.x && a.min.z < b.max.z && a.max.z > b.min.z
     };
@@ -601,26 +700,30 @@ fn resolve(
             continue;
         }
         let mut next = Vector3::new(pos.x + dx, pos.y, pos.z + dz);
-        if !clear(next) && grounded && can_step {
-            let obstacle = body(next);
+        let next_box = body(next);
+        if clear(&next_box) {
+            pos = next;
+        } else if grounded && can_step {
             let step = shapes
                 .iter()
-                .filter(|s| s.intersects(&obstacle))
+                .filter(|s| s.intersects(&next_box))
                 .map(|s| s.max.y)
                 .fold(pos.y, f64::max);
-            if step > y + 1.0 || !clear(Vector3::new(pos.x, step, pos.z)) {
+            if step > y + 1.0 || !clear(&body(Vector3::new(pos.x, step, pos.z))) {
                 continue;
             }
             next.y = step;
-        }
-        if clear(next) {
-            pos = next;
+            if clear(&body(next)) {
+                pos = next;
+            }
         }
     }
-    grounded = grounded
-        && shapes
+    if grounded {
+        let final_body = body(pos);
+        grounded = shapes
             .iter()
-            .any(|s| overlaps(body(pos), s) && (s.max.y - pos.y).abs() < 1e-7);
+            .any(|s| overlaps(final_body, s) && (s.max.y - pos.y).abs() < 1e-7);
+    }
     (pos, grounded, vy)
 }
 
