@@ -24,6 +24,9 @@ pub struct Animal {
     pub(crate) flower: Option<pumpkin_util::math::position::BlockPos>,
     pub(crate) pollen_ticks: u16,
     pub(crate) hive_cooldown: u16,
+    pub(crate) stung_ticks: u16,
+    pub(crate) crops_grown: u8,
+    pub(crate) liked_noteblock: Option<(pumpkin_util::math::position::BlockPos, u16)>,
     pub(crate) ai_ticks: u32,
     pub(crate) panic: u8,
     pub(crate) roam: Option<(pumpkin_util::math::vector3::Vector3<f64>, u8)>,
@@ -414,8 +417,9 @@ impl Player {
                     item_count: 1,
                     ..s.clone()
                 });
-            } else if hand == 0 && animal.owner == Some(owner) {
+            } else if hand == 0 && animal.gear[0].is_some() {
                 animal.owner = None;
+                animal.liked_noteblock = None;
                 for slot in [0, 1] {
                     if let Some(s) = animal.gear[slot].take() {
                         self.return_stack(s).await;

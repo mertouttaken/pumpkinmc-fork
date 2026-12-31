@@ -518,6 +518,17 @@ impl MobEntity {
                     equipment.push((slot, Slot::from(stack)));
                 }
             }
+        } else if n == "bee" && (a.nectar || a.stung_ticks > 0 || a.angry_at.is_some()) {
+            let flags = (if a.nectar { 8i8 } else { 0 }) | (if a.stung_ticks > 0 { 4 } else { 0 });
+            meta(&mut buf, 17, MetaDataType::Byte, flags);
+            if let Some((_, ticks)) = a.angry_at {
+                meta(
+                    &mut buf,
+                    18,
+                    MetaDataType::Integer,
+                    pumpkin_protocol::codec::var_int::VarInt(i32::from(ticks)),
+                );
+            }
         } else if n == "sheep" && (a.sheared > 0 || e.wool_color() != 0) {
             meta(
                 &mut buf,

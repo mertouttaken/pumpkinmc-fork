@@ -443,11 +443,24 @@ impl MobEntity {
                     continue;
                 }
                 if pulse {
-                    p.receive_effect(E::MiningFatigue, 6000, 2, 1.).await;
+                    let already_strong = p
+                        .living_entity
+                        .get_effect(E::MiningFatigue)
+                        .await
+                        .is_some_and(|eff| eff.amplifier >= 2 && eff.duration >= 1200);
+                    if !already_strong {
+                        p.receive_effect(E::MiningFatigue, 6000, 2, 1.).await;
+                        p.client
+                            .enqueue_packet(&pumpkin_protocol::client::play::CGameEvent::new(
+                                pumpkin_protocol::client::play::GameEvent::PlayElderGuardianMobAppearance,
+                                0.0,
+                            ))
+                            .await;
+                    }
                 }
                 let dist = p.position().squared_distance_to_vec(pos);
                 if dist < best
-                    && (elder || dist >= 9.)
+                    && (elder || prev == p.entity_id() || dist >= 9.)
                     && (prev == 0 || p.entity_id() == prev)
                     && visible(
                         &w,
@@ -485,6 +498,7 @@ impl MobEntity {
                 p.take_hit(attack, DamageType::MOB_ATTACK, false, Some(pos))
                     .await;
                 self.special.beam.store(0, Relaxed);
+                self.special.timer.store(0, Relaxed);
                 e.send_meta_data(&[Metadata::new(17, M::Integer, VarInt(0))])
                     .await;
             }
@@ -606,7 +620,23 @@ impl MobEntity {
                     } else {
                         Item::PITCHER_POD
                     };
-                    drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, seed)).await;
+                    let yaw = f64::from(e.yaw.load()).to_radians();
+                    let head_cell = BlockPos::floored(
+                        pos.x - yaw.sin() * 1.2,
+                        pos.y + 0.1,
+                        pos.z + yaw.cos() * 1.2,
+                    );
+                    let drop_at = if super::ai::path::loaded_state(&w, head_cell)
+                        .await
+                        .is_some_and(|id| {
+                            pumpkin_world::block::registry::collision_shapes(id)
+                                .is_some_and(|s| s.is_empty())
+                        }) {
+                        head_cell
+                    } else {
+                        e.block_pos.load()
+                    };
+                    drop_stack(&w, &drop_at, ItemStack::new(1, seed)).await;
                     w.play_sound(Sound::EntitySnifferDropSeed, SoundCategory::Neutral, &pos)
                         .await;
                     self.special.beam.store(
@@ -628,13 +658,13 @@ impl MobEntity {
                 self.special.variant.store(false, Relaxed);
                 e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
                     .await;
-            } else if (21..140).contains(&left) && left % 10 == 0 && !diggable_here(&w).await {
+            } else if (41..140).contains(&left) && left % 10 == 0 && !diggable_here(&w).await {
                 self.special.timer.store(0, Relaxed);
                 self.special.variant.store(false, Relaxed);
                 e.send_meta_data(&[Metadata::new(17, M::SnifferState, VarInt(0))])
                     .await;
             }
-            if self.special.variant.load(Relaxed) {
+            if left > 0 || self.special.variant.load(Relaxed) {
                 self.navigator.lock().await.cancel();
             }
             return;
@@ -668,49 +698,76 @@ impl MobEntity {
                     .await;
             }
         }
-        let (owner, sample, carrying) = {
-            let a = self.animal.lock().await;
+        let (owner, sample, carrying_space, liked_nb) = {
+            let mut a = self.animal.lock().await;
             if allay {
+                if let Some((nb, rem)) = a.liked_noteblock {
+                    a.liked_noteblock = (rem > 5).then_some((nb, rem - 5));
+                }
                 let Some(sample) = a.gear[0].clone() else {
                     return;
                 };
-                (a.owner, sample, a.gear[1].is_some())
+                let max = sample.item.components.max_stack_size;
+                let space = match a.gear[1].as_ref() {
+                    None => max,
+                    Some(held) if held == &sample => max.saturating_sub(held.item_count),
+                    Some(_) => 0,
+                };
+                (a.owner, sample, space, a.liked_noteblock.map(|(p, _)| p))
             } else {
                 if a.gear[0].is_some() || a.age < 0 {
                     return;
                 }
-                (None, ItemStack::new(1, Item::GOLD_INGOT), false)
+                (None, ItemStack::new(1, Item::GOLD_INGOT), 1, None)
             }
         };
         let mut destination = None;
-        if allay
-            && let Some(id) = owner
-            && let Some(player) = w.get_player_by_uuid(id).await
-        {
-            if pos.squared_distance_to_vec(player.position()) <= 9. {
-                let mut a = self.animal.lock().await;
-                // Keep the cargo reserved until the drop is inserted or merged.
-                if a.owner == owner
-                    && let Some(s) = a.gear[1].as_ref()
-                    && super::item::ItemEntity::throw_stack(
-                        &w,
-                        pos.add_raw(0., 0.25, 0.),
-                        player.position().add_raw(0., 1., 0.),
-                        s.clone(),
-                    )
+        let has_cargo = allay && carrying_space < sample.item.components.max_stack_size;
+        if allay {
+            let mut deliver_target = None;
+            if let Some(nb) = liked_nb {
+                let valid_nb = super::ai::path::loaded_state(&w, nb)
                     .await
-                {
-                    a.gear[1] = None;
-                    drop(a);
-                    self.special.timer.store(60, Relaxed);
-                    w.play_sound(Sound::EntityAllayItemThrown, SoundCategory::Neutral, &pos)
-                        .await;
+                    .and_then(pumpkin_world::block::registry::get_block_id_by_state_id)
+                    == Some(Block::NOTE_BLOCK.id);
+                if valid_nb {
+                    deliver_target = Some(nb.0.to_f64().add_raw(0.5, 1.2, 0.5));
+                } else {
+                    self.animal.lock().await.liked_noteblock = None;
                 }
-            } else {
-                destination = Some(player.position().add_raw(0., 1., 0.));
+            }
+            if deliver_target.is_none()
+                && let Some(id) = owner
+                && let Some(player) = w.get_player_by_uuid(id).await
+            {
+                deliver_target = Some(player.position().add_raw(0., 1., 0.));
+            }
+            if let Some(target_pos) = deliver_target {
+                if has_cargo && pos.squared_distance_to_vec(target_pos) <= 9. {
+                    let mut a = self.animal.lock().await;
+                    // Keep the cargo reserved until the drop is inserted or merged.
+                    if a.gear[0].as_ref() == Some(&sample)
+                        && let Some(s) = a.gear[1].as_ref()
+                        && super::item::ItemEntity::throw_stack(
+                            &w,
+                            pos.add_raw(0., 0.25, 0.),
+                            target_pos,
+                            s.clone(),
+                        )
+                        .await
+                    {
+                        a.gear[1] = None;
+                        drop(a);
+                        self.special.timer.store(60, Relaxed);
+                        w.play_sound(Sound::EntityAllayItemThrown, SoundCategory::Neutral, &pos)
+                            .await;
+                    }
+                } else if has_cargo || pos.squared_distance_to_vec(target_pos) > 36. {
+                    destination = Some(target_pos);
+                }
             }
         }
-        if grief && !carrying && (!allay || left == 0) {
+        if grief && carrying_space > 0 && (!allay || left == 0) {
             let found = w
                 .entities
                 .read()
@@ -732,18 +789,31 @@ impl MobEntity {
                     if allay && (a.owner != owner || a.gear[0].as_ref() != Some(&sample)) {
                         return;
                     }
-                    if let Some(s) = item
-                        .dropped_item()
-                        .unwrap()
-                        .take_for_mob(if allay {
-                            sample.item.components.max_stack_size
-                        } else {
-                            1
-                        })
-                        .await
+                    let limit = if allay {
+                        match a.gear[1].as_ref() {
+                            None => sample.item.components.max_stack_size,
+                            Some(held) if held == &sample => sample
+                                .item
+                                .components
+                                .max_stack_size
+                                .saturating_sub(held.item_count),
+                            Some(_) => 0,
+                        }
+                    } else {
+                        1
+                    };
+                    if limit > 0
+                        && let Some(s) = item.dropped_item().unwrap().take_for_mob(limit).await
                     {
                         if allay {
-                            a.gear[1] = Some(s);
+                            if let Some(existing) = a.gear[1].as_mut()
+                                && existing == &s
+                            {
+                                existing.item_count =
+                                    existing.item_count.saturating_add(s.item_count);
+                            } else {
+                                a.gear[1] = Some(s);
+                            }
                         } else {
                             a.gear[0] = Some(s.clone());
                             self.special.timer.store(120, Relaxed);

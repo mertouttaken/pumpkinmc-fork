@@ -174,48 +174,75 @@ fn flag(t: &Tag) -> Option<bool> {
     }
 }
 
-// Retain literal names and formatting, never click events or dynamic selectors.
+// Retain literal names and bounded nested formatting, never click events or dynamic selectors.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SpawnName {
+    #[serde(default)]
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     underlined: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     strikethrough: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     obfuscated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra: Vec<SpawnName>,
 }
 
 impl SpawnName {
     fn valid(&self) -> bool {
-        self.text.len() <= 1024
-            && self.color.as_deref().is_none_or(|c| {
-                matches!(
-                    c,
-                    "black"
-                        | "dark_blue"
-                        | "dark_green"
-                        | "dark_aqua"
-                        | "dark_red"
-                        | "dark_purple"
-                        | "gold"
-                        | "gray"
-                        | "dark_gray"
-                        | "blue"
-                        | "green"
-                        | "aqua"
-                        | "red"
-                        | "light_purple"
-                        | "yellow"
-                        | "white"
-                ) || c
-                    .strip_prefix('#')
-                    .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            })
+        let mut nodes = 0usize;
+        let mut chars = 0usize;
+        self.valid_inner(0, &mut nodes, &mut chars)
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    fn valid_inner(&self, depth: usize, nodes: &mut usize, chars: &mut usize) -> bool {
+        if depth > 4 || *nodes >= 32 {
+            return false;
+        }
+        *nodes += 1;
+        *chars = chars.saturating_add(self.text.len());
+        if *chars > 1024 {
+            return false;
+        }
+        let color_ok = self.color.as_deref().is_none_or(|c| {
+            matches!(
+                c,
+                "black"
+                    | "dark_blue"
+                    | "dark_green"
+                    | "dark_aqua"
+                    | "dark_red"
+                    | "dark_purple"
+                    | "gold"
+                    | "gray"
+                    | "dark_gray"
+                    | "blue"
+                    | "green"
+                    | "aqua"
+                    | "red"
+                    | "light_purple"
+                    | "yellow"
+                    | "white"
+            ) || c
+                .strip_prefix('#')
+                .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        color_ok
+            && self
+                .extra
+                .iter()
+                .all(|child| child.valid_inner(depth + 1, nodes, chars))
+    }
+
+    fn to_nbt_compound(&self) -> NbtCompound {
         let mut tag = NbtCompound::new();
         tag.put_string("text", self.text.clone());
         if let Some(color) = &self.color {
@@ -232,9 +259,73 @@ impl SpawnName {
                 tag.put_bool(key, v);
             }
         }
-        pumpkin_nbt::Nbt::new(String::new(), tag)
+        if !self.extra.is_empty() {
+            tag.put_list(
+                "extra",
+                self.extra
+                    .iter()
+                    .map(|child| Tag::Compound(child.to_nbt_compound()))
+                    .collect(),
+            );
+        }
+        tag
+    }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        pumpkin_nbt::Nbt::new(String::new(), self.to_nbt_compound())
             .write_unnamed()
             .to_vec()
+    }
+}
+
+fn name_from_json(value: serde_json::Value, depth: usize, nodes: &mut usize) -> Option<SpawnName> {
+    if depth > 4 || *nodes >= 32 {
+        return None;
+    }
+    *nodes += 1;
+    match value {
+        serde_json::Value::String(text) => Some(SpawnName {
+            text,
+            ..Default::default()
+        }),
+        serde_json::Value::Array(items) => {
+            if items.is_empty() || items.len() > 32 {
+                return None;
+            }
+            let mut iter = items.into_iter();
+            let mut root = name_from_json(iter.next()?, depth + 1, nodes)?;
+            for item in iter {
+                root.extra.push(name_from_json(item, depth + 1, nodes)?);
+            }
+            Some(root)
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = SpawnName::default();
+            for (k, v) in map {
+                match k.as_str() {
+                    "text" => out.text = v.as_str()?.to_owned(),
+                    "color" => out.color = Some(v.as_str()?.to_owned()),
+                    "bold" => out.bold = Some(v.as_bool()?),
+                    "italic" => out.italic = Some(v.as_bool()?),
+                    "underlined" => out.underlined = Some(v.as_bool()?),
+                    "strikethrough" => out.strikethrough = Some(v.as_bool()?),
+                    "obfuscated" => out.obfuscated = Some(v.as_bool()?),
+                    "extra" => {
+                        let arr = v.as_array()?;
+                        if arr.len() > 32 {
+                            return None;
+                        }
+                        for child in arr {
+                            out.extra
+                                .push(name_from_json(child.clone(), depth + 1, nodes)?);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Some(out)
+        }
+        _ => None,
     }
 }
 
@@ -242,36 +333,146 @@ fn label(raw: &str) -> Option<SpawnName> {
     if raw.len() > 4096 {
         return None;
     }
-    let text = match raw.trim_start().chars().next() {
-        Some('{') => return serde_json::from_str(raw).ok(),
-        Some('[') => return None,
-        Some('"') => serde_json::from_str(raw).ok()?,
-        _ => raw.to_owned(),
-    };
-    Some(SpawnName {
-        text,
-        ..Default::default()
-    })
+    let trimmed = raw.trim_start();
+    match trimmed.chars().next() {
+        Some('{') | Some('[') => {
+            let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+            let mut nodes = 0;
+            let name = name_from_json(value, 0, &mut nodes)?;
+            name.valid().then_some(name)
+        }
+        Some('"') => {
+            let text: String = serde_json::from_str(trimmed).ok()?;
+            let name = SpawnName {
+                text,
+                ..Default::default()
+            };
+            name.valid().then_some(name)
+        }
+        _ => {
+            let name = SpawnName {
+                text: raw.to_owned(),
+                ..Default::default()
+            };
+            name.valid().then_some(name)
+        }
+    }
+}
+
+fn read_nbt_name_compound(
+    reader: &mut NbtReadHelper<&mut &[u8]>,
+    depth: usize,
+    nodes: &mut usize,
+) -> Option<SpawnName> {
+    if depth > 4 || *nodes >= 32 {
+        return None;
+    }
+    *nodes += 1;
+    let mut out = SpawnName::default();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let ty = reader.get_u8_be().ok()?;
+        if ty == 0 {
+            break;
+        }
+        let key = get_nbt_string(reader).ok()?;
+        if key.len() > 64 || !seen.insert(key.clone()) {
+            return None;
+        }
+        match (key.as_str(), ty) {
+            ("text", 8) => out.text = get_nbt_string(reader).ok()?,
+            ("color", 8) => out.color = Some(get_nbt_string(reader).ok()?),
+            ("bold", 1) => out.bold = Some(flag(&Tag::deserialize_data(reader, 1).ok()?)?),
+            ("italic", 1) => out.italic = Some(flag(&Tag::deserialize_data(reader, 1).ok()?)?),
+            ("underlined", 1) => {
+                out.underlined = Some(flag(&Tag::deserialize_data(reader, 1).ok()?)?)
+            }
+            ("strikethrough", 1) => {
+                out.strikethrough = Some(flag(&Tag::deserialize_data(reader, 1).ok()?)?)
+            }
+            ("obfuscated", 1) => {
+                out.obfuscated = Some(flag(&Tag::deserialize_data(reader, 1).ok()?)?)
+            }
+            ("extra", 9) => {
+                let elem_ty = reader.get_u8_be().ok()?;
+                let len = reader.get_i32_be().ok()?;
+                if !(0..=32).contains(&len) {
+                    return None;
+                }
+                for _ in 0..len {
+                    let child = match elem_ty {
+                        8 => {
+                            if *nodes >= 32 {
+                                return None;
+                            }
+                            *nodes += 1;
+                            SpawnName {
+                                text: get_nbt_string(reader).ok()?,
+                                ..Default::default()
+                            }
+                        }
+                        10 => read_nbt_name_compound(reader, depth + 1, nodes)?,
+                        _ => return None,
+                    };
+                    out.extra.push(child);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
 }
 
 fn item_name(bytes: &[u8]) -> Option<SpawnName> {
+    if bytes.len() > 65536 {
+        return None;
+    }
     if bytes.first() == Some(&10) {
-        let mut map = serde_json::Map::new();
-        for (key, value) in fields(bytes)?.child_tags {
-            let val = match value {
-                Tag::String(s) => serde_json::Value::String(s),
-                _ => serde_json::Value::Bool(flag(&value)?),
-            };
-            map.insert(key, val);
+        let mut slice = &bytes[1..];
+        let mut reader = NbtReadHelper::new(&mut slice);
+        let mut nodes = 0;
+        let name = read_nbt_name_compound(&mut reader, 0, &mut nodes)?;
+        return (slice.is_empty() && name.valid()).then_some(name);
+    }
+    if bytes.first() == Some(&9) {
+        let mut slice = &bytes[1..];
+        let mut reader = NbtReadHelper::new(&mut slice);
+        let elem_ty = reader.get_u8_be().ok()?;
+        let len = reader.get_i32_be().ok()?;
+        if !(1..=32).contains(&len) {
+            return None;
         }
-        return serde_json::from_value(serde_json::Value::Object(map)).ok();
+        let mut nodes = 0;
+        let mut items = Vec::with_capacity(len as usize);
+        for _ in 0..len {
+            let child = match elem_ty {
+                8 => {
+                    if nodes >= 32 {
+                        return None;
+                    }
+                    nodes += 1;
+                    SpawnName {
+                        text: get_nbt_string(&mut reader).ok()?,
+                        ..Default::default()
+                    }
+                }
+                10 => read_nbt_name_compound(&mut reader, 1, &mut nodes)?,
+                _ => return None,
+            };
+            items.push(child);
+        }
+        let mut iter = items.into_iter();
+        let mut root = iter.next()?;
+        root.extra.extend(iter);
+        return (slice.is_empty() && root.valid()).then_some(root);
     }
     let mut rest = bytes.strip_prefix(&[8])?;
     let text = get_nbt_string(&mut NbtReadHelper::new(&mut rest)).ok()?;
-    rest.is_empty().then_some(SpawnName {
+    let name = SpawnName {
         text,
         ..Default::default()
-    })
+    };
+    (rest.is_empty() && name.valid()).then_some(name)
 }
 
 pub(crate) async fn from_item(

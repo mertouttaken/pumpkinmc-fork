@@ -180,30 +180,42 @@ pub(crate) fn sherds_nbt(parts: &[(i32, Vec<u8>)]) -> Option<NbtCompound> {
     Some(tag)
 }
 
-fn supports_copied_components(name: &str) -> bool {
-    name.ends_with("_banner")
-        || name.ends_with("_wall_banner")
-        || name.ends_with("shulker_box")
+fn supports_copied_component(name: &str, key: i32) -> bool {
+    let is_banner = name.ends_with("_banner") || name.ends_with("_wall_banner");
+    let is_container = name.ends_with("shulker_box")
         || matches!(
             name,
             "dispenser"
                 | "chest"
                 | "furnace"
-                | "enchanting_table"
                 | "brewing_stand"
-                | "beacon"
-                | "player_head"
-                | "player_wall_head"
                 | "trapped_chest"
                 | "hopper"
                 | "dropper"
                 | "barrel"
                 | "smoker"
                 | "blast_furnace"
-                | "bee_nest"
-                | "beehive"
-                | "decorated_pot"
-        )
+        );
+    match key {
+        5 => {
+            is_banner
+                || is_container
+                || matches!(
+                    name,
+                    "enchanting_table"
+                        | "beacon"
+                        | "bee_nest"
+                        | "beehive"
+                        | "player_head"
+                        | "player_wall_head"
+                )
+        }
+        6 | 9 | 15 | 59 => is_banner,
+        57 | 58 => matches!(name, "player_head" | "player_wall_head"),
+        61 => name == "decorated_pot",
+        65 | 66 => name.ends_with("shulker_box"),
+        _ => false,
+    }
 }
 
 pub(crate) fn occupants_from_nbt(tags: &[pumpkin_nbt::tag::NbtTag]) -> Option<Vec<Occupant>> {
@@ -240,7 +252,6 @@ impl Contents {
         let mut state_id = id;
         let hive = matches!(name, "bee_nest" | "beehive");
         let brushable = matches!(name, "suspicious_sand" | "suspicious_gravel");
-        let copyable = supports_copied_components(name);
         for (key, data) in &stack.patch.added {
             match *key {
                 64 if hive => contents.bees = decode(data)?,
@@ -264,8 +275,8 @@ impl Contents {
                         .root_tag;
                     contents.brush = super::archaeology::from_nbt(&tag);
                 }
-                5 | 6 | 9 | 15 | 57..=59 | 61 | 65 | 66 if copyable => {
-                    contents.copied.push((*key, data.clone()));
+                k if supports_copied_component(name, k) => {
+                    contents.copied.push((k, data.clone()));
                 }
                 _ => {}
             }

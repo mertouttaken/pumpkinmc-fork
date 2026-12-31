@@ -71,6 +71,10 @@ pub(crate) struct Contents {
     pulse: u8,
 }
 impl Contents {
+    pub(crate) fn take_copied(&mut self) -> Vec<(i32, Vec<u8>)> {
+        std::mem::take(&mut self.copied)
+    }
+
     pub(crate) fn stage_slots(&mut self, items: Vec<Option<ItemStack>>) {
         self.initial_slots = items.iter().map(|s| s.as_ref().map(Stack::full)).collect();
     }
@@ -1052,7 +1056,7 @@ impl World {
         else {
             return;
         };
-        if shelter(self).await {
+        if shelter(self, pos).await {
             return;
         }
         let Some(exit) = hive_exit(self, pos, b, id).await else {
@@ -1183,41 +1187,170 @@ impl World {
         }
     }
 }
-async fn shelter(w: &World) -> bool {
+async fn shelter(w: &World, pos: BlockPos) -> bool {
     let time = w.level_time.lock().await.query_daytime().rem_euclid(24000);
-    (12542..23460).contains(&time) || w.weather.lock().await.raining
+    (12542..23460).contains(&time) || (w.weather.lock().await.raining && w.rains_at(pos).await)
 }
+
+fn is_flower_block(block_id: u16) -> bool {
+    static FLOWERS: std::sync::LazyLock<Box<[bool]>> = std::sync::LazyLock::new(|| {
+        let mut table = Vec::new();
+        if let Some(values) = pumpkin_data::tag::get_tag_values(
+            pumpkin_data::tag::RegistryKey::Block,
+            "minecraft:flowers",
+        ) {
+            for &name in values {
+                if let Some(block) = Block::from_registry_key(name) {
+                    let idx = usize::from(block.id);
+                    if idx >= table.len() {
+                        table.resize(idx + 1, false);
+                    }
+                    table[idx] = true;
+                }
+            }
+        }
+        table.into_boxed_slice()
+    });
+    FLOWERS.get(usize::from(block_id)).copied().unwrap_or(false)
+}
+
 impl crate::entity::mob::MobEntity {
     pub(crate) async fn bee_step(&self) -> bool {
         use crate::entity::ai::path::NavigatorGoal;
+        use pumpkin_protocol::{
+            client::play::{MetaDataType, Metadata},
+            codec::var_int::VarInt,
+        };
         let e = &self.living_entity.entity;
         let w = e.world.read().await.clone();
         let pos = e.pos.load();
-        let (anger, nectar, home, cooldown, flower) = {
+        let (anger, nectar, stung, home, cooldown, flower, crops_grown, should_die, sync_meta) = {
             let mut a = self.animal.lock().await;
+            let prev_flags =
+                (if a.nectar { 8i8 } else { 0 }) | (if a.stung_ticks > 0 { 4 } else { 0 });
+            let prev_anger = a.angry_at.map_or(0, |(_, t)| i32::from(t));
             let anger = a.angry_at;
             a.angry_at = anger.and_then(|(id, time)| (time > 1).then(|| (id, time - 1)));
             a.hive_cooldown = a.hive_cooldown.saturating_sub(1);
-            (anger, a.nectar, a.hive, a.hive_cooldown, a.flower)
+            let mut should_die = false;
+            if a.stung_ticks > 0 {
+                a.stung_ticks = a.stung_ticks.saturating_add(1);
+                if a.stung_ticks >= 1100 {
+                    should_die = true;
+                }
+            }
+            let new_flags =
+                (if a.nectar { 8i8 } else { 0 }) | (if a.stung_ticks > 0 { 4 } else { 0 });
+            let new_anger = a.angry_at.map_or(0, |(_, t)| i32::from(t));
+            let sync = prev_flags != new_flags || (prev_anger > 0) != (new_anger > 0);
+            (
+                anger,
+                a.nectar,
+                a.stung_ticks > 0,
+                a.hive,
+                a.hive_cooldown,
+                a.flower,
+                a.crops_grown,
+                should_die,
+                sync.then_some((new_flags, new_anger)),
+            )
         };
+        if let Some((flags, anger_time)) = sync_meta {
+            e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, flags)])
+                .await;
+            e.send_meta_data(&[Metadata::new(18, MetaDataType::Integer, VarInt(anger_time))])
+                .await;
+        }
+        if should_die {
+            crate::entity::EntityBase::damage(
+                self,
+                100.0,
+                pumpkin_data::damage::DamageType::GENERIC,
+            )
+            .await;
+            return true;
+        }
+        let tick = w
+            .devices
+            .clock
+            .load(Relaxed)
+            .wrapping_add(e.entity_id as u32);
+        // Pollenated bees fertilize growable crops directly below them (up to 10 per trip).
+        if nectar && crops_grown < 10 && tick % 20 == 0 {
+            let below = e.block_pos.load().down();
+            if let Some(id) = crate::entity::ai::path::loaded_state(&w, below).await
+                && let Some(block) = Block::from_state_id(id)
+                && matches!(
+                    block.name,
+                    "wheat"
+                        | "carrots"
+                        | "potatoes"
+                        | "beetroots"
+                        | "melon_stem"
+                        | "pumpkin_stem"
+                        | "sweet_berry_bush"
+                        | "torchflower_crop"
+                )
+            {
+                let max_age = match block.name {
+                    "beetroots" | "sweet_berry_bush" => 3u8,
+                    "torchflower_crop" => 1u8,
+                    _ => 7u8,
+                };
+                let age = prop(&block, id, "age").parse::<u8>().unwrap_or(max_age);
+                if age < max_age {
+                    let next = state(&block, id, &[("age", &(age + 1).to_string())]);
+                    if w.replace_block_state(&below, id, next, BlockFlags::NOTIFY_ALL)
+                        .await
+                    {
+                        self.animal.lock().await.crops_grown += 1;
+                    }
+                }
+            }
+        }
         let mut destination = None;
-        if let Some((id, time)) = anger {
+        if !stung && let Some((id, time)) = anger {
             if let Some(p) = w.get_player_by_id(id).await
                 && p.gamemode.load() == GameMode::Survival
             {
                 if time % 20 == 0 && p.position().squared_distance_to_vec(pos) < 3. {
-                    p.take_hit(
+                    if p.take_hit(
                         2.,
                         pumpkin_data::damage::DamageType::MOB_ATTACK,
                         false,
                         Some(pos),
                     )
-                    .await;
-                    self.animal.lock().await.angry_at = None;
+                    .await
+                    {
+                        let poison_ticks = match w.current_difficulty() {
+                            pumpkin_util::Difficulty::Normal => 200,
+                            pumpkin_util::Difficulty::Hard => 360,
+                            _ => 0,
+                        };
+                        if poison_ticks > 0 {
+                            p.receive_effect(
+                                pumpkin_data::entity::EffectType::Poison,
+                                poison_ticks,
+                                0,
+                                1.0,
+                            )
+                            .await;
+                        }
+                        let flags = {
+                            let mut a = self.animal.lock().await;
+                            a.angry_at = None;
+                            a.stung_ticks = 1;
+                            (if a.nectar { 8i8 } else { 0 }) | 4
+                        };
+                        e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, flags)])
+                            .await;
+                        e.send_meta_data(&[Metadata::new(18, MetaDataType::Integer, VarInt(0))])
+                            .await;
+                    }
                 }
                 destination = Some(p.position().add_raw(0., 1., 0.));
             }
-        } else if nectar || shelter(&w).await {
+        } else if nectar || shelter(&w, e.block_pos.load()).await {
             let hive = w
                 .devices
                 .entries
@@ -1262,6 +1395,7 @@ impl crate::entity::mob::MobEntity {
                     let _transfer = w.devices.transfer.lock().await;
                     let mut a = self.animal.lock().await;
                     a.hive = Some(p);
+                    a.crops_grown = 0;
                     let age = a.age;
                     let mut tag = pumpkin_nbt::Nbt::read_unnamed(
                         &mut pumpkin_nbt::deserializer::NbtReadHelper::new(a.bee_data.as_slice()),
@@ -1315,47 +1449,74 @@ impl crate::entity::mob::MobEntity {
                 destination = Some(approach);
             }
         } else {
-            let is_flower = |name: &str| {
-                pumpkin_data::tag::get_tag_values(
-                    pumpkin_data::tag::RegistryKey::Block,
-                    "minecraft:flowers",
-                )
-                .is_some_and(|values| values.contains(&name))
-            };
-            let tick = w
-                .devices
-                .clock
-                .load(Relaxed)
-                .wrapping_add(e.entity_id as u32);
             let mut goal = flower;
             if let Some(p) = goal
                 && (p.to_f64().squared_distance_to_vec(pos) > 1024.
                     || !crate::entity::ai::path::loaded_state(&w, p)
                         .await
-                        .and_then(Block::from_state_id)
-                        .is_some_and(|b| is_flower(b.name)))
+                        .and_then(pumpkin_world::block::registry::get_block_id_by_state_id)
+                        .is_some_and(is_flower_block))
             {
                 goal = None;
             }
             if goal.is_none() && tick % 20 == 0 {
                 let at = e.block_pos.load();
+                let min_x = at.0.x - 6;
+                let max_x = at.0.x + 6;
+                let min_z = at.0.z - 6;
+                let max_z = at.0.z + 6;
+                let min_y = (at.0.y - 3).max(-64);
+                let max_y = (at.0.y + 2).min(319);
                 let mut best = f64::INFINITY;
-                for y in -3..=1 {
-                    for x in -3..=3 {
-                        for z in -3..=3 {
-                            let p = at.offset(pumpkin_util::math::vector3::Vector3::new(x, y, z));
-                            let d = p.to_f64().squared_distance_to_vec(pos);
-                            if d < best
-                                && let Some(id) = crate::entity::ai::path::loaded_state(&w, p).await
-                                && Block::from_state_id(id).is_some_and(|b| is_flower(b.name))
-                            {
-                                goal = Some(p);
-                                best = d;
+                for cx in min_x.div_euclid(16)..=max_x.div_euclid(16) {
+                    for cz in min_z.div_euclid(16)..=max_z.div_euclid(16) {
+                        let key = pumpkin_util::math::vector2::Vector2::new(cx, cz);
+                        let Some(chunk) = w.level.try_get_chunk(key).map(|c| c.value().clone())
+                        else {
+                            continue;
+                        };
+                        let guard = chunk.read().await;
+                        let x0 = min_x.max(cx * 16);
+                        let x1 = max_x.min(cx * 16 + 15);
+                        let z0 = min_z.max(cz * 16);
+                        let z1 = max_z.min(cz * 16 + 15);
+                        for x in x0..=x1 {
+                            let rx = x.rem_euclid(16);
+                            for z in z0..=z1 {
+                                let rz = z.rem_euclid(16);
+                                for y in min_y..=max_y {
+                                    let rel = ChunkRelativeBlockCoordinates::from(
+                                        pumpkin_util::math::vector3::Vector3::new(rx, y, rz),
+                                    );
+                                    let Some(id) = guard.blocks.get_block(rel) else {
+                                        continue;
+                                    };
+                                    if id == 0 {
+                                        continue;
+                                    }
+                                    let Some(block_id) =
+                                        pumpkin_world::block::registry::get_block_id_by_state_id(
+                                            id,
+                                        )
+                                    else {
+                                        continue;
+                                    };
+                                    if !is_flower_block(block_id) {
+                                        continue;
+                                    }
+                                    let p = BlockPos::new(x, y, z);
+                                    let d = p.to_f64().squared_distance_to_vec(pos);
+                                    if d < best {
+                                        goal = Some(p);
+                                        best = d;
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+            let mut gained_nectar = false;
             let mut a = self.animal.lock().await;
             a.flower = goal;
             if let Some(p) = goal {
@@ -1368,12 +1529,21 @@ impl crate::entity::mob::MobEntity {
                     if a.pollen_ticks >= 400 {
                         a.nectar = true;
                         a.pollen_ticks = 0;
+                        a.crops_grown = 0;
+                        gained_nectar = true;
                     }
                 } else {
                     a.pollen_ticks = 0;
                 }
             } else {
                 a.pollen_ticks = 0;
+            }
+            let bee_flags =
+                (if a.nectar { 8i8 } else { 0 }) | (if a.stung_ticks > 0 { 4 } else { 0 });
+            drop(a);
+            if gained_nectar {
+                e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, bee_flags)])
+                    .await;
             }
         }
         if let Some(destination) = destination {

@@ -33,7 +33,7 @@ Phase numbers below indicate implementation order. The numbered sections that fo
 | 12 | Weather and special mob behavior | Implemented for Skyblock, independent review and gameplay verification pending |
 | 13 | Cross-chunk border lighting, Creative pick-block data, world-transfer parity and Skyblock Heavy Core | Implemented for Skyblock, independent review and gameplay verification pending |
 | 14 | Vanilla compatibility and stabilization | Implemented for Skyblock, independent review and gameplay verification pending |
-| 15 | Skyblock gameplay gaps and reliability | In progress, 15.1–15.9 implemented pending gameplay verification |
+| 15 | Skyblock gameplay gaps and reliability | Implemented for Skyblock, gameplay verification pending |
 
 ### Phase 15 — Skyblock gameplay gaps and reliability
 
@@ -56,7 +56,7 @@ The plan excludes dropped-item persistence. A successful drop ends the transfer.
 
 #### Low priority
 
-- [ ] 15.10 Review bee flight, Guardian beams, Sniffer timing, Allay delivery, component copying and styled names. Reconcile the remaining gaps.
+- [x] 15.10 Review bee flight, Guardian beams, Sniffer timing, Allay delivery, component copying and styled names. Reconcile the remaining gaps.
 
 #### 15.1 — Mob armor and damage
 
@@ -207,6 +207,20 @@ Zombies, zombie villagers, husks, drowned, zombified piglins, skeletons, strays,
 **Chunk-edge irrigation.** `farmland::irrigated` checks `World::rains_at(pos.up())` during rain so arid biomes do not hydrate from rain, and scans the 1–4 chunks intersecting the 9×9 water radius without allocating a map. When no loaded water is found but at least one chunk in that radius is unloaded, it returns `Irrigation::Unknown` and leaves moisture untouched rather than drying out or reverting border farmland (obstructed farmland still turns to dirt).
 
 **Limits and owner checks.** Per-chunk inhabited time and aquatic/ambient natural spawn categories are not added. Test natural spawns on cobblestone/slabs/mycelium/desert/swamp/snow platforms, compare armored/enchanted mobs at day 0 versus day 30+ full moon on Hard, test a roofed water-stream iron farm, and verify chunk-border farmland moisture across neighbor chunk unload and desert rain.
+
+#### 15.10 — Bee flight, Guardian beams, Sniffer timing, Allay delivery, component copying, styled names and documentation reconciliation
+
+**Bees.** `shelter` now checks `World::rains_at` during rain so bees in arid biomes keep foraging. `bee_step` and `MobEntity::send_state` sync bee flags (`HAS_NECTAR` `0x08`, `HAS_STUNG` `0x04` at metadata `17`) and `ANGER_TIME` (metadata `18`). Stinging a Survival player inflicts difficulty-scaled Poison (10s Normal, 18s Hard), sets `stung_ticks`, clears anger and kills the bee ~55s later. Flower search uses an O(1) `FLOWER_BLOCK_IDS` table batched over loaded chunks within `±6` horizontal and `-3..=2` vertical without loading chunks, and nectar-bearing bees fertilize up to 10 crops below them per trip.
+
+**Guardian and Elder Guardian.** An already-locked Guardian beam stays locked when the target moves within 3 blocks as long as sight and 16-block range hold, and firing resets both `beam` and `timer`. Elder Guardian Mining Fatigue pulses skip players already holding Mining Fatigue III for `>= 60s` and emit `CGameEvent::PlayElderGuardianMobAppearance`.
+
+**Sniffer.** Navigation stays cancelled throughout the entire sniffing/digging/rising sequence (`left > 0`), mid-dig terrain validation stops after the seed drops (`41..140`), and dug seeds spawn in front of the Sniffer's head when unobstructed.
+
+**Allay.** Playing a note block (`note_block::play_note`) notifies nearby living Allays within 16 blocks for 600 ticks (`liked_noteblock`). Allays prioritize delivering carried stacks to a loaded liked note block (supporting Skyblock Allay item sorters) before falling back to their owner, top up partial carried stacks up to `max_stack_size`, and allow any player with an empty main hand to retrieve the sample and cargo.
+
+**Component copying and styled names.** Breaking a placed shulker box now preserves copied block components (`custom_name`, `lock`, `container_loot`) on the dropped shulker item across both active-container and unopened paths, and `hive::Contents::placed` restricts copied components to each block's 1.21.4 loot-table whitelist (`supports_copied_component`). `SpawnName` now accepts bounded nested `extra` components (max depth 4, max 32 nodes, max 1,024 UTF-8 bytes) across JSON objects/arrays and NBT `Tag::List` while still rejecting `clickEvent`, `hoverEvent`, selectors, scores and arbitrary fields.
+
+**Reconciled limits and owner checks.** Full Spigot plugin API compatibility, per-chunk inhabited time, `name_tag` direct mob renaming and out-of-scope dimensions/structures/advancements/raids/phantoms/Trial Chambers remain excluded or deferred. Test bees in desert rain, bee crop pollination and stinging, Guardian close-range lock and Elder Guardian curse visual, Sniffer sniffing/digging interruption, Allay note-block sorters and partial-stack pickup, breaking a renamed shulker box, and spawning mobs from multi-part styled-name eggs/buckets.
 
 ### Phase 14 — Vanilla compatibility and stabilization
 

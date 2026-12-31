@@ -380,7 +380,13 @@ impl World {
             self.update_neighbors(&pos, None).await;
         }
     }
-    pub async fn remove_storage(self: &Arc<Self>, pos: BlockPos, b: &Block, flags: BlockFlags) {
+    pub async fn remove_storage(
+        self: &Arc<Self>,
+        pos: BlockPos,
+        b: &Block,
+        flags: BlockFlags,
+        copied: Vec<(i32, Vec<u8>)>,
+    ) {
         let mut all = self.open_containers.write().await;
         let Some((id, _)) = all.by_pos_block(pos, b.id) else {
             drop(all);
@@ -388,10 +394,13 @@ impl World {
                 && !flags.contains(BlockFlags::SKIP_DROPS)
                 && let Some(item) = pumpkin_data::item::Item::from_registry_key(b.name)
             {
-                self.devices
-                    .pending
-                    .spill(self, pos, ItemStack::new(1, item))
-                    .await;
+                let mut stack = ItemStack::new(1, item);
+                for (key, data) in copied {
+                    if !stack.patch.added.iter().any(|(k, _)| *k == key) {
+                        stack.patch.added.push((key, data));
+                    }
+                }
+                self.devices.pending.spill(self, pos, stack).await;
             }
             return;
         };
@@ -459,6 +468,11 @@ impl World {
             {
                 let mut stack = ItemStack::new(1, item);
                 crate::net::workstations::pack(&mut stack, 62, &items);
+                for (key, data) in copied {
+                    if !stack.patch.added.iter().any(|(k, _)| *k == key) {
+                        stack.patch.added.push((key, data));
+                    }
+                }
                 self.devices.pending.spill(self, pos, stack).await;
             }
             return;

@@ -2520,7 +2520,11 @@ impl World {
             .as_ref()
             .zip(new_block.as_ref())
             .and_then(|(old, new)| self.devices.replace(*position, old, new, placed));
-        if let (Some(contents), Some(context)) = (&mut released, capture) {
+        if let (Some(contents), Some(context)) = (&mut released, capture)
+            && !old_block
+                .as_ref()
+                .is_some_and(|b| b.name.ends_with("shulker_box"))
+        {
             contents.capture(context);
         }
         // Both halves share the same column and chunk lock. A concurrent break
@@ -2602,7 +2606,7 @@ impl World {
             position,
             old: replaced_block_state_id,
             new: block_state_id,
-            released,
+            mut released,
             paired,
         } = change;
         let position = &position;
@@ -2630,6 +2634,14 @@ impl World {
         {
             self.update_neighbors(&other, None).await;
         }
+        let shulker_copied = if old_block.name.ends_with("shulker_box") {
+            released
+                .as_mut()
+                .map(crate::block::interactive::Contents::take_copied)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         if let Some(contents) = released {
             contents.spill(self, *position).await;
         }
@@ -2677,7 +2689,8 @@ impl World {
                         | "brewing_stand"
                 )
             {
-                self.remove_storage(*position, &old_block, flags).await;
+                self.remove_storage(*position, &old_block, flags, shulker_copied)
+                    .await;
             }
         }
         let block_moved = flags.contains(BlockFlags::MOVED);

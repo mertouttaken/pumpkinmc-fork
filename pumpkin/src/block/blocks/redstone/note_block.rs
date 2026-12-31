@@ -73,6 +73,26 @@ async fn play_note(world: &Arc<World>, pos: &BlockPos) -> (&'static str, bool) {
     world
         .play_block_sound(sound, SoundCategory::Records, *pos)
         .await;
+    // Notify nearby Allays within 16 blocks so note-block item sorters work cleanly.
+    let center = pos.0.to_f64().add_raw(0.5, 0.5, 0.5);
+    let allays: Vec<_> = world
+        .entities
+        .read()
+        .await
+        .values()
+        .filter(|e| {
+            let ent = e.get_entity();
+            ent.entity_type == pumpkin_data::entity::EntityType::ALLAY
+                && e.get_living_entity().is_some_and(|l| l.health.load() > 0.0)
+                && ent.pos.load().squared_distance_to_vec(center) <= 256.0
+        })
+        .cloned()
+        .collect();
+    for allay in allays {
+        if let Some(m) = allay.mob() {
+            m.animal.lock().await.liked_noteblock = Some((*pos, 600));
+        }
+    }
     (inst_name, true)
 }
 
