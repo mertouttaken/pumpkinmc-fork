@@ -18,11 +18,20 @@ pub struct DirtPathBlock;
 
 #[async_trait]
 impl PumpkinBlock for DirtPathBlock {
-    async fn on_scheduled_tick(&self, world: &Arc<World>, _block: &Block, pos: &BlockPos) {
-        // TODO: push up entities
-        world
-            .set_block_state(pos, Block::DIRT.default_state_id, BlockFlags::NOTIFY_ALL)
-            .await;
+    async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, pos: &BlockPos) {
+        if let Ok((cur, state)) = world.get_block_and_block_state(pos).await
+            && cur.id == block.id
+            && !self.can_place_at(world, pos).await
+        {
+            world
+                .replace_block_state(
+                    pos,
+                    state.id,
+                    Block::DIRT.default_state_id,
+                    BlockFlags::NOTIFY_ALL,
+                )
+                .await;
+        }
     }
 
     async fn on_place(
@@ -61,7 +70,9 @@ impl PumpkinBlock for DirtPathBlock {
     }
 
     async fn can_place_at(&self, world: &World, pos: &BlockPos) -> bool {
-        let state = world.get_block_state(&pos.up()).await.unwrap();
-        !state.is_solid // TODO: add fence gata block
+        let Ok(state) = world.get_block_state(&pos.up()).await else {
+            return true;
+        };
+        !state.is_solid
     }
 }

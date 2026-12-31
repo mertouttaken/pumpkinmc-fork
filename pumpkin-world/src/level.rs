@@ -547,14 +547,28 @@ impl Level {
             if let Some(chunk) = self.loaded_chunks.get(chunk) {
                 send_chunk(false, chunk.value().clone(), &channel);
             } else if let Some(spawn_chunk) = self.spawn_chunks.get(chunk) {
-                // Also clone the arc into the loaded chunks
-                self.loaded_chunks
-                    .insert(*chunk, spawn_chunk.value().clone());
-                self.light_changes
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(*chunk);
-                send_chunk(false, spawn_chunk.value().clone(), &channel);
+                let arc = spawn_chunk.value().clone();
+                let pending = arc.read().await.block_ticks.clone();
+                let mut ticks = self.block_ticks.lock().await;
+                let value = match self.loaded_chunks.entry(*chunk) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
+                        self.light_changes
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(*chunk);
+                        for tick in pending {
+                            ticks.push(tick);
+                        }
+                        if !ticks.is_empty() {
+                            self.has_block_ticks
+                                .store(true, std::sync::atomic::Ordering::Release);
+                        }
+                        entry.insert(arc).value().clone()
+                    }
+                };
+                drop(ticks);
+                send_chunk(false, value, &channel);
             } else {
                 remaining_chunks.push(*chunk);
             }

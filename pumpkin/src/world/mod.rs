@@ -1600,8 +1600,8 @@ impl World {
                     gameprofile.id,
                     i32::from(EntityType::PLAYER.id).into(),
                     pos,
-                    entity.yaw.load(),
                     entity.pitch.load(),
+                    entity.yaw.load(),
                     entity.head_yaw.load(),
                     0.into(),
                     entity.velocity.load(),
@@ -1629,18 +1629,21 @@ impl World {
         // Sends initial time
         player.send_time(self).await;
 
-        // Send initial weather state
-        let weather = self.weather.lock().await;
-        if weather.raining {
+        // Send initial weather state without holding the weather mutex across chunker::player_join.
+        let weather_snapshot = {
+            let weather = self.weather.lock().await;
+            weather.raining.then(|| {
+                (
+                    weather.rain_level.clamp(0.0, 1.0),
+                    weather.thunder_level.clamp(0.0, 1.0),
+                )
+            })
+        };
+        if let Some((rain_level, thunder_level)) = weather_snapshot {
             player
                 .client
                 .enqueue_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0))
                 .await;
-
-            // Calculate rain and thunder levels directly from public fields
-            let rain_level = weather.rain_level.clamp(0.0, 1.0);
-            let thunder_level = weather.thunder_level.clamp(0.0, 1.0);
-
             player
                 .client
                 .enqueue_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level))
@@ -2706,6 +2709,9 @@ impl World {
             if old_block.name.ends_with("_sign") {
                 self.signs.lock().await.remove(position);
             }
+            if old_block.name == "beacon" {
+                self.remove_beacon(position);
+            }
             if old_block.name.ends_with("_bed") {
                 let other = crate::block::fixtures::other_half(
                     &old_block,
@@ -2787,9 +2793,6 @@ impl World {
 
             if flags.contains(BlockFlags::NOTIFY_NEIGHBORS) {
                 self.update_neighbors(position, None).await;
-                if old_block.name == "beacon" && new_block.name != "beacon" {
-                    self.remove_beacon(position);
-                }
                 if crate::block::blocks::redstone::comparator::has_comparator_output(old_block.name)
                     || crate::block::blocks::redstone::comparator::has_comparator_output(
                         new_block.name,

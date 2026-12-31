@@ -82,18 +82,24 @@ impl TickPriority {
     }
 }
 
+impl TickPriority {
+    pub const fn from_i32_checked(value: i32) -> Option<Self> {
+        match value {
+            -3 => Some(TickPriority::ExtremelyHigh),
+            -2 => Some(TickPriority::VeryHigh),
+            -1 => Some(TickPriority::High),
+            0 => Some(TickPriority::Normal),
+            1 => Some(TickPriority::Low),
+            2 => Some(TickPriority::VeryLow),
+            3 => Some(TickPriority::ExtremelyLow),
+            _ => None,
+        }
+    }
+}
+
 impl From<i32> for TickPriority {
     fn from(value: i32) -> Self {
-        match value {
-            -3 => TickPriority::ExtremelyHigh,
-            -2 => TickPriority::VeryHigh,
-            -1 => TickPriority::High,
-            0 => TickPriority::Normal,
-            1 => TickPriority::Low,
-            2 => TickPriority::VeryLow,
-            3 => TickPriority::ExtremelyLow,
-            _ => panic!("Invalid tick priority: {}", value),
-        }
+        Self::from_i32_checked(value).unwrap_or_else(|| panic!("Invalid tick priority: {}", value))
     }
 }
 
@@ -269,7 +275,7 @@ impl ChunkBlocks {
         match self {
             Self::Homogeneous(block) => {
                 if *block != new_block {
-                    let mut subchunks = vec![SubchunkBlocks::Homogeneous(0); SUBCHUNKS_COUNT];
+                    let mut subchunks = vec![SubchunkBlocks::Homogeneous(*block); SUBCHUNKS_COUNT];
                     subchunks[section].set_block_at_index(idx, new_block);
                     *self = Self::Subchunks(subchunks.try_into().unwrap());
                 }
@@ -281,6 +287,33 @@ impl ChunkBlocks {
                     .all(|subchunk| *subchunk == SubchunkBlocks::Homogeneous(new_block))
                 {
                     *self = Self::Homogeneous(new_block)
+                }
+            }
+        }
+    }
+
+    /// Replaces an entire subchunk section in O(1) without per-block homogeneity scans.
+    pub fn set_subchunk(&mut self, section: usize, subchunk: SubchunkBlocks) {
+        if section >= SUBCHUNKS_COUNT {
+            return;
+        }
+        match self {
+            Self::Homogeneous(block) => {
+                if subchunk == SubchunkBlocks::Homogeneous(*block) {
+                    return;
+                }
+                let mut subchunks = vec![SubchunkBlocks::Homogeneous(*block); SUBCHUNKS_COUNT];
+                subchunks[section] = subchunk;
+                *self = Self::Subchunks(subchunks.try_into().unwrap());
+            }
+            Self::Subchunks(subchunks) => {
+                subchunks[section] = subchunk;
+                if let SubchunkBlocks::Homogeneous(block) = subchunks[section]
+                    && subchunks
+                        .iter()
+                        .all(|s| *s == SubchunkBlocks::Homogeneous(block))
+                {
+                    *self = Self::Homogeneous(block);
                 }
             }
         }

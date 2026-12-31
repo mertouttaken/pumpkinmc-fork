@@ -79,10 +79,10 @@ fn is_infinite_burn_base(name: &str) -> bool {
 async fn has_flammable_neighbor(world: &World, pos: &BlockPos) -> bool {
     for dir in BlockDirection::all() {
         let neighbor = pos.offset(dir.to_offset());
-        if world
-            .get_block(&neighbor)
-            .await
-            .is_ok_and(|b| fire_stats(b.name).0 > 0)
+        if let Some(sid) = crate::entity::ai::path::loaded_state(world, neighbor).await
+            && sid != 0
+            && pumpkin_world::block::registry::get_block_by_state_id(sid)
+                .is_some_and(|b| fire_stats(b.name).0 > 0)
         {
             return true;
         }
@@ -91,10 +91,8 @@ async fn has_flammable_neighbor(world: &World, pos: &BlockPos) -> bool {
 }
 
 async fn can_survive(world: &World, pos: &BlockPos) -> bool {
-    if world
-        .get_block_state(&pos.down())
-        .await
-        .is_ok_and(|s| s.is_solid)
+    if let Some(sid) = crate::entity::ai::path::loaded_state(world, pos.down()).await
+        && pumpkin_world::block::registry::get_state_by_state_id(sid).is_some_and(|s| s.is_solid)
     {
         return true;
     }
@@ -104,57 +102,95 @@ async fn can_survive(world: &World, pos: &BlockPos) -> bool {
 async fn build_fire_state(world: &World, pos: &BlockPos, age: Integer0To15) -> u16 {
     let mut props = FireProps::default(&Block::FIRE);
     props.age = age;
-    let solid_below = world
-        .get_block_state(&pos.down())
+    let solid_below = crate::entity::ai::path::loaded_state(world, pos.down())
         .await
-        .is_ok_and(|s| s.is_solid);
+        .and_then(pumpkin_world::block::registry::get_state_by_state_id)
+        .is_some_and(|s| s.is_solid);
     if !solid_below {
-        props.north = Boolean::from_bool(
-            world
-                .get_block(&pos.offset(BlockDirection::North.to_offset()))
-                .await
-                .is_ok_and(|b| fire_stats(b.name).0 > 0),
-        );
-        props.south = Boolean::from_bool(
-            world
-                .get_block(&pos.offset(BlockDirection::South.to_offset()))
-                .await
-                .is_ok_and(|b| fire_stats(b.name).0 > 0),
-        );
-        props.east = Boolean::from_bool(
-            world
-                .get_block(&pos.offset(BlockDirection::East.to_offset()))
-                .await
-                .is_ok_and(|b| fire_stats(b.name).0 > 0),
-        );
-        props.west = Boolean::from_bool(
-            world
-                .get_block(&pos.offset(BlockDirection::West.to_offset()))
-                .await
-                .is_ok_and(|b| fire_stats(b.name).0 > 0),
-        );
-        props.up = Boolean::from_bool(
-            world
-                .get_block(&pos.up())
-                .await
-                .is_ok_and(|b| fire_stats(b.name).0 > 0),
-        );
+        let flammable_at = |sid: Option<u16>| {
+            sid.filter(|&id| id != 0)
+                .and_then(pumpkin_world::block::registry::get_block_by_state_id)
+                .is_some_and(|b| fire_stats(b.name).0 > 0)
+        };
+        props.north = Boolean::from_bool(flammable_at(
+            crate::entity::ai::path::loaded_state(
+                world,
+                pos.offset(BlockDirection::North.to_offset()),
+            )
+            .await,
+        ));
+        props.south = Boolean::from_bool(flammable_at(
+            crate::entity::ai::path::loaded_state(
+                world,
+                pos.offset(BlockDirection::South.to_offset()),
+            )
+            .await,
+        ));
+        props.east = Boolean::from_bool(flammable_at(
+            crate::entity::ai::path::loaded_state(
+                world,
+                pos.offset(BlockDirection::East.to_offset()),
+            )
+            .await,
+        ));
+        props.west = Boolean::from_bool(flammable_at(
+            crate::entity::ai::path::loaded_state(
+                world,
+                pos.offset(BlockDirection::West.to_offset()),
+            )
+            .await,
+        ));
+        props.up = Boolean::from_bool(flammable_at(
+            crate::entity::ai::path::loaded_state(world, pos.up()).await,
+        ));
     }
     props.to_state_id(&Block::FIRE)
 }
 
 async fn is_rain_extinguishing(world: &World, pos: &BlockPos) -> bool {
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::{
+        block::registry::get_state_by_state_id,
+        chunk::{SUBCHUNKS_COUNT, SubchunkRef},
+    };
     let raining = world.weather.lock().await.raining;
-    if !raining {
+    if !raining || !world.rains_at(pos.up()).await {
         return false;
     }
-    // Check if any solid block sits above the fire up to build height.
-    for y in (pos.0.y + 1)..320 {
-        let check = BlockPos::new(pos.0.x, y, pos.0.z);
-        match world.get_block_state(&check).await {
-            Ok(s) if !s.air => return false,
-            Err(_) => return false,
-            _ => {}
+    let Some(chunk) = world
+        .level
+        .try_get_chunk(Vector2::new(pos.0.x >> 4, pos.0.z >> 4))
+        .map(|c| c.value().clone())
+    else {
+        return false;
+    };
+    let start_y = (pos.0.y + 1).max(-64);
+    if start_y >= 320 {
+        return true;
+    }
+    let rx = (pos.0.x & 15) as usize;
+    let rz = (pos.0.z & 15) as usize;
+    let col = rz * 16 + rx;
+    let start_sec = ((start_y + 64) >> 4) as usize;
+    let guard = chunk.read().await;
+    for sec in start_sec..SUBCHUNKS_COUNT {
+        let sec_base_y = (sec as i32) * 16 - 64;
+        let ly_start = (start_y - sec_base_y).max(0) as usize;
+        match guard.blocks.subchunk(sec) {
+            SubchunkRef::Homogeneous(0) => continue,
+            SubchunkRef::Homogeneous(sid) => {
+                if get_state_by_state_id(sid).is_some_and(|s| !s.air) {
+                    return false;
+                }
+            }
+            SubchunkRef::Heterogeneous(blocks) => {
+                for ly in ly_start..16 {
+                    let sid = blocks[ly * 256 + col];
+                    if sid != 0 && get_state_by_state_id(sid).is_some_and(|s| !s.air) {
+                        return false;
+                    }
+                }
+            }
         }
     }
     true
@@ -165,7 +201,10 @@ fn next_fire_delay() -> u16 {
 }
 
 async fn try_burn_neighbor(world: &Arc<World>, neighbor: BlockPos, chance_bound: u16, age: u16) {
-    let Ok(block) = world.get_block(&neighbor).await else {
+    let Some(sid) = crate::entity::ai::path::loaded_state(world, neighbor).await else {
+        return;
+    };
+    let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(sid) else {
         return;
     };
     let (_, flammability) = fire_stats(block.name);
@@ -183,12 +222,13 @@ async fn try_burn_neighbor(world: &Arc<World>, neighbor: BlockPos, chance_bound:
             let fire_state =
                 build_fire_state(world, &neighbor, Integer0To15::from_index(new_age)).await;
             world
-                .set_block_state(&neighbor, fire_state, BlockFlags::NOTIFY_ALL)
+                .replace_block_state(&neighbor, sid, fire_state, BlockFlags::NOTIFY_ALL)
                 .await;
         } else {
             world
-                .set_block_state(
+                .replace_block_state(
                     &neighbor,
+                    sid,
                     Block::AIR.default_state_id,
                     BlockFlags::NOTIFY_ALL,
                 )
@@ -343,12 +383,27 @@ impl PumpkinBlock for FireBlock {
                         continue;
                     }
                     let target = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                    if !world.get_block_state(&target).await.is_ok_and(|s| s.air) {
+                    let Some(target_sid) =
+                        crate::entity::ai::path::loaded_state(world, target).await
+                    else {
+                        continue;
+                    };
+                    if !pumpkin_world::block::registry::get_state_by_state_id(target_sid)
+                        .is_some_and(|s| s.air)
+                    {
                         continue;
                     }
                     let mut max_enc = 0u16;
                     for dir in BlockDirection::all() {
-                        if let Ok(nb) = world.get_block(&target.offset(dir.to_offset())).await {
+                        if let Some(nsid) = crate::entity::ai::path::loaded_state(
+                            world,
+                            target.offset(dir.to_offset()),
+                        )
+                        .await
+                            && nsid != 0
+                            && let Some(nb) =
+                                pumpkin_world::block::registry::get_block_by_state_id(nsid)
+                        {
                             max_enc = max_enc.max(fire_stats(nb.name).0);
                         }
                     }
@@ -369,7 +424,12 @@ impl PumpkinBlock for FireBlock {
                             build_fire_state(world, &target, Integer0To15::from_index(new_age))
                                 .await;
                         world
-                            .set_block_state(&target, fire_state, BlockFlags::NOTIFY_ALL)
+                            .replace_block_state(
+                                &target,
+                                target_sid,
+                                fire_state,
+                                BlockFlags::NOTIFY_ALL,
+                            )
                             .await;
                     }
                 }

@@ -42,10 +42,10 @@ async fn is_wool_occluded(world: &World, a: Vector3<f64>, b: Vector3<f64>) -> bo
     for i in 1..steps {
         let t = i as f64 / steps as f64;
         let p = BlockPos::floored(a.x + delta.x * t, a.y + delta.y * t, a.z + delta.z * t);
-        if world
-            .get_block(&p)
-            .await
-            .is_ok_and(|blk| blk.name.ends_with("_wool") || blk.name.ends_with("_carpet"))
+        if let Some(sid) = crate::entity::ai::path::loaded_state(world, p).await
+            && sid != 0
+            && pumpkin_world::block::registry::get_block_by_state_id(sid)
+                .is_some_and(|blk| blk.name.ends_with("_wool") || blk.name.ends_with("_carpet"))
         {
             return true;
         }
@@ -67,31 +67,42 @@ async fn detect_vibration(
     );
     let radius_sq = radius * radius;
 
-    let players: Vec<_> = world.players.read().await.values().cloned().collect();
-    for player in players {
-        let pe = &player.living_entity.entity;
-        let p_pos = player.position();
-        let dist_sq = center.squared_distance_to_vec(p_pos);
-        if dist_sq > radius_sq || pe.sneaking.load(Relaxed) {
-            continue;
-        }
-        let vel = pe.velocity.load();
-        let airborne = !pe.on_ground.load(Relaxed);
-        let moving = vel.x.hypot(vel.z) > 0.03 || airborne || pe.sprinting.load(Relaxed);
-        if !moving {
-            continue;
-        }
-        // Vanilla vibration frequencies: step=1, swim/fall=5, elytra=4, projectile/sprint=1..3
-        let freq: u8 = if pe.fall_flying.load(Relaxed) {
-            4
-        } else if airborne {
-            5
-        } else {
-            1
-        };
-        if filter_freq.is_some_and(|f| f != 0 && f != freq) {
-            continue;
-        }
+    // Filter candidates by distance and atomic flags under the read guard before cloning/awaiting.
+    let player_candidates: Vec<(Vector3<f64>, f64)> = {
+        let players = world.players.read().await;
+        players
+            .values()
+            .filter_map(|player| {
+                if player.gamemode.load() == pumpkin_util::GameMode::Spectator {
+                    return None;
+                }
+                let pe = &player.living_entity.entity;
+                let p_pos = player.position();
+                let dist_sq = center.squared_distance_to_vec(p_pos);
+                if dist_sq > radius_sq || pe.sneaking.load(Relaxed) {
+                    return None;
+                }
+                let vel = pe.velocity.load();
+                let airborne = !pe.on_ground.load(Relaxed);
+                let moving = vel.x.hypot(vel.z) > 0.03 || airborne || pe.sprinting.load(Relaxed);
+                if !moving {
+                    return None;
+                }
+                let freq: u8 = if pe.fall_flying.load(Relaxed) {
+                    4
+                } else if airborne {
+                    5
+                } else {
+                    1
+                };
+                if filter_freq.is_some_and(|f| f != 0 && f != freq) {
+                    return None;
+                }
+                Some((p_pos, dist_sq))
+            })
+            .collect()
+    };
+    for (p_pos, dist_sq) in player_candidates {
         if is_wool_occluded(world, center, p_pos.add_raw(0.0, 0.5, 0.0)).await {
             continue;
         }
@@ -100,25 +111,32 @@ async fn detect_vibration(
         return Some(strength);
     }
 
-    let entities: Vec<_> = world.entities.read().await.values().cloned().collect();
-    for ent in entities {
-        if ent.get_living_entity().is_none() {
-            continue;
-        }
-        let e = ent.get_entity();
-        let e_pos = e.pos.load();
-        let dist_sq = center.squared_distance_to_vec(e_pos);
-        if dist_sq > radius_sq {
-            continue;
-        }
-        let vel = e.velocity.load();
-        if vel.x.hypot(vel.z) <= 0.04 && e.on_ground.load(Relaxed) {
-            continue;
-        }
-        let freq: u8 = 1;
-        if filter_freq.is_some_and(|f| f != 0 && f != freq) {
-            continue;
-        }
+    if filter_freq.is_some_and(|f| f != 0 && f != 1) {
+        return None;
+    }
+    let entity_candidates: Vec<(Vector3<f64>, f64)> = {
+        let entities = world.entities.read().await;
+        entities
+            .values()
+            .filter_map(|ent| {
+                if ent.get_living_entity().is_none() {
+                    return None;
+                }
+                let e = ent.get_entity();
+                let e_pos = e.pos.load();
+                let dist_sq = center.squared_distance_to_vec(e_pos);
+                if dist_sq > radius_sq {
+                    return None;
+                }
+                let vel = e.velocity.load();
+                if vel.x.hypot(vel.z) <= 0.04 && e.on_ground.load(Relaxed) {
+                    return None;
+                }
+                Some((e_pos, dist_sq))
+            })
+            .collect()
+    };
+    for (e_pos, dist_sq) in entity_candidates {
         if is_wool_occluded(world, center, e_pos.add_raw(0.0, 0.5, 0.0)).await {
             continue;
         }
@@ -203,7 +221,12 @@ impl PumpkinBlock for SculkSensorBlock {
                 let filter_freq = if calibrated {
                     let facing = parse_dir(&prop(&cur_block, cur_state.id, "facing"));
                     let back = pos.offset(facing.opposite().to_offset());
-                    if let Ok((b, s)) = world.get_block_and_block_state(&back).await {
+                    if let Some(sid) = crate::entity::ai::path::loaded_state(world, back).await
+                        && let (Some(b), Some(s)) = (
+                            pumpkin_world::block::registry::get_block_by_state_id(sid),
+                            pumpkin_world::block::registry::get_state_by_state_id(sid),
+                        )
+                    {
                         Some(get_redstone_power(&b, &s, world, back, &facing.opposite()).await)
                     } else {
                         Some(0)

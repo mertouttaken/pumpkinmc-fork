@@ -271,7 +271,11 @@ impl ChunkSerializer for LinearFile {
             .map_err(|err| ChunkReadingError::IoError(err.kind()))?
             .into();
 
-        let headers_buffer = buffer.split_to(LinearChunkHeader::CHUNK_HEADER_SIZE * CHUNK_COUNT);
+        let header_bytes_len = LinearChunkHeader::CHUNK_HEADER_SIZE * CHUNK_COUNT;
+        if buffer.len() < header_bytes_len {
+            return Err(ChunkReadingError::InvalidHeader);
+        }
+        let headers_buffer = buffer.split_to(header_bytes_len);
 
         // Parse the chunk headers
         let chunk_headers: [LinearChunkHeader; CHUNK_COUNT] = headers_buffer
@@ -282,7 +286,12 @@ impl ChunkSerializer for LinearFile {
             .map_err(|_| ChunkReadingError::InvalidHeader)?;
 
         // Check if the total bytes of the chunks match the header
-        let total_bytes = chunk_headers.iter().map(|header| header.size).sum::<u32>() as usize;
+        let total_bytes: u64 = chunk_headers
+            .iter()
+            .try_fold(0u64, |acc, header| acc.checked_add(u64::from(header.size)))
+            .ok_or(ChunkReadingError::InvalidHeader)?;
+        let total_bytes =
+            usize::try_from(total_bytes).map_err(|_| ChunkReadingError::InvalidHeader)?;
         if buffer.len() != total_bytes {
             error!(
                 "Invalid total bytes of the chunks {} != {}",

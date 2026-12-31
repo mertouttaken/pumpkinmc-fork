@@ -664,10 +664,21 @@ impl Player {
                     n => n,
                 };
                 if let Some(potted) = Block::from_registry_key(&format!("potted_{plant}"))
-                    && self.consume_one(slot, s, None).await
+                    && let Some(paid) = self.debit_one(slot, s, None).await
                 {
-                    w.set_block_state(&pos, potted.default_state_id, BlockFlags::NOTIFY_ALL)
-                        .await;
+                    if w.replace_block_state(
+                        &pos,
+                        Block::FLOWER_POT.default_state_id,
+                        potted.default_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
+                    {
+                        return true;
+                    }
+                    if paid {
+                        self.refund_placement(slot, s).await;
+                    }
                     return true;
                 }
             }
@@ -790,18 +801,26 @@ impl Player {
                     _ => return false,
                 };
                 let id = state(&next, next.default_state_id, &[("level", "3")]);
-                if self.consume_one(slot, stack, Some(item)).await {
-                    w.set_block_state(&pos, id, BlockFlags::NOTIFY_ALL).await;
-                    w.play_block_sound(
-                        if full {
-                            Sound::ItemBucketFill
-                        } else {
-                            Sound::ItemBucketEmpty
-                        },
-                        SoundCategory::Blocks,
-                        pos,
-                    )
-                    .await;
+                if let Some(paid) = self.debit_one(slot, stack, None).await {
+                    if w.replace_block_state(&pos, current, id, BlockFlags::NOTIFY_ALL)
+                        .await
+                    {
+                        if paid {
+                            self.return_stack(ItemStack::new(1, item)).await;
+                        }
+                        w.play_block_sound(
+                            if full {
+                                Sound::ItemBucketFill
+                            } else {
+                                Sound::ItemBucketEmpty
+                            },
+                            SoundCategory::Blocks,
+                            pos,
+                        )
+                        .await;
+                    } else if paid {
+                        self.refund_placement(slot, stack).await;
+                    }
                 }
                 true
             }

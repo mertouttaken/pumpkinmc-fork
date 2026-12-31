@@ -123,23 +123,81 @@ impl World {
     }
 
     pub async fn beacon_pyramid_level(&self, pos: BlockPos) -> i16 {
-        if !self.get_block(&pos).await.is_ok_and(|b| b.name == "beacon") {
+        use pumpkin_data::block::Block;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::{
+            block::registry::get_block_id_by_state_id, coordinates::ChunkRelativeBlockCoordinates,
+        };
+        #[inline]
+        const fn is_pyramid_base(id: u16) -> bool {
+            id == Block::IRON_BLOCK.id
+                || id == Block::GOLD_BLOCK.id
+                || id == Block::EMERALD_BLOCK.id
+                || id == Block::DIAMOND_BLOCK.id
+                || id == Block::NETHERITE_BLOCK.id
+        }
+        if crate::entity::ai::path::loaded_state(self, pos)
+            .await
+            .and_then(get_block_id_by_state_id)
+            != Some(Block::BEACON.id)
+        {
             return 0;
         }
-        for layer in 1..=4 {
-            for x in -layer..=layer {
-                for z in -layer..=layer {
-                    let below = BlockPos::new(pos.0.x + x, pos.0.y - layer, pos.0.z + z);
-                    if !self.get_block(&below).await.is_ok_and(|b| {
-                        matches!(
-                            b.name,
-                            "iron_block"
-                                | "gold_block"
-                                | "emerald_block"
-                                | "diamond_block"
-                                | "netherite_block"
-                        )
-                    }) {
+        let cx0 = (pos.0.x - 4) >> 4;
+        let cx1 = (pos.0.x + 4) >> 4;
+        let cz0 = (pos.0.z - 4) >> 4;
+        let cz1 = (pos.0.z + 4) >> 4;
+        // Sample the 9x9x4 pyramid footprint using at most 1-4 non-loading chunk locks.
+        let mut grid = [false; 4 * 9 * 9];
+        for cx in cx0..=cx1 {
+            for cz in cz0..=cz1 {
+                let Some(chunk) = self
+                    .level
+                    .try_get_chunk(Vector2::new(cx, cz))
+                    .map(|c| c.value().clone())
+                else {
+                    continue;
+                };
+                let guard = chunk.read().await;
+                let x0 = (pos.0.x - 4).max(cx * 16);
+                let x1 = (pos.0.x + 4).min(cx * 16 + 15);
+                let z0 = (pos.0.z - 4).max(cz * 16);
+                let z1 = (pos.0.z + 4).min(cz * 16 + 15);
+                for layer in 1..=4i32 {
+                    let y = pos.0.y - layer;
+                    if !(-64..320).contains(&y) {
+                        continue;
+                    }
+                    let lx0 = x0.max(pos.0.x - layer);
+                    let lx1 = x1.min(pos.0.x + layer);
+                    let lz0 = z0.max(pos.0.z - layer);
+                    let lz1 = z1.min(pos.0.z + layer);
+                    for x in lx0..=lx1 {
+                        for z in lz0..=lz1 {
+                            if let Some(sid) =
+                                guard.blocks.get_block(ChunkRelativeBlockCoordinates::from(
+                                    pumpkin_util::math::vector3::Vector3::new(x & 15, y, z & 15),
+                                ))
+                                && sid != 0
+                                && get_block_id_by_state_id(sid).is_some_and(is_pyramid_base)
+                            {
+                                let idx = ((layer - 1) as usize) * 81
+                                    + ((x - (pos.0.x - 4)) as usize) * 9
+                                    + ((z - (pos.0.z - 4)) as usize);
+                                grid[idx] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for layer in 1..=4i32 {
+            let base = ((layer - 1) as usize) * 81;
+            for dx in -layer..=layer {
+                let gx = (dx + 4) as usize;
+                for dz in -layer..=layer {
+                    let gz = (dz + 4) as usize;
+                    if !grid[base + gx * 9 + gz] {
                         return (layer - 1) as i16;
                     }
                 }
@@ -149,23 +207,62 @@ impl World {
     }
 
     pub async fn beacon_has_clear_sky(&self, pos: BlockPos) -> bool {
-        for y in (pos.0.y + 1)..320 {
-            let check = BlockPos::new(pos.0.x, y, pos.0.z);
-            let Ok((block, state)) = self.get_block_and_block_state(&check).await else {
-                return false;
-            };
-            if state.air {
-                continue;
-            }
-            // Glass (except tinted glass), bedrock, and beacons let the beam pass through.
-            if block.name == "bedrock"
-                || block.name == "beacon"
-                || (block.name.contains("glass") && block.name != "tinted_glass")
-            {
-                continue;
-            }
-            if state.is_solid {
-                return false;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::{
+            block::registry::{get_block_by_state_id, get_state_by_state_id},
+            chunk::{SUBCHUNKS_COUNT, SubchunkRef},
+        };
+        let Some(chunk) = self
+            .level
+            .try_get_chunk(Vector2::new(pos.0.x >> 4, pos.0.z >> 4))
+            .map(|c| c.value().clone())
+        else {
+            return false;
+        };
+        let rx = (pos.0.x & 15) as usize;
+        let rz = (pos.0.z & 15) as usize;
+        let col = rz * 16 + rx;
+        let start_y = (pos.0.y + 1).max(-64);
+        if start_y >= 320 {
+            return true;
+        }
+        let start_sec = ((start_y + 64) >> 4) as usize;
+        let guard = chunk.read().await;
+        for sec in start_sec..SUBCHUNKS_COUNT {
+            let sec_base_y = (sec as i32) * 16 - 64;
+            let ly_start = (start_y - sec_base_y).max(0) as usize;
+            match guard.blocks.subchunk(sec) {
+                SubchunkRef::Homogeneous(0) => continue,
+                SubchunkRef::Homogeneous(sid) => {
+                    if let (Some(block), Some(state)) =
+                        (get_block_by_state_id(sid), get_state_by_state_id(sid))
+                        && !state.air
+                        && block.name != "bedrock"
+                        && block.name != "beacon"
+                        && !(block.name.contains("glass") && block.name != "tinted_glass")
+                        && state.is_solid
+                    {
+                        return false;
+                    }
+                }
+                SubchunkRef::Heterogeneous(blocks) => {
+                    for ly in ly_start..16 {
+                        let sid = blocks[ly * 256 + col];
+                        if sid == 0 {
+                            continue;
+                        }
+                        if let (Some(block), Some(state)) =
+                            (get_block_by_state_id(sid), get_state_by_state_id(sid))
+                            && !state.air
+                            && block.name != "bedrock"
+                            && block.name != "beacon"
+                            && !(block.name.contains("glass") && block.name != "tinted_glass")
+                            && state.is_solid
+                        {
+                            return false;
+                        }
+                    }
+                }
             }
         }
         true
@@ -186,11 +283,13 @@ impl World {
 
         let mut stale = Vec::new();
         for (pos, cfg) in snapshot {
-            let Ok(block) = self.get_block(&pos).await else {
+            let Some(sid) = crate::entity::ai::path::loaded_state(self, pos).await else {
                 // Chunk not loaded; keep persisted entry until loaded.
                 continue;
             };
-            if block.name != "beacon" {
+            if pumpkin_world::block::registry::get_block_id_by_state_id(sid)
+                != Some(pumpkin_data::block::Block::BEACON.id)
+            {
                 stale.push(pos);
                 continue;
             }

@@ -23,29 +23,31 @@ pub struct TripwireHookBlock;
 #[pumpkin_block("minecraft:tripwire")]
 pub struct TripwireBlock;
 
-/// Scans from a TripwireHook along its facing direction (up to 40 blocks) to find a matching
-/// opposing hook connected by tripwire blocks, returning `(other_hook_pos, wire_positions)`.
+/// Scans from a TripwireHook along its facing direction (up to 40 blocks) over loaded chunks
+/// to find a matching opposing hook connected by tripwire blocks, returning `(other_hook_pos, wire_len)`.
 async fn find_tripwire_line(
     world: &World,
     hook_pos: &BlockPos,
     facing: BlockDirection,
-) -> Option<(BlockPos, Vec<BlockPos>)> {
-    let mut wires = Vec::new();
+) -> Option<(BlockPos, i32)> {
+    use pumpkin_world::block::registry::{get_block_by_state_id, get_block_id_by_state_id};
+    let offset = facing.to_offset();
+    let mut wire_len = 0i32;
     for step in 1..=40 {
         let p = BlockPos::new(
-            hook_pos.0.x + facing.to_offset().x * step,
+            hook_pos.0.x + offset.x * step,
             hook_pos.0.y,
-            hook_pos.0.z + facing.to_offset().z * step,
+            hook_pos.0.z + offset.z * step,
         );
-        let Ok((b, s)) = world.get_block_and_block_state(&p).await else {
-            return None;
-        };
-        if b.name == "tripwire" {
-            wires.push(p);
-        } else if b.name == "tripwire_hook" {
-            let other_facing = parse_dir(&prop(&b, s.id, "facing"));
-            if other_facing == facing.opposite() && !wires.is_empty() {
-                return Some((p, wires));
+        let sid = crate::entity::ai::path::loaded_state(world, p).await?;
+        let bid = get_block_id_by_state_id(sid)?;
+        if bid == Block::TRIPWIRE.id {
+            wire_len += 1;
+        } else if bid == Block::TRIPWIRE_HOOK.id {
+            let b = get_block_by_state_id(sid)?;
+            let other_facing = parse_dir(&prop(&b, sid, "facing"));
+            if other_facing == facing.opposite() && wire_len > 0 {
+                return Some((p, wire_len));
             }
             return None;
         } else {
@@ -55,23 +57,44 @@ async fn find_tripwire_line(
     None
 }
 
-async fn has_entity_on_wires(world: &World, wires: &[BlockPos]) -> bool {
-    let players: Vec<_> = world.players.read().await.values().cloned().collect();
-    for p in players {
-        let fp = BlockPos::floored(p.position().x, p.position().y + 0.1, p.position().z);
-        if wires.contains(&fp) {
-            return true;
+async fn has_entity_on_wires(
+    world: &World,
+    hook_pos: &BlockPos,
+    facing: BlockDirection,
+    wire_len: i32,
+) -> bool {
+    let offset = facing.to_offset();
+    let x1 = hook_pos.0.x + offset.x;
+    let x2 = hook_pos.0.x + offset.x * wire_len;
+    let z1 = hook_pos.0.z + offset.z;
+    let z2 = hook_pos.0.z + offset.z * wire_len;
+    let (min_x, max_x) = (x1.min(x2), x1.max(x2));
+    let (min_z, max_z) = (z1.min(z2), z1.max(z2));
+    let y = hook_pos.0.y;
+    let on_line = |pos: pumpkin_util::math::vector3::Vector3<f64>| {
+        let fp = BlockPos::floored(pos.x, pos.y + 0.1, pos.z);
+        fp.0.y == y && (min_x..=max_x).contains(&fp.0.x) && (min_z..=max_z).contains(&fp.0.z)
+    };
+    {
+        let players = world.players.read().await;
+        for p in players.values() {
+            if p.gamemode.load() == pumpkin_util::GameMode::Spectator {
+                continue;
+            }
+            if on_line(p.position()) {
+                return true;
+            }
         }
     }
-    let entities: Vec<_> = world.entities.read().await.values().cloned().collect();
-    for ent in entities {
-        if ent.get_living_entity().is_none() {
-            continue;
-        }
-        let pos = ent.get_entity().pos.load();
-        let fp = BlockPos::floored(pos.x, pos.y + 0.1, pos.z);
-        if wires.contains(&fp) {
-            return true;
+    {
+        let entities = world.entities.read().await;
+        for ent in entities.values() {
+            if ent.get_living_entity().is_none() {
+                continue;
+            }
+            if on_line(ent.get_entity().pos.load()) {
+                return true;
+            }
         }
     }
     false
@@ -88,8 +111,8 @@ async fn sync_hook(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     let was_attached = prop(&cur_block, cur_state.id, "attached") == "true";
     let was_powered = prop(&cur_block, cur_state.id, "powered") == "true";
 
-    if let Some((other_pos, wires)) = find_tripwire_line(world, pos, facing).await {
-        let tripped = has_entity_on_wires(world, &wires).await;
+    if let Some((other_pos, wire_len)) = find_tripwire_line(world, pos, facing).await {
+        let tripped = has_entity_on_wires(world, pos, facing, wire_len).await;
         if !was_attached || tripped != was_powered {
             let next = state(
                 &cur_block,
@@ -246,20 +269,27 @@ impl PumpkinBlock for TripwireBlock {
 }
 
 async fn notify_line_hooks(world: &Arc<World>, pos: &BlockPos) {
+    use pumpkin_world::block::registry::{get_block_by_state_id, get_block_id_by_state_id};
     for dir in BlockDirection::horizontal() {
+        let offset = dir.to_offset();
         for step in 1..=40 {
             let p = BlockPos::new(
-                pos.0.x + dir.to_offset().x * step,
+                pos.0.x + offset.x * step,
                 pos.0.y,
-                pos.0.z + dir.to_offset().z * step,
+                pos.0.z + offset.z * step,
             );
-            let Ok(b) = world.get_block(&p).await else {
+            let Some(sid) = crate::entity::ai::path::loaded_state(world, p).await else {
                 break;
             };
-            if b.name == "tripwire" {
+            let Some(bid) = get_block_id_by_state_id(sid) else {
+                break;
+            };
+            if bid == Block::TRIPWIRE.id {
                 continue;
             }
-            if b.name == "tripwire_hook" {
+            if bid == Block::TRIPWIRE_HOOK.id
+                && let Some(b) = get_block_by_state_id(sid)
+            {
                 sync_hook(world, &b, &p).await;
             }
             break;

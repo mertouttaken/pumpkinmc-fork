@@ -105,7 +105,18 @@ pub async fn try_fall(world: &Arc<World>, block: &Block, pos: &BlockPos) {
         current_state.id,
         current_block.name,
     ));
-    world.spawn_entity(falling).await;
+    if !world.spawn_entity(falling).await {
+        world
+            .replace_block_state(
+                pos,
+                Block::AIR.default_state_id,
+                current_state.id,
+                BlockFlags::NOTIFY_LISTENERS
+                    | BlockFlags::FORCE_STATE
+                    | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            )
+            .await;
+    }
 }
 
 async fn harden_concrete_powder_if_wet(world: &Arc<World>, block: &Block, pos: &BlockPos) -> bool {

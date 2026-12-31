@@ -17,12 +17,13 @@ pub struct JukeboxBlock;
 
 impl JukeboxBlock {
     async fn has_record(&self, block: &Block, location: BlockPos, world: &World) -> bool {
-        let state_id = world
-            .get_block_state(&location)
-            .await
-            .expect("`location` should be a jukebox")
-            .id;
-        JukeboxLikeProperties::from_state_id(state_id, block).has_record == Boolean::True
+        let Ok((cur, state)) = world.get_block_and_block_state(&location).await else {
+            return false;
+        };
+        if cur.id != block.id {
+            return false;
+        }
+        JukeboxLikeProperties::from_state_id(state.id, block).has_record == Boolean::True
     }
 
     async fn set_record(
@@ -32,6 +33,12 @@ impl JukeboxBlock {
         location: BlockPos,
         world: &Arc<World>,
     ) {
+        let Ok((cur, state)) = world.get_block_and_block_state(&location).await else {
+            return;
+        };
+        if cur.id != block.id {
+            return;
+        }
         let new_state = JukeboxLikeProperties {
             has_record: if has_record {
                 Boolean::True
@@ -40,7 +47,12 @@ impl JukeboxBlock {
             },
         };
         world
-            .set_block_state(&location, new_state.to_state_id(block), BlockFlags::empty())
+            .replace_block_state(
+                &location,
+                state.id,
+                new_state.to_state_id(block),
+                BlockFlags::NOTIFY_ALL,
+            )
             .await;
     }
 
@@ -55,27 +67,24 @@ impl PumpkinBlock for JukeboxBlock {
     async fn normal_use(
         &self,
         block: &Block,
-        player: &Player,
+        _player: &Player,
         location: BlockPos,
         _server: &Server,
-        _world: &Arc<World>,
+        world: &Arc<World>,
     ) {
         // For now just stop the music at this position
-        let world = &player.living_entity.entity.world.read().await;
         self.stop_music(block, location, world).await;
     }
 
     async fn use_with_item(
         &self,
         block: &Block,
-        player: &Player,
+        _player: &Player,
         location: BlockPos,
         item: &Item,
         _server: &Server,
-        _world: &Arc<World>,
+        world: &Arc<World>,
     ) -> BlockActionResult {
-        let world = &player.living_entity.entity.world.read().await;
-
         // if the jukebox already has a record, stop playing
         if self.has_record(block, location, world).await {
             self.stop_music(block, location, world).await;

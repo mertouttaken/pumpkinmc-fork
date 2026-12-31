@@ -120,6 +120,7 @@ pub struct AnvilChunkFile {
     chunks_data: [Option<AnvilChunkMetadata>; CHUNK_COUNT],
     end_sector: u32,
     write_action: Mutex<WriteAction>,
+    offsets_synced_by_write_all: std::sync::atomic::AtomicBool,
 }
 
 impl Compression {
@@ -531,6 +532,8 @@ impl AnvilChunkFile {
         // The rename of the file works like an atomic operation ensuring
         // that the data is not corrupted before the rename is completed
         tokio::fs::rename(temp_path, path).await?;
+        self.offsets_synced_by_write_all
+            .store(true, std::sync::atomic::Ordering::Release);
 
         log::trace!("Wrote file to Disk: {:?}", path);
         Ok(())
@@ -544,6 +547,7 @@ impl Default for AnvilChunkFile {
             write_action: Mutex::new(WriteAction::Pass),
             // Two sectors for offset + timestamp
             end_sector: 2,
+            offsets_synced_by_write_all: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -643,6 +647,17 @@ impl ChunkSerializer for AnvilChunkFile {
     }
 
     async fn update_chunk(&mut self, chunk: &ChunkData) -> Result<(), ChunkWritingError> {
+        if self
+            .offsets_synced_by_write_all
+            .swap(false, std::sync::atomic::Ordering::Acquire)
+        {
+            let mut current_sector: u32 = 2;
+            for metadata in self.chunks_data.iter_mut().flatten() {
+                metadata.file_sector_offset = current_sector;
+                current_sector += metadata.serialized_data.sector_count();
+            }
+            self.end_sector = current_sector;
+        }
         let epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -742,7 +757,11 @@ impl ChunkSerializer for AnvilChunkFile {
                                 })
                                 .collect::<Vec<_>>();
 
-                            if chunks_to_shift.last().is_none_or(|chunk| chunk.0 == index) {
+                            if chunks_to_shift.last().is_none_or(|chunk| {
+                                chunk.0 == index
+                                    || chunk.1.serialized_data.sector_count()
+                                        != old_chunk.serialized_data.sector_count()
+                            }) {
                                 log::trace!(
                                     "Unable to find a chunk to swap with; falling back to serialize all",
                                 );
@@ -852,86 +871,96 @@ impl ChunkSerializer for AnvilChunkFile {
 }
 
 pub fn chunk_to_bytes(chunk_data: &ChunkData) -> Result<Vec<u8>, ChunkSerializingError> {
-    let mut sections = Vec::new();
+    let mut sections = Vec::with_capacity(crate::chunk::SUBCHUNKS_COUNT);
 
-    for (i, blocks) in chunk_data.blocks.array_iter_subchunks().enumerate() {
-        // get unique blocks
-        let unique_blocks: HashSet<_> = blocks.iter().collect();
-
-        let palette: IndexMap<_, _> = unique_blocks
-            .into_iter()
-            .enumerate()
-            .map(|(i, block)| {
-                let name = Block::from_state_id(*block).unwrap().name;
-                (block, (name, i))
-            })
-            .collect();
-
-        // Determine the number of bits needed to represent the largest index in the palette
-        let block_bit_size = if palette.len() < 16 {
-            4
-        } else {
-            ceil_log2(palette.len() as u32).max(4)
-        };
-
-        let mut section_longs = Vec::new();
-        let mut current_pack_long: i64 = 0;
-        let mut bits_used_in_pack: u32 = 0;
-
-        // Empty data if the palette only contains one index https://minecraft.fandom.com/wiki/Chunk_format
-        // if palette.len() > 1 {}
-        // TODO: Update to write empty data. Rn or read does not handle this elegantly
-        for block in blocks.iter() {
-            // Push if next bit does not fit
-            if bits_used_in_pack + block_bit_size as u32 > 64 {
-                section_longs.push(current_pack_long);
-                current_pack_long = 0;
-                bits_used_in_pack = 0;
+    let make_palette_entry = |state_id: u16| -> PaletteEntry {
+        let block = Block::from_state_id(state_id).unwrap_or(Block::AIR);
+        let properties = block.properties(state_id).map(|properties| {
+            let props = properties.to_props();
+            let mut props_map = HashMap::with_capacity(props.len());
+            for (k, v) in props {
+                props_map.insert(k, v);
             }
-            let index = palette.get(block).expect("Just added all unique").1;
-            current_pack_long |= (index as i64) << bits_used_in_pack;
-            bits_used_in_pack += block_bit_size as u32;
-
-            assert!(bits_used_in_pack <= 64);
-
-            // If the current 64-bit integer is full, push it to the section_longs and start a new one
-            if bits_used_in_pack >= 64 {
-                section_longs.push(current_pack_long);
-                current_pack_long = 0;
-                bits_used_in_pack = 0;
-            }
-        }
-
-        // Push the last 64-bit integer if it contains any data
-        if bits_used_in_pack > 0 {
-            section_longs.push(current_pack_long);
-        }
-
-        sections.push(ChunkSection {
-            y: i as i8 - 4,
-            block_states: Some(ChunkSectionBlockStates {
-                data: Some(section_longs.into_boxed_slice()),
-                palette: palette
-                    .into_iter()
-                    .map(|entry| PaletteEntry {
-                        name: entry.1.0.to_string(),
-                        properties: {
-                            let block = Block::from_state_id(*entry.0).unwrap();
-                            if let Some(properties) = block.properties(*entry.0) {
-                                let props = properties.to_props();
-                                let mut props_map = HashMap::new();
-                                for prop in props {
-                                    props_map.insert(prop.0.clone(), prop.1.clone());
-                                }
-                                Some(props_map)
-                            } else {
-                                None
-                            }
-                        },
-                    })
-                    .collect(),
-            }),
+            props_map
         });
+        PaletteEntry {
+            name: block.name.to_string(),
+            properties,
+        }
+    };
+
+    for i in 0..crate::chunk::SUBCHUNKS_COUNT {
+        match chunk_data.blocks.subchunk(i) {
+            crate::chunk::SubchunkRef::Homogeneous(block_id) => {
+                sections.push(ChunkSection {
+                    y: i as i8 - 4,
+                    block_states: Some(ChunkSectionBlockStates {
+                        data: None,
+                        palette: vec![make_palette_entry(block_id)],
+                    }),
+                });
+            }
+            crate::chunk::SubchunkRef::Heterogeneous(blocks) => {
+                let mut palette: IndexMap<u16, usize> = IndexMap::new();
+                for &block in blocks.iter() {
+                    let next_idx = palette.len();
+                    palette.entry(block).or_insert(next_idx);
+                }
+
+                if palette.len() == 1 {
+                    let (&only_id, _) = palette.first().unwrap();
+                    sections.push(ChunkSection {
+                        y: i as i8 - 4,
+                        block_states: Some(ChunkSectionBlockStates {
+                            data: None,
+                            palette: vec![make_palette_entry(only_id)],
+                        }),
+                    });
+                    continue;
+                }
+
+                let block_bit_size = if palette.len() < 16 {
+                    4
+                } else {
+                    ceil_log2(palette.len() as u32).max(4)
+                };
+
+                let blocks_per_long = 64 / block_bit_size as usize;
+                let mut section_longs =
+                    Vec::with_capacity(crate::chunk::SUBCHUNK_VOLUME.div_ceil(blocks_per_long));
+                let mut current_pack_long: i64 = 0;
+                let mut bits_used_in_pack: u32 = 0;
+
+                for &block in blocks.iter() {
+                    if bits_used_in_pack + block_bit_size as u32 > 64 {
+                        section_longs.push(current_pack_long);
+                        current_pack_long = 0;
+                        bits_used_in_pack = 0;
+                    }
+                    let index = *palette.get(&block).expect("Just added all unique");
+                    current_pack_long |= (index as i64) << bits_used_in_pack;
+                    bits_used_in_pack += block_bit_size as u32;
+
+                    if bits_used_in_pack >= 64 {
+                        section_longs.push(current_pack_long);
+                        current_pack_long = 0;
+                        bits_used_in_pack = 0;
+                    }
+                }
+
+                if bits_used_in_pack > 0 {
+                    section_longs.push(current_pack_long);
+                }
+
+                sections.push(ChunkSection {
+                    y: i as i8 - 4,
+                    block_states: Some(ChunkSectionBlockStates {
+                        data: Some(section_longs.into_boxed_slice()),
+                        palette: palette.into_keys().map(&make_palette_entry).collect(),
+                    }),
+                });
+            }
+        }
     }
 
     let nbt = ChunkNbt {

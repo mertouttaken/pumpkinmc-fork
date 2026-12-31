@@ -38,6 +38,9 @@ pub struct NavigatorGoal {
 pub(crate) async fn loaded_state(world: &crate::world::World, at: BlockPos) -> Option<u16> {
     let (key, relative) = at.chunk_and_chunk_relative_position();
     let chunk = world.level.try_get_chunk(key)?.value().clone();
+    if !(-64..320).contains(&at.0.y) {
+        return Some(0);
+    }
     let guard = chunk.read().await;
     guard
         .blocks

@@ -104,6 +104,9 @@ impl PumpkinBlock for RepeaterBlock {
                 .set_block_state(block_pos, rep.to_state_id(block), BlockFlags::empty())
                 .await;
             on_state_change(rep, world, block_pos).await;
+            if !should_be_powered {
+                schedule_tick(rep, world, *block_pos, false).await;
+            }
         }
     }
 

@@ -46,7 +46,12 @@ impl PumpkinBlock for RedstoneLamp {
         _source_block: &Block,
         _notify: bool,
     ) {
-        let state = world.get_block_state(block_pos).await.unwrap();
+        let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
+            return;
+        };
+        if cur.id != block.id {
+            return;
+        }
         let mut props = RedstoneLampProperties::from_state_id(state.id, block);
         let is_lit = props.lit.to_bool();
         let is_receiving_power = block_receives_redstone_power(world, block_pos).await;
@@ -59,8 +64,9 @@ impl PumpkinBlock for RedstoneLamp {
             } else {
                 props.lit = props.lit.flip();
                 world
-                    .set_block_state(
+                    .replace_block_state(
                         block_pos,
+                        state.id,
                         props.to_state_id(block),
                         BlockFlags::NOTIFY_LISTENERS,
                     )
@@ -70,7 +76,12 @@ impl PumpkinBlock for RedstoneLamp {
     }
 
     async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
-        let state = world.get_block_state(block_pos).await.unwrap();
+        let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
+            return;
+        };
+        if cur.id != block.id {
+            return;
+        }
         let mut props = RedstoneLampProperties::from_state_id(state.id, block);
         let is_lit = props.lit.to_bool();
         let is_receiving_power = block_receives_redstone_power(world, block_pos).await;
@@ -78,8 +89,9 @@ impl PumpkinBlock for RedstoneLamp {
         if is_lit && !is_receiving_power {
             props.lit = props.lit.flip();
             world
-                .set_block_state(
+                .replace_block_state(
                     block_pos,
+                    state.id,
                     props.to_state_id(block),
                     BlockFlags::NOTIFY_LISTENERS,
                 )

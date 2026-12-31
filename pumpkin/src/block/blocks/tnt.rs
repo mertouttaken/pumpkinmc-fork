@@ -41,7 +41,19 @@ impl TNTBlock {
             .tnt_fuse_ticks
             .max(1);
         let tnt = Arc::new(TNTEntity::new(entity, DEFAULT_POWER, fuse));
-        world.spawn_entity(tnt.clone()).await;
+        if !world.spawn_entity(tnt.clone()).await {
+            world
+                .replace_block_state(
+                    location,
+                    Block::AIR.default_state_id,
+                    state.id,
+                    BlockFlags::NOTIFY_LISTENERS
+                        | BlockFlags::FORCE_STATE
+                        | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+                )
+                .await;
+            return false;
+        }
         tnt.send_meta_packet().await;
         world
             .play_sound(
@@ -97,8 +109,9 @@ impl PumpkinBlock for TNTBlock {
             .max(1);
         let fuse = (rand::thread_rng().gen_range(0..(base_fuse / 4).max(1)) + base_fuse / 8).max(1);
         let tnt = Arc::new(TNTEntity::new(entity, DEFAULT_POWER, fuse));
-        world.spawn_entity(tnt.clone()).await;
-        tnt.send_meta_packet().await;
+        if world.spawn_entity(tnt.clone()).await {
+            tnt.send_meta_packet().await;
+        }
     }
 
     fn should_drop_items_on_explosion(&self) -> bool {

@@ -50,27 +50,40 @@ impl PumpkinBlock for ObserverBlock {
     }
 
     async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
-        let state = world.get_block_state(block_pos).await.unwrap();
+        let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
+            return;
+        };
+        if cur.id != block.id {
+            return;
+        }
         let mut props = ObserverLikeProperties::from_state_id(state.id, block);
 
         if props.powered.to_bool() {
             props.powered = Boolean::False;
-            world
-                .set_block_state(
+            if !world
+                .replace_block_state(
                     block_pos,
+                    state.id,
                     props.to_state_id(block),
                     BlockFlags::NOTIFY_LISTENERS,
                 )
-                .await;
+                .await
+            {
+                return;
+            }
         } else {
             props.powered = Boolean::True;
-            world
-                .set_block_state(
+            if !world
+                .replace_block_state(
                     block_pos,
+                    state.id,
                     props.to_state_id(block),
                     BlockFlags::NOTIFY_LISTENERS,
                 )
-                .await;
+                .await
+            {
+                return;
+            }
             world
                 .schedule_block_tick(block, *block_pos, 2, TickPriority::Normal)
                 .await;

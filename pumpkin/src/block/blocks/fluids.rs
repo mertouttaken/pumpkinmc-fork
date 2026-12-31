@@ -316,21 +316,29 @@ async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
                     .await;
                 fizz(world, below).await;
             } else if can_fluid_replace(kind, &b, &s) {
-                if !s.air
-                    && !s.is_liquid
-                    && world
-                        .gamerules
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .do_tile_drops
+                if world
+                    .replace_block_state(
+                        &below,
+                        s.id,
+                        kind.state_with_level(8),
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
                 {
-                    crate::block::drop_loot(world, &b, &below, false, s.id).await;
+                    if kind == FluidKind::Water
+                        && !s.air
+                        && !s.is_liquid
+                        && world
+                            .gamerules
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .do_tile_drops
+                    {
+                        crate::block::drop_loot(world, &b, &below, false, s.id).await;
+                    }
+                    schedule_fluid(world, kind, below).await;
+                    flowed_down = true;
                 }
-                world
-                    .set_block_state(&below, kind.state_with_level(8), BlockFlags::NOTIFY_ALL)
-                    .await;
-                schedule_fluid(world, kind, below).await;
-                flowed_down = true;
             } else if b.id == kind.block().id {
                 if let Some(b_lvl) = kind.level(s.id)
                     && b_lvl > 0
@@ -360,24 +368,28 @@ async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
                     continue;
                 };
                 if can_fluid_replace(kind, &b, &s) {
-                    if !s.air
-                        && !s.is_liquid
-                        && world
-                            .gamerules
-                            .read()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .do_tile_drops
-                    {
-                        crate::block::drop_loot(world, &b, &side_pos, false, s.id).await;
-                    }
-                    world
-                        .set_block_state(
+                    if world
+                        .replace_block_state(
                             &side_pos,
+                            s.id,
                             kind.state_with_level(next_level),
                             BlockFlags::NOTIFY_ALL,
                         )
-                        .await;
-                    schedule_fluid(world, kind, side_pos).await;
+                        .await
+                    {
+                        if kind == FluidKind::Water
+                            && !s.air
+                            && !s.is_liquid
+                            && world
+                                .gamerules
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .do_tile_drops
+                        {
+                            crate::block::drop_loot(world, &b, &side_pos, false, s.id).await;
+                        }
+                        schedule_fluid(world, kind, side_pos).await;
+                    }
                 } else if b.id == kind.block().id
                     && let Some(side_lvl) = kind.level(s.id)
                     && side_lvl > next_level

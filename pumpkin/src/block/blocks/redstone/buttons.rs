@@ -46,7 +46,12 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
                         BlockFlags::NOTIFY_ALL,
                     )
                     .await;
-                let delay = if block == Block::STONE_BUTTON { 20 } else { 30 };
+                let delay =
+                    if block == Block::STONE_BUTTON || block == Block::POLISHED_BLACKSTONE_BUTTON {
+                        20
+                    } else {
+                        30
+                    };
                 world
                     .schedule_block_tick(&block, *block_pos, delay, TickPriority::Normal)
                     .await;

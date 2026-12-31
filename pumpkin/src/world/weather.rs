@@ -82,6 +82,7 @@ impl Weather {
     }
 
     pub async fn tick_weather(&mut self, world: &World) {
+        let was_raining = self.raining;
         let rule_enabled = world
             .gamerules
             .read()
@@ -89,6 +90,18 @@ impl Weather {
             .do_weather_cycle;
         if self.weather_cycle_enabled && rule_enabled {
             self.advance_weather_cycle();
+        }
+        if was_raining != self.raining {
+            world
+                .broadcast_packet_all(&CGameEvent::new(
+                    if self.raining {
+                        GameEvent::BeginRaining
+                    } else {
+                        GameEvent::EndRaining
+                    },
+                    0.0,
+                ))
+                .await;
         }
 
         // Update visual transitions

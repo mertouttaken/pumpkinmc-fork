@@ -319,12 +319,6 @@ impl World {
                 .collect()
         };
         for (id, pos, kind, storage) in furnaces {
-            let Ok((block, old)) = self.get_block_and_block_state(&pos).await else {
-                continue;
-            };
-            if recipe_kind(block.name) != Some(kind) {
-                continue;
-            }
             let (previous, state, changed, viewers) = {
                 let views = self.open_containers.read().await;
                 let Some(view) = views.get(&id) else { continue };
@@ -339,16 +333,29 @@ impl World {
                 let Some(mut state) = menu.furnace_state() else {
                     continue;
                 };
+                // Fast-path skip completely idle furnaces before touching chunk locks.
+                if state.burn == 0 && state.progress == 0 && state.total == 0 {
+                    let slots = menu.all_slots_ref();
+                    if slots[0].is_none() || slots[1].is_none() {
+                        continue;
+                    }
+                }
                 let previous = state.properties();
                 let changed = advance(kind, &mut **menu, &mut state);
                 menu.set_furnace_state(state.clone());
                 (previous, state, changed, view.all_player_ids())
             };
-            let lit = if state.burn > 0 { "true" } else { "false" };
-            let next = crate::block::fixtures::state(&block, old.id, &[("lit", lit)]);
-            if next != old.id {
-                self.replace_block_state(&pos, old.id, next, BlockFlags::NOTIFY_ALL)
-                    .await;
+            if (previous[0] > 0 || state.burn > 0)
+                && let Some(old_id) = crate::entity::ai::path::loaded_state(self, pos).await
+                && let Some(block) = pumpkin_world::block::registry::get_block_by_state_id(old_id)
+                && recipe_kind(block.name) == Some(kind)
+            {
+                let lit = if state.burn > 0 { "true" } else { "false" };
+                let next = crate::block::fixtures::state(&block, old_id, &[("lit", lit)]);
+                if next != old_id {
+                    self.replace_block_state(&pos, old_id, next, BlockFlags::NOTIFY_ALL)
+                        .await;
+                }
             }
             if changed {
                 self.update_comparators(&pos).await;

@@ -6,14 +6,11 @@ use pumpkin_nbt::{from_bytes, nbt_long_array};
 use pumpkin_util::math::{ceil_log2, position::BlockPos, vector2::Vector2};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    block::ChunkBlockState,
-    coordinates::{ChunkRelativeBlockCoordinates, Height},
-};
+use crate::block::ChunkBlockState;
 
 use super::{
-    CHUNK_AREA, ChunkBlocks, ChunkData, ChunkHeightmaps, ChunkParsingError, SUBCHUNK_VOLUME,
-    ScheduledTick, TickPriority,
+    ChunkBlocks, ChunkData, ChunkHeightmaps, ChunkParsingError, SUBCHUNK_VOLUME, ScheduledTick,
+    TickPriority,
 };
 
 pub mod anvil;
@@ -64,7 +61,6 @@ impl ChunkData {
                 return Err(invalid("Invalid or duplicate section Y"));
             }
             seen[y] = true;
-            let mut block_index = y * SUBCHUNK_VOLUME;
             if block_states.palette.is_empty() || block_states.palette.len() > SUBCHUNK_VOLUME {
                 return Err(invalid("Invalid section palette size"));
             }
@@ -77,7 +73,11 @@ impl ChunkData {
             if block_states.data.is_none() && palette.len() != 1 {
                 return Err(invalid("Missing packed block data"));
             }
-            if block_states.data.is_none() && palette[0].is_air() {
+            if block_states.data.is_none() || palette.len() == 1 {
+                let block_id = palette[0].get_id();
+                if block_id != 0 {
+                    blocks.set_subchunk(y, crate::chunk::SubchunkBlocks::Homogeneous(block_id));
+                }
                 continue;
             }
             // How many bits each block has in one of the palette u64s
@@ -91,43 +91,70 @@ impl ChunkData {
 
             let mask = (1 << block_bit_size) - 1;
             let words = SUBCHUNK_VOLUME.div_ceil(blocks_in_palette as usize);
-            if block_states
+            let data = block_states
                 .data
                 .as_ref()
-                .is_some_and(|data| data.len() != words)
-            {
+                .ok_or_else(|| invalid("Missing section data"))?;
+            if data.len() != words {
                 return Err(invalid("Invalid section data length"));
             }
-            'block_loop: for word in 0..words {
-                let block = block_states.data.as_ref().map_or(0, |data| data[word]);
+            // Resolve palette IDs once per section (O(palette.len()) instead of O(4096)).
+            let mut palette_ids = Vec::with_capacity(palette.len());
+            for entry in palette {
+                palette_ids.push(entry.get_id());
+            }
+            let mut sub_blocks = Box::new([0u16; SUBCHUNK_VOLUME]);
+            let mut local_idx = 0usize;
+            let mut first_id = 0u16;
+            let mut all_same = true;
+            'block_loop: for &word in data.iter().take(words) {
                 for i in 0..blocks_in_palette {
-                    let index = (block >> (i * block_bit_size)) & mask;
-                    let block = palette
-                        .get(index as usize)
+                    let index = ((word >> (i * block_bit_size)) & mask) as usize;
+                    let &id = palette_ids
+                        .get(index)
                         .ok_or_else(|| invalid("Invalid block palette index"))?;
-
-                    // TODO allow indexing blocks directly so we can just use block_index and save some time?
-                    // this is fine because we initialized the heightmap of `blocks`
-                    // from the cached value in the world file
-                    blocks.set_block_no_heightmap_update(
-                        ChunkRelativeBlockCoordinates {
-                            z: ((block_index % CHUNK_AREA) / 16).into(),
-                            y: Height::from_absolute((block_index / CHUNK_AREA) as u16),
-                            x: (block_index % 16).into(),
-                        },
-                        block.get_id(),
-                    );
-
-                    block_index += 1;
-
-                    // if `SUBCHUNK_VOLUME `is not divisible by `blocks_in_palette` the block_data
-                    // can sometimes spill into other subchunks. We avoid that by aborting early
-                    if (block_index % SUBCHUNK_VOLUME) == 0 {
+                    if local_idx == 0 {
+                        first_id = id;
+                    } else if id != first_id {
+                        all_same = false;
+                    }
+                    sub_blocks[local_idx] = id;
+                    local_idx += 1;
+                    if local_idx == SUBCHUNK_VOLUME {
                         break 'block_loop;
                     }
                 }
             }
+            let subchunk = if all_same {
+                crate::chunk::SubchunkBlocks::Homogeneous(first_id)
+            } else {
+                crate::chunk::SubchunkBlocks::Heterogeneous(sub_blocks)
+            };
+            blocks.set_subchunk(y, subchunk);
         }
+
+        let parse_ticks =
+            |ticks: &[SerializedScheduledTick]| -> Result<Vec<ScheduledTick>, ChunkParsingError> {
+                let mut out = Vec::with_capacity(ticks.len());
+                for tick in ticks {
+                    let priority = TickPriority::from_i32_checked(tick.priority)
+                        .ok_or_else(|| invalid("Invalid tick priority"))?;
+                    let delay = tick.delay.clamp(0, i32::from(u16::MAX)) as u16;
+                    out.push(ScheduledTick {
+                        block_pos: BlockPos::new(tick.x, tick.y, tick.z),
+                        delay,
+                        priority,
+                        target_block_id: Block::from_registry_key(
+                            tick.target_block
+                                .strip_prefix("minecraft:")
+                                .unwrap_or(&tick.target_block),
+                        )
+                        .unwrap_or(Block::AIR)
+                        .id,
+                    });
+                }
+                Ok(out)
+            };
 
         Ok(ChunkData {
             blocks,
@@ -135,34 +162,8 @@ impl ChunkData {
             position,
             // This chunk is read from disk, so it has not been modified
             dirty: false,
-            block_ticks: chunk_data
-                .block_ticks
-                .iter()
-                .map(|tick| ScheduledTick {
-                    block_pos: BlockPos::new(tick.x, tick.y, tick.z),
-                    delay: tick.delay as u16,
-                    priority: TickPriority::from(tick.priority),
-                    target_block_id: Block::from_registry_key(
-                        &tick.target_block.replace("minecraft:", ""),
-                    )
-                    .unwrap_or(Block::AIR)
-                    .id,
-                })
-                .collect(),
-            fluid_ticks: chunk_data
-                .fluid_ticks
-                .iter()
-                .map(|tick| ScheduledTick {
-                    block_pos: BlockPos::new(tick.x, tick.y, tick.z),
-                    delay: tick.delay as u16,
-                    priority: TickPriority::from(tick.priority),
-                    target_block_id: Block::from_registry_key(
-                        &tick.target_block.replace("minecraft:", ""),
-                    )
-                    .unwrap_or(Block::AIR)
-                    .id,
-                })
-                .collect(),
+            block_ticks: parse_ticks(&chunk_data.block_ticks)?,
+            fluid_ticks: parse_ticks(&chunk_data.fluid_ticks)?,
         })
     }
 }

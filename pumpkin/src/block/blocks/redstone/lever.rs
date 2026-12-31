@@ -20,19 +20,26 @@ use crate::{
 };
 
 async fn toggle_lever(world: &Arc<World>, block_pos: &BlockPos) {
-    let (block, state) = world.get_block_and_block_state(block_pos).await.unwrap();
+    let Ok((block, state)) = world.get_block_and_block_state(block_pos).await else {
+        return;
+    };
+    if block.id != Block::LEVER.id {
+        return;
+    }
 
     let mut lever_props = LeverLikeProperties::from_state_id(state.id, &block);
     lever_props.powered = lever_props.powered.flip();
-    world
-        .set_block_state(
+    if world
+        .replace_block_state(
             block_pos,
+            state.id,
             lever_props.to_state_id(&block),
             BlockFlags::NOTIFY_ALL,
         )
-        .await;
-
-    LeverBlock::update_neighbors(world, block_pos, &lever_props).await;
+        .await
+    {
+        LeverBlock::update_neighbors(world, block_pos, &lever_props).await;
+    }
 }
 
 #[pumpkin_block("minecraft:lever")]

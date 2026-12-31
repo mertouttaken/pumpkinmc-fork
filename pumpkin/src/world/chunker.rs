@@ -107,9 +107,10 @@ pub async fn update_position(player: &Arc<Player>) {
             },
         );
 
-        // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-        // ensure what we unload when the player disconnects is correct.
-        let level = &entity.world.read().await.level;
+        // Clone Arc<World> and immediately drop the entity.world read lock to avoid
+        // self-deadlock if a concurrent teleport_world acquires entity.world.write().
+        let world = entity.world.read().await.clone();
+        let level = &world.level;
         level.mark_chunks_as_newly_watched(&loading_chunks).await;
         let chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks).await;
 
@@ -124,11 +125,7 @@ pub async fn update_position(player: &Arc<Player>) {
 
         if !chunks_to_clean.is_empty() {
             level.clean_chunks(&chunks_to_clean).await;
-            entity
-                .world
-                .read()
-                .await
-                .invalidate_chunk_caches(&chunks_to_clean);
+            world.invalidate_chunk_caches(&chunks_to_clean);
         }
         for chunk in unloading_chunks {
             player
@@ -138,11 +135,7 @@ pub async fn update_position(player: &Arc<Player>) {
         }
 
         if !loading_chunks.is_empty() {
-            entity.world.read().await.spawn_world_chunks(
-                player.clone(),
-                loading_chunks,
-                new_chunk_center,
-            );
+            world.spawn_world_chunks(player.clone(), loading_chunks, new_chunk_center);
         }
     }
 }
