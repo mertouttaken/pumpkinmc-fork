@@ -505,7 +505,11 @@ impl World {
         if matches!(source, MobSource::Natural { limit: 0, .. }) {
             return false;
         }
-        let allow_water = (matches!(source, MobSource::Structure) && kind == EntityType::GUARDIAN)
+        let allow_water = (matches!(source, MobSource::Structure)
+            && matches!(
+                kind.resource_name,
+                "guardian" | "elder_guardian" | "drowned"
+            ))
             || kind == EntityType::IRON_GOLEM
             || matches!(
                 source,

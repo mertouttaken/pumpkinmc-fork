@@ -113,6 +113,8 @@ pub struct ScheduledTick {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StructureMarker {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewarded: Vec<String>,
     pub x: i32,
     pub y: i32,
     pub z: i32,

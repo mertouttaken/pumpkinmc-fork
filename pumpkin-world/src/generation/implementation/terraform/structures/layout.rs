@@ -26,11 +26,21 @@ impl Site {
         };
         match self.kind {
             "village" => w.village(),
-            "mineshaft" | "catacombs" | "stronghold" | "trial_chambers" | "ancient_city" => {
-                w.underground()
-            }
-            "monument" | "pyramid" | "outpost" => w.landmark(),
-            _ => w.small(),
+            "shipwreck" => w.shipwreck(),
+            "monument" => w.monument(),
+            "ruins" => w.ocean_ruins(),
+            "mineshaft" => w.mine(),
+            "ancient_city" => w.city(),
+            "stronghold" => w.fortress(),
+            "trial_chambers" => w.trials(),
+            "catacombs" => w.catacombs(),
+            "dungeon" => w.dungeon(),
+            "pyramid" => w.pyramid(),
+            "outpost" => w.outpost(),
+            "swamp_hut" => w.hut(),
+            "igloo" => w.igloo(),
+            "ruined_portal" => w.portal(),
+            _ => {}
         }
     }
 }
@@ -121,6 +131,7 @@ impl Brush<'_> {
     fn mark(&mut self, x: i32, y: i32, z: i32, kind: &str) {
         if let Some((u, w)) = self.local(x, z) {
             self.markers.push(StructureMarker {
+                rewarded: Vec::new(),
                 x: self.p.x * 16 + u,
                 y: self.s.y + y,
                 z: self.p.z * 16 + w,
@@ -130,275 +141,53 @@ impl Brush<'_> {
             });
         }
     }
-    fn loot(&mut self, x: i32, y: i32, z: i32) {
-        // Face the usable side toward the room interior before site rotation.
-        let dir = if self.s.kind == "village" {
-            1
-        } else if x.abs() > z.abs() {
-            if x < 0 { 1 } else { 3 }
-        } else if z > 0 {
-            0
-        } else {
-            2
-        };
-        let chest = Block::CHEST;
+    fn chest(&mut self, x: i32, y: i32, z: i32, dir: i32, table: &str) {
+        let block = Block::CHEST;
         let face = ["north", "east", "south", "west"][((dir + self.s.turn) % 4) as usize];
-        let water = if self.s.y < 63 && matches!(self.s.kind, "shipwreck" | "monument" | "ruins") {
+        let wet = if matches!(self.s.kind, "shipwreck" | "ruins" | "ruined_portal")
+            && self.s.y + y <= 62
+        {
             "true"
         } else {
             "false"
         };
-        let id = chest
+        let id = block
             .with_property_values(
-                chest.default_state_id,
-                &[("facing", face), ("waterlogged", water), ("type", "single")],
+                block.default_state_id,
+                &[("facing", face), ("waterlogged", wet)],
             )
-            .unwrap_or(chest.default_state_id);
+            .unwrap_or(block.default_state_id);
         self.id(x, y, z, id);
-        self.mark(x, y, z, self.s.kind);
+        self.mark(x, y, z, table);
     }
-    fn spawn(&mut self, x: i32, z: i32) {
-        self.set(x, 1, z, Block::SPAWNER);
-        self.mark(x, 1, z, "spawner");
+    fn spawner(&mut self, x: i32, y: i32, z: i32, kind: &str) {
+        self.set(x, y, z, Block::SPAWNER);
+        self.mark(x, y, z, kind);
     }
-    fn small(&mut self) {
-        match self.s.kind {
-            "dungeon" => {
-                self.room(0, 0, 4, 5, Block::MOSSY_COBBLESTONE);
-                self.spawn(0, 0);
-                self.loot(-3, 1, 2);
-                self.loot(3, 1, -2);
-            }
-            "shipwreck" => {
-                for y in 0..4 {
-                    for z in -6i32..=5 {
-                        let width = (y + 1).min(7 - z.abs()).min(3);
-                        for x in -width..=width {
-                            if y == 0 || x.abs() == width || (y == 2 && z < 0) {
-                                self.set(x, y, z, Block::DARK_OAK_PLANKS);
-                            }
-                        }
-                    }
-                }
-                self.fill([0, 1, -2], [0, 7, -2], Block::SPRUCE_LOG);
-                self.fill([-2, 6, -2], [2, 6, -2], Block::SPRUCE_LOG);
-                self.loot(1, 3, -4);
-            }
-            "igloo" => {
-                self.platform(0, 0, 4, 4, Block::SNOW_BLOCK);
-                for x in -4..=4 {
-                    for z in -4..=4 {
-                        for y in 1..=5 {
-                            let d = x * x + z * z + (y - 1) * (y - 1);
-                            if (10..=19).contains(&d) {
-                                self.set(x, y, z, Block::SNOW_BLOCK);
-                            }
-                        }
-                    }
-                }
-                self.fill([0, 1, 3], [0, 2, 4], Block::AIR);
-                self.set(2, 1, 0, Block::FURNACE);
-                self.loot(-2, 1, 0);
-            }
-            "swamp_hut" => {
-                self.platform(0, 0, 4, 4, Block::SPRUCE_PLANKS);
-                self.room(0, 0, 3, 4, Block::SPRUCE_PLANKS);
-                self.fill([0, 1, 3], [0, 2, 3], Block::AIR);
-                self.set(2, 1, 1, Block::CAULDRON);
-                self.loot(-2, 1, 0);
-                self.mark(0, 1, 0, "witch");
-            }
-            "ruined_portal" => {
-                self.platform(0, 0, 4, 3, Block::NETHERRACK);
-                self.fill([-2, 0, 0], [2, 0, 0], Block::OBSIDIAN);
-                self.fill([-2, 1, 0], [-2, 5, 0], Block::OBSIDIAN);
-                self.fill([2, 1, 0], [2, 3, 0], Block::OBSIDIAN);
-                self.set(-1, 5, 0, Block::CRYING_OBSIDIAN);
-                self.set(-2, 6, 0, Block::GOLD_BLOCK);
-                self.loot(3, 1, -2);
-            }
-            _ => {
-                self.platform(0, 0, 5, 4, Block::MOSSY_STONE_BRICKS);
-                for x in [-4, 4] {
-                    for z in [-3, 3] {
-                        self.fill(
-                            [x, 1, z],
-                            [x, if x == 4 { 4 } else { 2 }, z],
-                            Block::CRACKED_STONE_BRICKS,
-                        );
-                    }
-                }
-                self.fill([4, 4, -3], [4, 4, 3], Block::STONE_BRICKS);
-                self.loot(-3, 1, 2);
-            }
-        }
+    fn variant(&self, x: i32, z: i32, limit: i32) -> i32 {
+        random(self.s.seed as u64, 12771, x, z).next_bounded_i32(limit)
     }
-    fn landmark(&mut self) {
-        match self.s.kind {
-            "outpost" => {
-                self.platform(0, 0, 6, 6, Block::COBBLESTONE);
-                self.room(0, 0, 4, 13, Block::DARK_OAK_PLANKS);
-                for h in [4, 8, 12] {
-                    self.fill([-3, h, -3], [3, h, 3], Block::SPRUCE_PLANKS);
-                    self.fill([-2, h - 2, 4], [2, h - 1, 4], Block::AIR);
-                }
-                self.fill([-5, 13, -5], [5, 13, 5], Block::DARK_OAK_PLANKS);
-                self.fill([0, 1, 4], [0, 2, 4], Block::AIR);
-                for y in 1..=12 {
-                    self.facing(0, y, -3, Block::LADDER, 2);
-                }
-                self.loot(2, 9, 1);
-                self.mark(0, 9, 0, "pillager");
-            }
-            "pyramid" => {
-                self.platform(0, 0, 11, 11, Block::SANDSTONE);
-                for h in 1..=10 {
-                    let r = 11 - h;
-                    self.fill([-r, h, -r], [r, h, r], Block::CUT_SANDSTONE);
-                }
-                self.fill([-4, 1, -4], [4, 5, 4], Block::AIR);
-                self.fill([-1, 1, 4], [1, 3, 10], Block::AIR);
-                for x in [-3, 3] {
-                    for z in [-3, 3] {
-                        self.set(x, 0, z, Block::ORANGE_TERRACOTTA);
-                        self.loot(x, 1, z);
-                    }
-                }
-                self.set(0, 0, 0, Block::BLUE_TERRACOTTA);
-            }
-            _ => {
-                self.platform(0, 0, 17, 17, Block::PRISMARINE);
-                for y in 1..=12 {
-                    let r = 17 - y;
-                    for d in [-r, r] {
-                        self.fill([d, y, -r], [d, y, r], Block::PRISMARINE_BRICKS);
-                        self.fill([-r, y, d], [r, y, d], Block::PRISMARINE_BRICKS);
-                    }
-                }
-                self.fill([-5, 12, -5], [5, 12, 5], Block::DARK_PRISMARINE);
-                for x in [-4, 4] {
-                    for z in [-4, 4] {
-                        self.fill([x, 1, z], [x, 11, z], Block::DARK_PRISMARINE);
-                        self.set(x, 6, z, Block::SEA_LANTERN);
-                    }
-                }
-                self.fill([-2, 1, 10], [2, 4, 17], Block::WATER);
-                self.fill([-1, 1, -1], [1, 2, 1], Block::GOLD_BLOCK);
-                self.loot(2, 1, 0);
-                self.mark(-2, 3, 0, "guardian");
-            }
-        }
+    fn clear(&mut self, a: [i32; 3], b: [i32; 3]) {
+        self.fill(a, b, Block::AIR);
     }
-
-    fn underground(&mut self) {
-        let kind = self.s.kind;
-        let wall = match kind {
-            "ancient_city" => Block::DEEPSLATE_BRICKS,
-            "mineshaft" => Block::OAK_PLANKS,
-            "catacombs" => Block::MOSSY_STONE_BRICKS,
-            "trial_chambers" => Block::TUFF_BRICKS,
-            _ => Block::STONE_BRICKS,
-        };
-        let reach = match kind {
-            "mineshaft" | "ancient_city" => 24,
-            _ => 15,
-        };
-        for d in [-reach, reach] {
-            self.room(d, 0, 5, 6, wall.clone());
-            self.room(0, d, 5, 6, wall.clone());
-        }
-        self.room(0, 0, 7, 8, wall.clone());
-        for d in -reach..=reach {
-            for a in -2i32..=2 {
-                for h in 0..=4 {
-                    let id = if h == 0 {
-                        wall.default_state_id
-                    } else if a.abs() == 2 || h == 4 {
-                        if kind == "mineshaft" && d % 4 != 0 {
-                            continue;
-                        }
-                        if d.abs() <= 6 || d.abs() >= reach - 4 {
-                            continue;
-                        }
-                        wall.default_state_id
-                    } else {
-                        0
+    fn stone_wall(&mut self, a: [i32; 3], b: [i32; 3]) {
+        for x in a[0]..=b[0] {
+            for z in a[2]..=b[2] {
+                if self.local(x, z).is_none() {
+                    continue;
+                }
+                for y in a[1]..=b[1] {
+                    let block = match self.variant(x + 71 * y, z, 10) {
+                        0 | 1 => Block::MOSSY_STONE_BRICKS,
+                        2 => Block::CRACKED_STONE_BRICKS,
+                        _ => Block::STONE_BRICKS,
                     };
-                    self.id(a, h, d, id);
-                    self.id(d, h, a, id);
+                    self.set(x, y, z, block);
                 }
             }
-            if kind == "mineshaft" {
-                let rail = Block::RAIL;
-                let shape = if self.s.turn % 2 == 0 {
-                    "north_south"
-                } else {
-                    "east_west"
-                };
-                self.id(
-                    0,
-                    1,
-                    d,
-                    rail.with_property_values(rail.default_state_id, &[("shape", shape)])
-                        .unwrap_or(rail.default_state_id),
-                );
-            }
-        }
-        for d in [-reach, reach] {
-            self.loot(d + 3, 1, 3);
-            self.lamp(3, 5, d);
-            match kind {
-                "stronghold" => {
-                    for a in [-4, 4] {
-                        self.fill([d + a, 1, -4], [d + a, 3, 4], Block::BOOKSHELF);
-                    }
-                }
-                "catacombs" => {
-                    self.spawn(2, d);
-                    self.fill([d - 3, 1, -3], [d + 3, 1, -3], Block::BONE_BLOCK);
-                }
-                "ancient_city" => {
-                    self.fill([-4, 0, d - 4], [4, 0, d + 4], Block::SCULK);
-                    self.set(0, 1, d, Block::SCULK_SHRIEKER);
-                    self.set(2, 1, d, Block::SCULK_SENSOR);
-                }
-                "mineshaft" => {
-                    self.set(2, 2, d, Block::COBWEB);
-                    self.spawn(3, d);
-                }
-                _ => {
-                    self.fill([-4, 0, d - 4], [4, 0, d + 4], Block::CUT_COPPER);
-                }
-            }
-        }
-        match kind {
-            "stronghold" => {
-                for a in -1..=1 {
-                    self.facing(a, 1, -2, Block::END_PORTAL_FRAME, 2);
-                    self.facing(a, 1, 2, Block::END_PORTAL_FRAME, 0);
-                    self.facing(2, 1, a, Block::END_PORTAL_FRAME, 3);
-                    self.facing(-2, 1, a, Block::END_PORTAL_FRAME, 1);
-                }
-                self.fill([-1, 0, -1], [1, 0, 1], Block::LAVA);
-                self.spawn(4, 0);
-            }
-            "trial_chambers" => {
-                for x in [-5, 5] {
-                    for z in [-5, 5] {
-                        self.fill([x, 1, z], [x, 7, z], Block::CHISELED_COPPER);
-                        self.set(x, 4, z, Block::SEA_LANTERN);
-                    }
-                }
-                self.set(0, 1, 0, Block::TRIAL_SPAWNER);
-                self.mark(0, 1, 0, "trial");
-            }
-            "ancient_city" => {
-                for x in [-4, 4] {
-                    self.fill([x, 1, 0], [x, 6, 0], Block::REINFORCED_DEEPSLATE);
-                }
-                self.fill([-4, 7, 0], [4, 7, 0], Block::REINFORCED_DEEPSLATE);
-            }
-            _ => {}
         }
     }
 }
+mod depths;
+mod ocean;
+mod surface;

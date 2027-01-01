@@ -136,6 +136,9 @@ pub struct BasicConfiguration {
     /// Individual Terraform passes or structures to skip in newly generated chunks.
     #[serde(default)]
     pub terraform_disabled_features: Vec<String>,
+    /// Optional non-Vanilla underground catacombs.
+    #[serde(default)]
+    pub terraform_catacombs: bool,
     /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
     pub max_players: u32,
     /// The maximum view distance for players.
@@ -179,6 +182,7 @@ impl Default for BasicConfiguration {
             seed: "".to_string(),
             terraform_generation: false,
             terraform_disabled_features: Vec::new(),
+            terraform_catacombs: false,
             max_players: 100000,
             view_distance: NonZeroU8::new(10).unwrap(),
             simulation_distance: NonZeroU8::new(10).unwrap(),

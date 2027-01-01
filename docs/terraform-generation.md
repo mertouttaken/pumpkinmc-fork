@@ -38,9 +38,9 @@ Add strings to the top-level list to disable individual passes before generating
 | Larger sites | `mineshaft`, `catacombs`, `pyramid`, `outpost`, `monument`, `ruins`, `ancient_city` |
 | Progression | `stronghold`, `trial_chambers` |
 
-Each 12×12 chunk region has a jittered anchor. Planning samples its undecorated terrain without loading the live world. Sites reserve separate vertical bands with room for rotation. Disabling a selected site leaves its slot empty. Keep settings fixed across a region or previously saved borders can cut through a new site.
+Each family uses its own placement rules. Random-spread sites use Java 1.21.4 spacing, separation and salt inputs. Mineshafts roll per chunk and strongholds use 128 candidates across eight rings. Terrain probes, biome selection, overlap checks and procedural layouts are local to this fork. Matching seeds do not guarantee matching Java coordinates. Keep settings fixed across generated borders. Catacombs are a custom extension requiring top-level `terraform_catacombs = true`.
 
-Use `/locate structure village` or `/locate stronghold` at permission level 2. The search returns the closest planned anchor in a 5×5 region window, with all eight rings considered for strongholds. Console searches start at the origin. The command cannot confirm that an old chunk contains a newly planned structure. One search runs at a time.
+Use `/locate structure village` or `/locate stronghold` at permission level 2. Aliases include `desert_pyramid`, `pillager_outpost` and `ocean_monument`. Bounded searches check nearby planned candidates and may miss distant valid sites. Console searches start at the origin. Old chunks may predate the planned site. One search runs at a time.
 
 ## Initial world spawn
 
@@ -51,8 +51,10 @@ Before the first player connects, a world without level metadata searches its st
 - Village plots are seeded and rotate together. A village has 12–16 lots, a central covered well, a bell and lit paths. Every plan includes a weaponsmith forge, a library, a temple, a pen, a crop field and homes. Other trades vary by seed. The forge includes a grindstone, two furnaces, an anvil and a chest with its own loot pool. A barrel at a fisherman's shop is a job block. Houses use biome-specific beams, walls, doors and roofs for plains, taiga, snowy, savanna and desert styles. The plan is procedural and uses one anchor elevation, so it can cut into slopes. It does not reproduce the Java village template and jigsaw pools.
 - Villager, golem, cat and livestock markers use normal mob admission. Workstations are placed within the job search radius of their villager. Clearance, difficulty and entity limits can affect which inhabitants appear.
 - New structures use oriented chests with seeded local loot. Previously generated barrels retain their original block type and pending loot. A pending marker is consumed when the inventory initializes. Standard containers and spawners use the server's existing persistence. World ticks process up to eight queued chunk entries at a time.
-- Trial rooms activate near survival or adventure players within 12 blocks. Three waves use zombies, spiders and skeletons. Living mobs of these types within 24 blocks delay progress. The final reward replaces the trial spawner with a stocked chest. This is a one-time encounter without vault unlocking, ominous variants or cooldown resets.
-- Strongholds contain a library and oriented portal frames. End travel remains outside this fork's world generation work. Ancient city and monument layouts rely on existing sculk and mob behavior.
+- Trial rooms activate within 12 blocks of survival or adventure players. Zombies, spiders and skeletons or breezes guard three waves. Living mobs of these kinds within 14 blocks delay progress. Clearing the waves drops a trial key and starts a cooldown of 1,800 queue visits. Each vault stores rewarded player UUIDs. Ominous trials are excluded.
+- Strongholds include a library, cells, a silverfish spawner and portal frames with individual eye rolls. End travel remains outside this work. Mineshafts include chest minecarts and cave spider spawners. Ancient cities use sculk and a reinforced arch.
+- Pyramids have a pressure plate above TNT and four buried chests. Igloos can have a basement. Outposts include a cage and tent. Swamp huts use witch and cat markers. Ruined portals vary in damage and size.
+- Shipwrecks have section-specific loot. Map items lack a treasure destination. Ocean ruins vary by temperature. Monuments have gold, wet sponges and three elder guardian markers. Loot pools are local approximations and omit some item metadata.
 
 ## Owner verification pending
 

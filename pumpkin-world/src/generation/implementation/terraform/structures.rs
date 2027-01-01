@@ -1,191 +1,287 @@
-//! Region planning adapted from TG MegaChunk and StrongholdPopulator.
-//! The anchor probe is pure terrain, never a Level lookup or another plan.
+//! Java 1.21.4 structure-set spacing with Pumpkin terrain and procedural rooms.
+//! No live world queries. Candidate selection and locate share the same probes.
 use super::*;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
 mod layout;
-type Region = (i32, i32);
-type Plan = Arc<OnceLock<Vec<Site>>>;
+type Key = (&'static str, i32, i32);
 #[derive(Default)]
 pub(super) struct Cache {
-    entries: Mutex<HashMap<Region, Plan>>,
-    rings: OnceLock<Vec<Region>>,
+    entries: Mutex<HashMap<Key, Arc<OnceLock<Option<Site>>>>>,
+    rings: OnceLock<Vec<(i32, i32)>>,
 }
 #[derive(Clone, Copy)]
 pub(super) struct Site {
     kind: &'static str,
     style: layout::village::Style,
+    warm: bool,
     x: i32,
     pub(super) y: i32,
     z: i32,
     turn: i32,
     seed: i32,
 }
-const SIZE: i32 = 12;
-fn anchor(seed: u64, (a, b): Region) -> Vector2<i32> {
-    let mut r = random(seed, 192774, a, b);
-    Vector2::new(
-        a * SIZE + 3 + r.next_bounded_i32(6),
-        b * SIZE + 3 + r.next_bounded_i32(6),
-    )
-}
-const TYPES: [&str; 15] = [
-    "dungeon",
-    "shipwreck",
-    "igloo",
-    "swamp_hut",
-    "ruined_portal",
-    "village",
-    "mineshaft",
-    "catacombs",
-    "pyramid",
-    "outpost",
-    "monument",
-    "ruins",
-    "ancient_city",
-    "stronghold",
-    "trial_chambers",
+// Name, spacing, separation, salt, maximum horizontal extent in blocks.
+// Earlier entries win conflicts within a vertical band. The two local
+// decorators use custom grids because they have no random-spread set.
+type Spec = (&'static str, i32, i32, i32, i32);
+const SETS: [Spec; 15] = [
+    ("stronghold", 0, 0, 0, 32),
+    ("ancient_city", 24, 8, 20083232, 39),
+    ("trial_chambers", 34, 12, 94251327, 32),
+    ("catacombs", 28, 10, 91829209, 22),
+    ("mineshaft", 1, 0, 0, 32),
+    ("dungeon", 6, 2, 98741, 6),
+    ("monument", 32, 5, 10387313, 29),
+    ("village", 34, 8, 10387312, 32),
+    ("pyramid", 32, 8, 14357617, 12),
+    ("swamp_hut", 32, 8, 14357620, 7),
+    ("igloo", 32, 8, 14357618, 7),
+    ("outpost", 32, 8, 165745296, 22),
+    ("shipwreck", 24, 4, 165745295, 16),
+    ("ruins", 20, 8, 14357621, 16),
+    ("ruined_portal", 40, 15, 34222645, 9),
 ];
+fn band(i: usize) -> u8 {
+    match i {
+        0..=3 => 0,
+        4..=5 => 1,
+        _ => 2,
+    }
+}
+fn active(name: &str) -> bool {
+    enabled(name) && (name != "catacombs" || pumpkin_config::BASIC_CONFIG.terraform_catacombs)
+}
+fn spread(seed: u64, (kind, size, gap, salt, _): Spec, x: i32, z: i32) -> (i32, i32) {
+    let mix = seed
+        .wrapping_add((x as u64).wrapping_mul(341873128712))
+        .wrapping_add((z as u64).wrapping_mul(132897987541))
+        .wrapping_add(salt as u64);
+    let mut rng = LegacyRand::from_seed(mix);
+    let mut offset = || {
+        let a = rng.next_bounded_i32(size - gap);
+        if kind == "monument" {
+            (a + rng.next_bounded_i32(size - gap)) / 2
+        } else {
+            a
+        }
+    };
+    (x * size + offset(), z * size + offset())
+}
 impl Terrain {
-    fn rings(&self) -> &[Region] {
+    fn rings(&self) -> &[(i32, i32)] {
         self.plans.rings.get_or_init(|| {
-            let mut r = random(self.seed, 1, 1, 1);
-            let mut out = Vec::new();
-            for (i, count) in [3, 6, 10, 15, 21, 28, 36, 9].into_iter().enumerate() {
-                let radius = (1408 + 3072 * i) as f64;
-                let goal = out.len() + count;
-                while out.len() < goal {
-                    let angle = r.next_f64() * std::f64::consts::TAU;
-                    let cell = |v: f64| ((v * radius) as i32).div_euclid(16 * SIZE);
-                    let coord = (cell(angle.cos()), cell(angle.sin()));
-                    if !out.contains(&coord) {
-                        out.push(coord);
-                    }
+            let mut r = LegacyRand::from_seed(self.seed);
+            let mut out = Vec::with_capacity(128);
+            let mut angle = r.next_f64() * std::f64::consts::TAU;
+            for (i, n) in [3, 6, 10, 15, 21, 28, 36, 9].into_iter().enumerate() {
+                for _ in 0..n {
+                    let radius = 128. + 192. * i as f64 + (r.next_f64() - 0.5) * 80.;
+                    out.push((
+                        (angle.cos() * radius).round() as i32,
+                        (angle.sin() * radius).round() as i32,
+                    ));
+                    angle += std::f64::consts::TAU / n as f64;
+                    let _ = r.next_i64();
                 }
+                angle += r.next_f64() * std::f64::consts::TAU;
             }
             out
         })
     }
-    fn plan(&self, g: &VanillaGenerator, key: Region) -> Vec<Site> {
+    fn near(&self, spec: Spec, x: i32, z: i32, r: i32) -> Vec<(i32, i32)> {
+        let (kind, size, _, _, _) = spec;
+        let inside = |(a, b): (i32, i32)| {
+            (x - a).abs() <= r && (z - b).abs() <= r && a.abs() < 1874997 && b.abs() < 1874997
+        };
+        if size == 0 {
+            return self
+                .rings()
+                .iter()
+                .copied()
+                .filter(|&p| inside(p))
+                .collect();
+        }
+        let mut out = Vec::new();
+        let mut random_seed = LegacyRand::from_seed(self.seed);
+        let (m, n) = (random_seed.next_i64(), random_seed.next_i64());
+        for a in (x - r).div_euclid(size)..=(x + r).div_euclid(size) {
+            for b in (z - r).div_euclid(size)..=(z + r).div_euclid(size) {
+                let p = if kind == "mineshaft" {
+                    let seed = self.seed
+                        ^ ((a as i64).wrapping_mul(m) as u64)
+                        ^ ((b as i64).wrapping_mul(n) as u64);
+                    if LegacyRand::from_seed(seed).next_f64() >= 0.004 {
+                        continue;
+                    }
+                    (a, b)
+                } else {
+                    spread(self.seed, spec, a, b)
+                };
+                if kind == "outpost" {
+                    let mut trial =
+                        LegacyRand::from_seed(self.seed ^ ((p.0 >> 4) ^ ((p.1 >> 4) << 4)) as u64);
+                    let _ = trial.next_i32();
+                    if trial.next_bounded_i32(5) != 0 {
+                        continue;
+                    }
+                }
+                if inside(p) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+    // Raw terrain eligibility never recursively resolves other reservations.
+    fn probe(&self, g: &VanillaGenerator, spec: Spec, (x, z): (i32, i32)) -> Option<Site> {
+        let (kind, _, _, salt, _) = spec;
         let entry = {
             let mut cache = self.plans.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= 512 && !cache.contains_key(&key) {
+            if cache.len() >= 1024 {
                 cache.clear();
             }
-            cache.entry(key).or_default().clone()
+            cache.entry((kind, x, z)).or_default().clone()
         };
-        entry
-            .get_or_init(|| {
-                let p = anchor(self.seed, key);
-                let probe = g.build(p, false);
-                let solid = |x, z| {
-                    (-63..=301)
-                        .rev()
-                        .find(|&y| {
-                            get_state_by_state_id(state(&probe.blocks, x, y, z))
-                                .is_some_and(|v| v.is_solid)
-                        })
-                        .unwrap_or(-64)
-                };
-                let h = solid(8, 8);
-                let flat = [(1, 1), (14, 1), (1, 14), (14, 14)]
+        *entry.get_or_init(|| {
+            let mut rng = random(self.seed, salt, x, z);
+            let turn = rng.next_bounded_i32(4);
+            let seed = rng.next_bounded_i32(i32::MAX);
+            let mut site = Site {
+                kind,
+                style: layout::village::Style::Plains,
+                warm: false,
+                x: x * 16 + 8,
+                y: 0,
+                z: z * 16 + 8,
+                turn,
+                seed,
+            };
+            // Deep starts are below the surface, even under the ocean.
+            match kind {
+                "stronghold" => {
+                    site.y = -38;
+                    return Some(site);
+                }
+                "trial_chambers" => {
+                    site.y = -40 + rng.next_bounded_i32(21);
+                    return Some(site);
+                }
+                "catacombs" => {
+                    site.y = -35;
+                    return Some(site);
+                }
+                _ => {}
+            }
+            let c = g.build(Vector2::new(x, z), false);
+            let floor = |a, b| {
+                (-63..=301)
+                    .rev()
+                    .find(|&y| {
+                        get_state_by_state_id(state(&c.blocks, a, y, b))
+                            .is_some_and(|v| v.is_solid && !v.is_liquid)
+                    })
+                    .unwrap_or(-64)
+            };
+            let h = floor(8, 8);
+            let name =
+                c.generated_biomes[((h + 64) / 16) as usize].trim_start_matches("minecraft:");
+            let water = state(&c.blocks, 8, h + 1, 8) == Block::WATER.default_state_id;
+            let flat = |limit: i32| {
+                [(1, 1), (14, 1), (1, 14), (14, 14)]
                     .into_iter()
-                    .all(|(x, z)| (solid(x, z) - h).abs() <= 4);
-                let name = &probe.generated_biomes[((h + 64) / 16) as usize];
-                let roll = |salt| random(self.seed, salt, key.0, key.1).next_bounded_i32(100);
-                let mut list = Vec::new();
-                let mut add = |kind: &'static str, y: i32, salt: i32| {
-                    if enabled(kind) {
-                        list.push(Site {
-                            kind,
-                            style: layout::village::Style::at(name),
-                            x: p.x * 16 + 8,
-                            y,
-                            z: p.z * 16 + 8,
-                            turn: roll(salt + 1) % 4,
-                            seed: random(self.seed, salt + 2, p.x, p.z).next_bounded_i32(i32::MAX),
-                        });
-                    }
-                };
-                // Disjoint vertical bands and a three-chunk margin between regions.
-                if self.rings().contains(&key) {
-                    add("stronghold", -38, 1771);
-                } else if h > 0 {
-                    if roll(123122) < 12 {
-                        add("ancient_city", -46, 123122);
-                    } else if roll(91829209) < 20 {
-                        add("catacombs", -32, 91829209);
-                    } else if roll(89451) < 30 {
-                        add("trial_chambers", -28, 89451);
-                    }
+                    .all(|(a, b)| (floor(a, b) - h).abs() <= limit)
+            };
+            let ocean = name.contains("ocean");
+            site.style = layout::village::Style::at(name);
+            site.warm = name.contains("warm") || name.contains("lukewarm");
+            site.y = match kind {
+                "ancient_city"
+                    if c.generated_biomes
+                        .iter()
+                        .take(4)
+                        .any(|n| n.ends_with("deep_dark")) =>
+                {
+                    -51
                 }
-                if h >= 41 {
-                    if roll(12222) < 35 {
-                        add("mineshaft", 12, 12222);
-                    } else if roll(98741) < 40 {
-                        add("dungeon", 20, 98741);
-                    }
+                "mineshaft" if h > 24 => -1 + rng.next_bounded_i32(15),
+                "dungeon" if h > 28 => 8 + rng.next_bounded_i32(13),
+                _ if !(33..=279).contains(&h) => return None,
+                "monument" if ocean && name.contains("deep") && water && h <= 40 => h,
+                "shipwreck" if (ocean && water && h <= 58) || name.contains("beach") => h,
+                "ruins" if ocean && water && h <= 58 => h,
+                "swamp_hut" if name == "swamp" && flat(5) => h.max(62),
+                "ruined_portal" if h >= 58 && flat(7) => h,
+                _ if water || h < 62 || !flat(5) => return None,
+                "pyramid" if name == "desert" => h,
+                "igloo" if matches!(name, "snowy_plains" | "snowy_taiga" | "snowy_slopes") => h,
+                "village"
+                    if matches!(
+                        name,
+                        "desert" | "plains" | "snowy_plains" | "taiga" | "savanna" | "meadow"
+                    ) =>
+                {
+                    h
                 }
-                if flat && (34..=280).contains(&h) {
-                    let ocean = name.contains("ocean")
-                        || state(&probe.blocks, 8, h + 1, 8) == Block::WATER.default_state_id;
-                    let s = roll(5112);
-                    if ocean && h < 60 {
-                        if h <= 46 && roll(92992) < 30 {
-                            add("monument", h, 92992);
-                        } else if s < 60 {
-                            add("shipwreck", h, 4311);
-                        } else {
-                            add("ruins", h, 8044);
-                        }
-                    } else if !ocean && h >= 63 {
-                        let (kind, salt) = if name.contains("desert") && s < 35 {
-                            ("pyramid", 501)
-                        } else if name.contains("swamp") && s < 40 {
-                            ("swamp_hut", 502)
-                        } else if (name.contains("snow") || name.contains("frozen")) && s < 40 {
-                            ("igloo", 503)
-                        } else if s < 42 {
-                            ("village", 504)
-                        } else if s < 55 {
-                            ("outpost", 505)
-                        } else if s < 72 {
-                            ("ruined_portal", 506)
-                        } else if s < 85 {
-                            ("ruins", 507)
-                        } else {
-                            return list;
-                        };
-                        add(kind, h, salt);
-                    }
+                "outpost"
+                    if matches!(
+                        name,
+                        "desert"
+                            | "plains"
+                            | "snowy_plains"
+                            | "taiga"
+                            | "savanna"
+                            | "grove"
+                            | "meadow"
+                    ) || name.ends_with("_peaks") =>
+                {
+                    h
                 }
-                list
-            })
-            .clone()
+                _ => return None,
+            };
+            Some(site)
+        })
+    }
+    fn resolve(&self, g: &VanillaGenerator, i: usize, p: (i32, i32)) -> Option<Site> {
+        let spec = SETS[i];
+        let site = self.probe(g, spec, p)?;
+        for (j, &other) in SETS[..=i].iter().enumerate() {
+            if band(i) != band(j) || !active(other.0) {
+                continue;
+            }
+            let r = if spec.0 == "outpost" && other.0 == "village" {
+                10
+            } else {
+                (spec.4 + other.4) / 16
+            };
+            for q in self.near(other, p.0, p.1, r) {
+                if j == i && q >= p {
+                    continue;
+                }
+                if self.probe(g, other, q).is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(site)
     }
     pub(super) fn sites(&self, g: &VanillaGenerator, p: Vector2<i32>) -> Vec<Site> {
-        if !enabled("structures") {
-            return vec![];
+        let mut list = Vec::new();
+        if enabled("structures") {
+            for (i, &spec) in SETS.iter().enumerate() {
+                if !active(spec.0) {
+                    continue;
+                }
+                for q in self.near(spec, p.x, p.z, (spec.4 + 8) / 16) {
+                    if let Some(site) = self.resolve(g, i, q) {
+                        list.push(site);
+                    }
+                }
+            }
         }
-        let key = (p.x.div_euclid(SIZE), p.z.div_euclid(SIZE));
-        let a = anchor(self.seed, key);
-        if (a.x - p.x).abs() > 2 || (a.z - p.z).abs() > 2 {
-            return vec![];
-        }
-        self.plan(g, key)
-            .into_iter()
-            .filter(|s| {
-                let r = match s.kind {
-                    "village" | "mineshaft" | "ancient_city" => 32,
-                    "stronghold" | "catacombs" | "trial_chambers" | "monument" => 22,
-                    "pyramid" => 12,
-                    _ => 7,
-                };
-                (p.x - a.x).abs() * 16 <= r + 8 && (p.z - a.z).abs() * 16 <= r + 8
-            })
-            .collect()
+        list
     }
     pub(in crate::generation::implementation) fn locate(
         &self,
@@ -193,29 +289,36 @@ impl Terrain {
         name: &str,
         o: Vector2<i32>,
     ) -> Option<[i32; 3]> {
-        if !enabled("structures") || !enabled(name) || !TYPES.contains(&name) {
+        let name = match name {
+            "desert_pyramid" => "pyramid",
+            "pillager_outpost" => "outpost",
+            "ocean_monument" => "monument",
+            "ocean_ruin" | "ocean_ruin_warm" | "ocean_ruin_cold" => "ruins",
+            "shipwreck_beached" => "shipwreck",
+            other => other,
+        };
+        if !enabled("structures") || !active(name) {
             return None;
         }
-        let distance = |x: i32, z: i32| {
-            (i64::from(x) - i64::from(o.x)).pow(2) + (i64::from(z) - i64::from(o.z)).pow(2)
-        };
-        let (a, b) = (o.x.div_euclid(192), o.z.div_euclid(192));
-        let mut keys = if name == "stronghold" {
-            self.rings().to_vec()
-        } else {
-            (a - 2..=a + 2)
-                .flat_map(|x| (b - 2..=b + 2).map(move |z| (x, z)))
-                .collect()
-        };
-        keys.sort_by_key(|&key| {
-            let p = anchor(self.seed, key);
-            distance(p.x * 16 + 8, p.z * 16 + 8)
+        let i = SETS.iter().position(|s| s.0 == name)?;
+        let spec = SETS[i];
+        let mut keys = self.near(
+            spec,
+            o.x.div_euclid(16),
+            o.z.div_euclid(16),
+            match name {
+                "stronghold" => 2048,
+                "mineshaft" => 64,
+                "outpost" => 384,
+                _ => spec.1 * 4,
+            },
+        );
+        keys.sort_by_key(|&(x, z)| {
+            (i64::from(x) * 16 + 8 - i64::from(o.x)).pow(2)
+                + (i64::from(z) * 16 + 8 - i64::from(o.z)).pow(2)
         });
-        keys.into_iter().find_map(|k| {
-            self.plan(g, k)
-                .iter()
-                .find(|s| s.kind == name)
-                .map(|s| [s.x, s.y, s.z])
-        })
+        keys.into_iter()
+            .take(48)
+            .find_map(|k| self.resolve(g, i, k).map(|s| [s.x, s.y, s.z]))
     }
 }

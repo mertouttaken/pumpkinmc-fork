@@ -1589,6 +1589,16 @@ impl Player {
             }
             return Ok(());
         }
+        if block.id == Block::VAULT.id
+            && !sneaking
+            && let Some(key) = held_item.as_ref()
+            && key.item.id == Item::TRIAL_KEY.id
+        {
+            world
+                .unlock_generated_vault(self, location, slot_id, key)
+                .await;
+            return Ok(());
+        }
         if block.name == "spawner"
             && matches!(
                 self.gamemode.load(),
