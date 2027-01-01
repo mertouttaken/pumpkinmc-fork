@@ -1502,7 +1502,19 @@ impl Player {
         if !self.has_client_loaded() {
             return Ok(());
         }
-        self.update_sequence(use_item_on.sequence.0);
+        // Acknowledge the prediction only after use and any immediate
+        // authoritative block updates have been queued, including early returns.
+        let sequence = use_item_on.sequence.0;
+        let result = self.apply_item_on(use_item_on, server).await;
+        self.update_sequence(sequence);
+        result
+    }
+
+    async fn apply_item_on(
+        &self,
+        use_item_on: SUseItemOn,
+        server: &Arc<Server>,
+    ) -> Result<(), Box<dyn PumpkinError>> {
         if self.gamemode.load() == GameMode::Spectator {
             return Ok(());
         }

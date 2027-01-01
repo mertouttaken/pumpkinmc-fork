@@ -130,7 +130,30 @@ impl Brush<'_> {
         }
     }
     fn loot(&mut self, x: i32, y: i32, z: i32) {
-        self.set(x, y, z, Block::BARREL);
+        // Face the usable side toward the room interior before site rotation.
+        let dir = if self.s.kind == "village" {
+            1
+        } else if x.abs() > z.abs() {
+            if x < 0 { 1 } else { 3 }
+        } else if z > 0 {
+            0
+        } else {
+            2
+        };
+        let chest = Block::CHEST;
+        let face = ["north", "east", "south", "west"][((dir + self.s.turn) % 4) as usize];
+        let water = if self.s.y < 63 && matches!(self.s.kind, "shipwreck" | "monument" | "ruins") {
+            "true"
+        } else {
+            "false"
+        };
+        let id = chest
+            .with_property_values(
+                chest.default_state_id,
+                &[("facing", face), ("waterlogged", water), ("type", "single")],
+            )
+            .unwrap_or(chest.default_state_id);
+        self.id(x, y, z, id);
         self.mark(x, y, z, self.s.kind);
     }
     fn spawn(&mut self, x: i32, z: i32) {
@@ -228,7 +251,25 @@ impl Brush<'_> {
                     let h = 5 + (5 - a.abs()) / 2;
                     self.fill([x + a, 5, z - 5], [x + a, h, z + 5], Block::SPRUCE_PLANKS);
                 }
-                self.fill([x, 1, z - d * 4], [x, 2, z - d * 4], Block::AIR);
+                // Place from the road toward the interior. Both halves share
+                // the same rotated facing, hinge, power and open state.
+                let face = ["north", "east", "south", "west"]
+                    [((self.s.turn + if d > 0 { 2 } else { 0 }) % 4) as usize];
+                let door = Block::OAK_DOOR;
+                for (half, y) in [("lower", 1), ("upper", 2)] {
+                    if let Some(id) = door.with_property_values(
+                        door.default_state_id,
+                        &[
+                            ("half", half),
+                            ("facing", face),
+                            ("hinge", if d > 0 { "left" } else { "right" }),
+                            ("powered", "false"),
+                            ("open", "false"),
+                        ],
+                    ) {
+                        self.id(x, y, z - d * 4, id);
+                    }
+                }
                 self.set(
                     x + 3,
                     1,
@@ -237,8 +278,6 @@ impl Brush<'_> {
                 );
                 self.lamp(x, 4, z);
                 let bed = Block::RED_BED;
-                let face = ["north", "east", "south", "west"]
-                    [((self.s.turn + if d > 0 { 2 } else { 0 }) % 4) as usize];
                 for (part, offset) in [("foot", 2), ("head", 3)] {
                     if let Some(id) = bed.with_property_values(
                         bed.default_state_id,

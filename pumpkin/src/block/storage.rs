@@ -339,6 +339,12 @@ impl World {
             );
             return Some(id);
         }
+        // Claim generated loot under the same inventory lock as ordinary
+        // placement, including when a second chest is already adjacent.
+        let mut placed = initial();
+        if b.name == "chest" && placed.is_empty() {
+            placed = self.take_structure_loot(pos).await;
+        }
         let facing = prop(
             b,
             self.get_block_state_id(&pos)
@@ -370,7 +376,7 @@ impl World {
             }
             let old = all.remove(&key).unwrap();
             let mut items = old.snapshot_slots().await;
-            let mut placed = initial();
+            let mut placed = std::mem::take(&mut placed);
             placed.resize(27, None);
             let (first, last) = if side == right {
                 items.splice(0..0, placed);
@@ -400,7 +406,7 @@ impl World {
         } else {
             all.insert(
                 id,
-                OpenContainer::restored(filled::<Chest>(initial()), pos, b.clone()),
+                OpenContainer::restored(filled::<Chest>(placed), pos, b.clone()),
             );
         }
         Some(id)

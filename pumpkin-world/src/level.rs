@@ -75,6 +75,8 @@ fn generation_requires_a_missing_or_unfinished_chunk() {
 pub struct Level {
     pub seed: Seed,
     pub level_info: LevelData,
+    /// Set only after recovery when there was no level.dat to load.
+    pub needs_initial_spawn: bool,
     world_info_writer: Arc<dyn WorldInfoWriter>,
     level_folder: LevelFolder,
 
@@ -152,6 +154,7 @@ impl Level {
             }
         }
 
+        let needs_initial_spawn = level_info.is_err();
         let level_info = level_info.unwrap_or_default(); // TODO: Improve error handling
         log::info!(
             "Loading world with seed: {}",
@@ -178,6 +181,7 @@ impl Level {
             light_changes: Default::default(),
             chunk_watchers: Arc::new(DashMap::new()),
             level_info,
+            needs_initial_spawn,
             _locker: Arc::new(locker),
             tasks: TaskTracker::new(),
             shutdown_notifier: Notify::new(),

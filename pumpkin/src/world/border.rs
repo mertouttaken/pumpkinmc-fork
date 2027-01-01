@@ -8,6 +8,7 @@ use crate::net::Client;
 use super::World;
 use std::time::Instant;
 
+#[derive(Clone)]
 pub struct Worldborder {
     pub center_x: f64,
     pub center_z: f64,

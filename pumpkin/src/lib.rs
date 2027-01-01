@@ -179,9 +179,16 @@ impl PumpkinServer {
 
         for world in &*server.worlds.read().await {
             let info = &world.level.level_info;
+            if world.level.needs_initial_spawn {
+                world.initialize_spawn().await;
+            }
+            let (x, z) = world
+                .custom_spawn
+                .load()
+                .map_or((info.spawn_x, info.spawn_z), |(p, _)| (p.0.x, p.0.z));
             world
                 .level
-                .read_spawn_chunks(&Server::spawn_chunks(info.spawn_x >> 4, info.spawn_z >> 4))
+                .read_spawn_chunks(&Server::spawn_chunks(x >> 4, z >> 4))
                 .await;
             world
                 .load_mobs()

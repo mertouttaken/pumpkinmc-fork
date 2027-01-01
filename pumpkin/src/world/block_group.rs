@@ -89,7 +89,7 @@ impl World {
             chunk.dirty = true;
             self.invalidate_chunk_cache(coord);
             let released = self.devices.replace(pos, &before, &after, None);
-            chunk.blocks.set_block(rel, next);
+            chunk.set_block(rel, next);
             updates.insert(pos, next);
             committed.push(BlockChange {
                 position: pos,

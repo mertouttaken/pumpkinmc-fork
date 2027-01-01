@@ -1346,6 +1346,10 @@ impl World {
             return false;
         };
         let chunk = chunk.read().await;
+        Self::supported_landing(&chunk, pos)
+    }
+
+    fn supported_landing(chunk: &pumpkin_world::chunk::ChunkData, pos: BlockPos) -> bool {
         let at = |p: BlockPos| {
             let (_, relative) = p.chunk_and_chunk_relative_position();
             chunk
@@ -1379,6 +1383,152 @@ impl World {
             && at(pos.up()).is_some_and(|(_, s)| s.air)
     }
 
+    /// Search the nine local chunks first, then sample larger rings. The cap
+    /// avoids generating an entire ocean just to find a shoreline.
+    async fn find_spawn_surface(&self, origin: BlockPos) -> Option<BlockPos> {
+        let border = self.worldborder.lock().await.clone();
+        let base = origin.chunk_and_chunk_relative_position().0;
+        let mut best = None;
+        let mut distance = i64::MAX;
+        for radius in [0, 1, 2, 4, 8, 16, 32, 64, 128] {
+            for dx in -1i32..=1 {
+                for dz in -1i32..=1 {
+                    if (dx == 0 && dz == 0) != (radius == 0) {
+                        continue;
+                    }
+                    let x0 = (base.x + dx * radius) * 16;
+                    let z0 = (base.z + dz * radius) * 16;
+                    if x0.abs() >= 30_000_000 || z0.abs() >= 30_000_000 {
+                        continue;
+                    }
+                    let Ok(chunk) = self.get_chunk(&BlockPos::new(x0, 0, z0)).await else {
+                        continue;
+                    };
+                    let data = chunk.read().await;
+
+                    for x in x0..x0 + 16 {
+                        for z in z0..z0 + 16 {
+                            let d =
+                                i64::from(x - origin.0.x).pow(2) + i64::from(z - origin.0.z).pow(2);
+                            if d >= distance {
+                                continue;
+                            }
+                            let y = Self::top_block_in_chunk(&data, x, z) + 1;
+                            if !(-63..319).contains(&y) {
+                                continue;
+                            }
+                            let pos = BlockPos::new(x, y, z);
+                            if !border.contains_block(&pos) {
+                                continue;
+                            }
+                            let local = pos.down().chunk_and_chunk_relative_position().1;
+                            let Some((floor, state)) = data
+                                .get_block(local.into())
+                                .and_then(get_block_and_state_by_state_id)
+                            else {
+                                continue;
+                            };
+                            if state.is_liquid
+                                || !state.is_solid
+                                || floor.name.ends_with("_leaves")
+                                || floor.name.ends_with("_log")
+                                || floor.name.ends_with("_ice")
+                                || floor.name == "ice"
+                            {
+                                continue;
+                            }
+                            if Self::supported_landing(&data, pos) {
+                                if d == 0 {
+                                    return Some(pos);
+                                }
+                                best = Some(pos);
+                                distance = d;
+                            }
+                        }
+                    }
+                }
+            }
+            if radius >= 1 && best.is_some() {
+                break;
+            }
+        }
+        best
+    }
+
+    // Last resort for a new world with no reachable dry surface. Build only
+    // in empty air and validate all nine cells before publishing the change.
+    async fn initial_spawn_platform(self: &Arc<Self>, origin: BlockPos) -> Option<BlockPos> {
+        let mut y = self.sea_level;
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                y = y.max(
+                    self.get_top_block(Vector2::new(origin.0.x + dx, origin.0.z + dz))
+                        .await
+                        + 1,
+                );
+            }
+        }
+        if !(-64..318).contains(&y) {
+            return None;
+        }
+        let mut observed = HashMap::new();
+        let mut writes = Vec::new();
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let at = BlockPos::new(origin.0.x + dx, y, origin.0.z + dz);
+                if !self.worldborder.lock().await.contains_block(&at) {
+                    return None;
+                }
+                let state = self.get_block_state(&at).await.ok()?;
+                if !state.air {
+                    return None;
+                }
+                observed.insert(at, state.id);
+                writes.push((at, Block::STONE.default_state_id));
+            }
+        }
+        if !self
+            .commit_block_group(
+                &observed,
+                &writes,
+                BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            )
+            .await
+        {
+            return None;
+        }
+        let pos = BlockPos::new(origin.0.x, y + 1, origin.0.z);
+        self.safe_spawn_at(pos).await.then_some(pos)
+    }
+
+    pub(crate) async fn initialize_spawn(self: &Arc<Self>) {
+        let mut info = self.level.level_info.clone();
+        if info.pumpkin_custom_spawn || self.custom_spawn.load().is_some() {
+            return;
+        }
+        let origin = BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z);
+        let p = match self.find_spawn_surface(origin).await {
+            Some(pos) => pos,
+            None => {
+                log::warn!("No dry terrain found, trying a small spawn platform.");
+                let Some(pos) = self.initial_spawn_platform(origin).await else {
+                    log::error!("Failed to establish an initial spawn. Retaining world anchor.");
+                    return;
+                };
+                pos
+            }
+        };
+        self.custom_spawn.store(Some((p, info.spawn_angle)));
+        info.spawn_x = p.0.x;
+        info.spawn_y = p.0.y;
+        info.spawn_z = p.0.z;
+        info.pumpkin_custom_spawn = true;
+        if let Err(err) = self.level.checkpoint(info).await {
+            log::warn!("Cannot checkpoint initial spawn yet, will retry with normal saves: {err}");
+        }
+        log::info!("Selected world spawn at {} {} {}", p.0.x, p.0.y, p.0.z);
+    }
+
     pub(crate) async fn safe_world_spawn(&self) -> Option<Vector3<f64>> {
         let anchor = self.world_spawn_position().await;
         let origin = BlockPos::floored(anchor.x, anchor.y, anchor.z);
@@ -1401,6 +1551,11 @@ impl World {
                     }
                 }
             }
+        }
+        // If the old landing was flooded or obstructed, keep the compass
+        // anchor and use a temporary surface landing for this player.
+        if let Some(at) = self.find_spawn_surface(origin).await {
+            return Some(at.to_f64());
         }
         log::error!(
             "No safe landing near world spawn {origin:?}. Set a supported spawn with /setworldspawn."
@@ -2855,10 +3010,10 @@ impl World {
                 {
                     return None;
                 }
-                chunk.blocks.set_block(rel, Block::AIR.default_state_id);
+                chunk.set_block(rel, Block::AIR.default_state_id);
                 Some(other)
             });
-        chunk.blocks.set_block(relative, block_state_id);
+        chunk.set_block(relative, block_state_id);
         if let (Some(entities), Some(mob)) = (&mut registry, &aquatic) {
             entities.insert(mob.get_entity().entity_uuid, mob.clone());
         }

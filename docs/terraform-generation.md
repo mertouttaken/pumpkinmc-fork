@@ -42,11 +42,15 @@ Each 12×12 chunk region has a jittered anchor. Planning samples its undecorated
 
 Use `/locate structure village` or `/locate stronghold` at permission level 2. The search returns the closest planned anchor in a 5×5 region window, with all eight rings considered for strongholds. Console searches start at the origin. The command cannot confirm that an old chunk contains a newly planned structure. One search runs at a time.
 
+## Initial world spawn
+
+Before the first player connects, a world without level metadata searches its starting chunk and eight neighbors for a dry, supported surface with two clear blocks. If necessary it samples eight directions at increasing distances up to 128 chunks. When no candidate is found, only a new world may get a 3×3 stone platform in empty air. The selected anchor is saved through the normal level checkpoint. Existing anchors and operator choices remain unchanged. If a saved landing becomes unsafe, players may temporarily land nearby without moving the compass anchor.
+
 ## Gameplay scope
 
-- Villages have connected paths, houses, beds, workstations and villager spawn attempts. Mob admission, clearance and difficulty checks still apply.
-- Barrel contents use seeded local tables. A pending marker is consumed when the inventory initializes. Standard containers and spawners use the server's existing persistence. World ticks process up to eight queued chunk entries at a time.
-- Trial rooms activate near survival or adventure players within 12 blocks. Three waves use zombies, spiders and skeletons. Living mobs of these types within 24 blocks delay progress. The final reward replaces the trial spawner with a stocked barrel. This is a one-time encounter without vault unlocking, ominous variants or cooldown resets.
+- Villages have connected paths, houses with two-part oak doors, beds, workstations and villager spawn attempts. Mob admission, clearance and difficulty checks still apply.
+- New structures use oriented chests with seeded local loot. Previously generated barrels retain their original block type and pending loot. A pending marker is consumed when the inventory initializes. Standard containers and spawners use the server's existing persistence. World ticks process up to eight queued chunk entries at a time.
+- Trial rooms activate near survival or adventure players within 12 blocks. Three waves use zombies, spiders and skeletons. Living mobs of these types within 24 blocks delay progress. The final reward replaces the trial spawner with a stocked chest. This is a one-time encounter without vault unlocking, ominous variants or cooldown resets.
 - Strongholds contain a library and oriented portal frames. End travel remains outside this fork's world generation work. Ancient city and monument layouts rely on existing sculk and mob behavior.
 
 ## Owner verification pending
@@ -55,4 +59,4 @@ On a disposable world compare positive and negative coordinates, revisit a gener
 
 See [upstream revision, license and changes](../THIRD_PARTY/TerraformGenerator/README.md).
 
-Check rotated rooms across chunk boundaries, barrel persistence, village beds, trial progress on reconnect, operator searches and old biome overrides.
+Check rotated rooms across chunk boundaries, chest and legacy barrel persistence, village doors and beds, trial progress on reconnect, operator searches and old biome overrides.

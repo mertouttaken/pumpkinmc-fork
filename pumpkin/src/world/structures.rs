@@ -69,7 +69,7 @@ impl World {
             q.order.push_back((p, deadline));
         }
     }
-    // Called while the inventory registry is exclusively locked. Opening a barrel
+    // Called while the inventory registry is exclusively locked. Opening a generated container
     // before its queued activation uses this same path.
     pub(crate) async fn take_structure_loot(&self, p: BlockPos) -> Vec<Option<ItemStack>> {
         let (key, local) = p.chunk_and_chunk_relative_position();
@@ -77,7 +77,11 @@ impl World {
             return vec![];
         };
         let mut data = chunk.write().await;
-        if data.get_block(local.into()) != Some(Block::BARREL.default_state_id) {
+        if !data
+            .get_block(local.into())
+            .and_then(pumpkin_world::block::registry::get_block_by_state_id)
+            .is_some_and(|b| matches!(b.name, "barrel" | "chest"))
+        {
             return vec![];
         }
         if let Some(i) = data
@@ -159,10 +163,16 @@ impl World {
                             next = Some(m.stage + 1);
                         }
                     }
-                    _ if id == Some(Block::BARREL.default_state_id) => {
-                        self.ensure_storage(p, &Block::BARREL).await;
+                    _ => {
+                        // Existing worlds may still have pending barrel markers.
+                        if let Some(b) =
+                            id.and_then(pumpkin_world::block::registry::get_block_by_state_id)
+                            && matches!(b.name, "barrel" | "chest")
+                            && self.ensure_storage(p, &b).await.is_none()
+                        {
+                            next = Some(m.stage);
+                        }
                     }
-                    _ => {}
                 }
                 let mut data = chunk.write().await;
                 if let Some(i) = data
@@ -219,7 +229,7 @@ impl World {
             return if self
                 .place_with_contents(
                     &p,
-                    Block::BARREL.default_state_id,
+                    Block::CHEST.default_state_id,
                     Block::TRIAL_SPAWNER.default_state_id,
                     contents,
                 )

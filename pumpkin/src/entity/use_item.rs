@@ -400,17 +400,39 @@ impl Player {
             if name == "golden_apple" || name == "enchanted_golden_apple" {
                 self.apple(name == "enchanted_golden_apple").await;
             }
-            if name == "pufferfish" {
-                use pumpkin_data::entity::EffectType;
-                self.receive_effect(EffectType::Poison, 1200, 1, 1.).await;
-                self.receive_effect(EffectType::Hunger, 300, 2, 1.).await;
-                self.receive_effect(EffectType::Nausea, 300, 0, 1.).await;
-            }
-            if name == "milk_bucket" {
-                self.clear_potion_effects().await;
-            }
-            if matches!(name, "potion" | "suspicious_stew") {
-                self.apply_drink(&eat.stack).await;
+            // Default on_consume_effects from the 1.21.4 item registry.
+            // Roll once only after the inventory debit succeeded.
+            use pumpkin_data::entity::EffectType;
+            match name {
+                "rotten_flesh" if rand::random::<f32>() < 0.8 => {
+                    self.receive_effect(EffectType::Hunger, 600, 0, 1.).await
+                }
+                "chicken" if rand::random::<f32>() < 0.3 => {
+                    self.receive_effect(EffectType::Hunger, 600, 0, 1.).await
+                }
+                "spider_eye" => self.receive_effect(EffectType::Poison, 100, 0, 1.).await,
+                "poisonous_potato" if rand::random::<f32>() < 0.6 => {
+                    self.receive_effect(EffectType::Poison, 100, 0, 1.).await
+                }
+                "honey_bottle" => {
+                    let mut effects = self.living_entity.active_effects.lock().await;
+                    let removed = effects.remove(&EffectType::Poison).is_some();
+                    self.living_entity
+                        .has_effects
+                        .store(!effects.is_empty(), Relaxed);
+                    drop(effects);
+                    if removed {
+                        self.remove_visual(EffectType::Poison).await;
+                    }
+                }
+                "pufferfish" => {
+                    self.receive_effect(EffectType::Poison, 1200, 1, 1.).await;
+                    self.receive_effect(EffectType::Hunger, 300, 2, 1.).await;
+                    self.receive_effect(EffectType::Nausea, 300, 0, 1.).await;
+                }
+                "milk_bucket" => self.clear_potion_effects().await,
+                "potion" | "suspicious_stew" => self.apply_drink(&eat.stack).await,
+                _ => {}
             }
             self.send_health().await;
             self.world()

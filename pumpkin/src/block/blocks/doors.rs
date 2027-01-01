@@ -25,43 +25,88 @@ use crate::world::World;
 
 type DoorProperties = pumpkin_data::block::OakDoorLikeProperties;
 
-async fn toggle_door(world: &Arc<World>, block_pos: &BlockPos) {
-    let Ok((block, block_state)) = world.get_block_and_block_state(block_pos).await else {
+async fn toggle_door(world: &Arc<World>, pos: BlockPos, expected: &Block, player: &Player) {
+    use pumpkin_data::sound::{Sound, SoundCategory};
+    use pumpkin_protocol::client::play::CBlockUpdate;
+
+    let Ok((block, state)) = world.get_block_and_block_state(&pos).await else {
         return;
     };
-    let mut door_props = DoorProperties::from_state_id(block_state.id, &block);
-    door_props.open = door_props.open.flip();
-
-    let other_half = match door_props.half {
-        DoubleBlockHalf::Upper => BlockDirection::Down,
-        DoubleBlockHalf::Lower => BlockDirection::Up,
+    if block.id != expected.id {
+        return;
+    }
+    let props = DoorProperties::from_state_id(state.id, &block);
+    let (lower, upper) = match props.half {
+        DoubleBlockHalf::Lower => (pos, pos.up()),
+        DoubleBlockHalf::Upper => (pos.down(), pos),
     };
-    let other_pos = block_pos.offset(other_half.to_offset());
-
-    world
-        .set_block_state(
-            block_pos,
-            door_props.to_state_id(&block),
-            BlockFlags::NOTIFY_LISTENERS,
+    let other = if pos == lower { upper } else { lower };
+    let Ok((mate, old)) = world.get_block_and_block_state(&other).await else {
+        return;
+    };
+    if mate.id != block.id {
+        return;
+    }
+    let mate_props = DoorProperties::from_state_id(old.id, &block);
+    if mate_props.half == props.half {
+        return;
+    }
+    // The lower half owns facing, hinge, power and open state.
+    let mut door = if pos == lower { props } else { mate_props };
+    door.open = door.open.flip();
+    let open = door.open.to_bool();
+    let bottom = door.to_state_id(&block);
+    door.half = DoubleBlockHalf::Upper;
+    let top = door.to_state_id(&block);
+    let observed = std::collections::HashMap::from([(pos, state.id), (other, old.id)]);
+    let changes = [(lower, bottom), (upper, top)];
+    if !world
+        .commit_block_group(
+            &observed,
+            &changes,
+            BlockFlags::NOTIFY_LISTENERS | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
         )
-        .await;
-    if let Ok((other_block, other_state_id)) = world.get_block_and_block_state(&other_pos).await
-        && other_block.id == block.id
+        .await
     {
-        let mut other_door_props = DoorProperties::from_state_id(other_state_id.id, &other_block);
-        other_door_props.open = door_props.open;
-        world
-            .set_block_state(
-                &other_pos,
-                other_door_props.to_state_id(&other_block),
-                BlockFlags::NOTIFY_LISTENERS,
-            )
+        return;
+    }
+    // The ordinary broadcast is batched on the next world tick. Send the
+    // clicking client both states before its prediction is acknowledged.
+    for (at, id) in changes {
+        player
+            .client
+            .enqueue_packet(&CBlockUpdate::new(at, i32::from(id).into()))
             .await;
     }
+    let (opening, closing) = match block.name {
+        "bamboo_door" => (
+            Sound::BlockBambooWoodDoorOpen,
+            Sound::BlockBambooWoodDoorClose,
+        ),
+        "cherry_door" => (
+            Sound::BlockCherryWoodDoorOpen,
+            Sound::BlockCherryWoodDoorClose,
+        ),
+        "crimson_door" | "warped_door" => (
+            Sound::BlockNetherWoodDoorOpen,
+            Sound::BlockNetherWoodDoorClose,
+        ),
+        name if name.ends_with("copper_door") => {
+            (Sound::BlockCopperDoorOpen, Sound::BlockCopperDoorClose)
+        }
+        _ => (Sound::BlockWoodenDoorOpen, Sound::BlockWoodenDoorClose),
+    };
+    world
+        .play_block_sound(
+            if open { opening } else { closing },
+            SoundCategory::Blocks,
+            lower,
+        )
+        .await;
 }
 
 fn can_open_door(block: &Block, player: &Player) -> bool {
-    if block.id == Block::IRON_DOOR.id && player.gamemode.load() != GameMode::Creative {
+    if block.id == Block::IRON_DOOR.id || player.gamemode.load() == GameMode::Spectator {
         return false;
     }
 
@@ -179,7 +224,7 @@ pub fn register_door_blocks(manager: &mut BlockRegistry) {
                     return BlockActionResult::Continue;
                 }
 
-                toggle_door(world, &location).await;
+                toggle_door(world, location, block, player).await;
 
                 BlockActionResult::Consume
             }
@@ -196,7 +241,7 @@ pub fn register_door_blocks(manager: &mut BlockRegistry) {
                     return;
                 }
 
-                toggle_door(world, &location).await;
+                toggle_door(world, location, block, player).await;
             }
         }
 
