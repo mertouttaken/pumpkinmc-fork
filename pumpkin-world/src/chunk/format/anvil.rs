@@ -968,7 +968,7 @@ pub fn chunk_to_bytes(chunk_data: &ChunkData) -> Result<Vec<u8>, ChunkSerializin
         x_pos: chunk_data.position.x,
         z_pos: chunk_data.position.z,
         status: ChunkStatus::Full,
-        heightmaps: chunk_data.heightmap.clone(),
+        heightmaps: chunk_data.wire_heightmaps(0..crate::chunk::SUBCHUNKS_COUNT),
         pumpkin_biomes: chunk_data.generated_biomes.clone(),
         pumpkin_generation: chunk_data.generation.clone(),
         sections,

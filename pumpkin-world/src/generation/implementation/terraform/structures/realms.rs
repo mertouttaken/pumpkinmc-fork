@@ -5,6 +5,42 @@ pub(crate) struct Realm {
     pub end: bool,
 }
 impl Realm {
+    fn biome(&self, x: i32, z: i32) -> &'static str {
+        let (bx, bz) = (x * 16 + 8, z * 16 + 8);
+        if self.end {
+            if i64::from(x) * i64::from(x) + i64::from(z) * i64::from(z) <= 4096 {
+                return "the_end";
+            }
+            return match self.height(bx, bz) {
+                ..=0 => "small_end_islands",
+                1..=57 => "end_barrens",
+                58..=65 => "end_midlands",
+                _ => "end_highlands",
+            };
+        }
+        // Seeded cell centers avoid repeating diagonal strips at chunk boundaries.
+        let mut closest = i64::MAX;
+        let mut biome = "nether_wastes";
+        for a in x.div_euclid(8) - 1..=x.div_euclid(8) + 1 {
+            for b in z.div_euclid(8) - 1..=z.div_euclid(8) + 1 {
+                let mut rng = random(self.seed, 8831, a, b);
+                let dx = bx - a * 128 - rng.next_bounded_i32(128);
+                let dz = bz - b * 128 - rng.next_bounded_i32(128);
+                let dist = i64::from(dx * dx + dz * dz);
+                if dist < closest {
+                    closest = dist;
+                    biome = match rng.next_bounded_i32(5) {
+                        0 => "soul_sand_valley",
+                        1 => "crimson_forest",
+                        2 => "warped_forest",
+                        3 => "basalt_deltas",
+                        _ => "nether_wastes",
+                    }
+                }
+            }
+        }
+        biome
+    }
     fn height(&self, x: i32, z: i32) -> i32 {
         let (x, z) = (x as f64, z as f64);
         let noise = |scale: f64, salt: i32| {
@@ -47,9 +83,9 @@ impl Realm {
         let h = self.height(x, z);
         if match k {
             "end_city" => x as f64 * (x as f64) + z as f64 * (z as f64) < 1048576. || h < 60,
-            "fortress" => seed % 5 >= 2,
-            "bastion_remnant" => seed % 5 < 2,
-            "nether_fossil" => seed % 10 != 0 || h < 33,
+            "fortress" => seed % 5 >= 2 && self.biome(cx, cz) != "basalt_deltas",
+            "bastion_remnant" => seed % 5 < 2 || self.biome(cx, cz) == "basalt_deltas",
+            "nether_fossil" => self.biome(cx, cz) != "soul_sand_valley" || h < 33,
             _ => h < 33,
         } {
             return None;
@@ -111,21 +147,7 @@ impl WorldGenerator for Realm {
             y: 0,
             biome: Biome::Plains,
         }; 256];
-        let biome = if self.end {
-            if p.x.abs().max(p.z.abs()) < 64 {
-                "the_end"
-            } else {
-                "end_highlands"
-            }
-        } else {
-            match (p.x.div_euclid(8) + p.z.div_euclid(8)).rem_euclid(5) {
-                0 => "soul_sand_valley",
-                1 => "crimson_forest",
-                2 => "warped_forest",
-                3 => "basalt_deltas",
-                _ => "nether_wastes",
-            }
-        };
+        let biome = self.biome(p.x, p.z);
         for x in 0..16 {
             for z in 0..16 {
                 let (a, b) = (p.x * 16 + x, p.z * 16 + z);
@@ -277,6 +299,7 @@ impl WorldGenerator for Realm {
                 s.draw(p, &mut chunk.blocks, &land, &mut chunk.generation.markers);
             }
         }
+        chunk.heightmap = chunk.wire_heightmaps(0..24);
         chunk
     }
 }

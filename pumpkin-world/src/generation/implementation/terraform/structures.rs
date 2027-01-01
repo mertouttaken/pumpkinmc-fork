@@ -29,7 +29,7 @@ pub(super) struct Site {
 // Earlier entries win conflicts within a vertical band. The two local
 // decorators use custom grids because they have no random-spread set.
 type Spec = (&'static str, i32, i32, i32, i32);
-const SETS: [Spec; 19] = [
+const BASE: [Spec; 19] = [
     ("stronghold", 0, 0, 0, 32),
     ("ancient_city", 24, 8, 20083232, 39),
     ("trial_chambers", 34, 12, 94251327, 32),
@@ -50,6 +50,92 @@ const SETS: [Spec; 19] = [
     ("buried_treasure", 1, 0, 10387320, 1),
     ("ruined_portal", 40, 15, 34222645, 9),
 ];
+// Validate all configured overrides before publishing a single immutable snapshot.
+static SETS: LazyLock<[Spec; 19]> = LazyLock::new(|| {
+    load_spreads().unwrap_or_else(|e| {
+        log::error!("Ignoring generation pack overrides: {e}");
+        BASE
+    })
+});
+fn load_spreads() -> Result<[Spec; 19], String> {
+    let cfg = &pumpkin_config::BASIC_CONFIG;
+    let mut result = BASE;
+    if cfg.generation_packs.is_empty() {
+        return Ok(result);
+    }
+    let root = cfg
+        .get_world_path()
+        .join("datapacks")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    for pack in &cfg.generation_packs {
+        if pack.is_empty()
+            || !pack
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+            || pack == "."
+            || pack == ".."
+        {
+            return Err("invalid pack name".into());
+        }
+        let base = root.join(pack).canonicalize().map_err(|e| e.to_string())?;
+        if !base.starts_with(&root) || !base.is_dir() {
+            return Err("invalid generation directory".into());
+        }
+        for spec in &mut result {
+            let key = match spec.0 {
+                "village" => "villages",
+                "pyramid" => "desert_pyramids",
+                "igloo" => "igloos",
+                "outpost" => "pillager_outposts",
+                "monument" => "ocean_monuments",
+                "mansion" => "woodland_mansions",
+                "shipwreck" => "shipwrecks",
+                "ruins" => "ocean_ruins",
+                "ruined_portal" => "ruined_portals",
+                "ancient_city" => "ancient_cities",
+                "swamp_hut" => "swamp_huts",
+                "jungle_pyramid" => "jungle_temples",
+                "trail_ruins" => "trail_ruins",
+                "trial_chambers" => "trial_chambers",
+                _ => continue,
+            };
+            let path = base
+                .join("data/minecraft/worldgen/structure_set")
+                .join(format!("{key}.json"));
+            if !path.try_exists().map_err(|e| e.to_string())? {
+                continue;
+            }
+            let path = path.canonicalize().map_err(|e| e.to_string())?;
+            let meta = path.metadata().map_err(|e| e.to_string())?;
+            if !path.starts_with(&base) || !meta.is_file() || meta.len() > 1048576 {
+                return Err(format!("invalid file {key}"));
+            }
+            let data: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            let placement = &data["placement"];
+            let number = |k: &str| {
+                placement[k]
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| format!("bad {key}.{k}"))
+            };
+            let (size, gap, salt) = (number("spacing")?, number("separation")?, number("salt")?);
+            if placement["type"].as_str() != Some("minecraft:random_spread")
+                || !(1..=4096).contains(&size)
+                || !(0..size).contains(&gap)
+                || salt < 0
+            {
+                return Err(format!("invalid placement for {key}"));
+            }
+            spec.1 = size;
+            spec.2 = gap;
+            spec.3 = salt;
+        }
+    }
+    Ok(result)
+}
 fn band(i: usize) -> u8 {
     match i {
         0..=3 => 0,
@@ -68,7 +154,7 @@ fn spread(seed: u64, (kind, size, gap, salt, _): Spec, x: i32, z: i32) -> (i32, 
     let mut rng = LegacyRand::from_seed(mix);
     let mut offset = || {
         let a = rng.next_bounded_i32(size - gap);
-        if matches!(kind, "monument" | "mansion") {
+        if matches!(kind, "monument" | "mansion" | "end_city") {
             (a + rng.next_bounded_i32(size - gap)) / 2
         } else {
             a
@@ -115,7 +201,16 @@ impl Terrain {
         let (m, n) = (random_seed.next_i64(), random_seed.next_i64());
         for a in (x - r).div_euclid(size)..=(x + r).div_euclid(size) {
             for b in (z - r).div_euclid(size)..=(z + r).div_euclid(size) {
-                if kind == "buried_treasure" && random(self.seed, spec.3, a, b).next_f64() >= 0.01 {
+                if kind == "buried_treasure"
+                    && LegacyRand::from_seed(
+                        self.seed
+                            .wrapping_add((a as u64).wrapping_mul(341873128712))
+                            .wrapping_add((b as u64).wrapping_mul(132897987541))
+                            .wrapping_add(10387320),
+                    )
+                    .next_f32()
+                        >= 0.01
+                {
                     continue;
                 }
                 let p = if kind == "mineshaft" {
@@ -163,9 +258,9 @@ impl Terrain {
                 style: layout::village::Style::Plains,
                 warm: false,
                 variant: "",
-                x: x * 16 + 8,
+                x: x * 16 + if kind == "buried_treasure" { 9 } else { 8 },
                 y: 0,
-                z: z * 16 + 8,
+                z: z * 16 + if kind == "buried_treasure" { 9 } else { 8 },
                 turn,
                 seed,
             };
@@ -195,7 +290,11 @@ impl Terrain {
                     })
                     .unwrap_or(-64)
             };
-            let h = floor(8, 8);
+            let h = if kind == "buried_treasure" {
+                floor(9, 9)
+            } else {
+                floor(8, 8)
+            };
             let name =
                 c.generated_biomes[((h + 64) / 16) as usize].trim_start_matches("minecraft:");
             let water = state(&c.blocks, 8, h + 1, 8) == Block::WATER.default_state_id;

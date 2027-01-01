@@ -195,6 +195,7 @@ pub struct World {
     /// Chunks whose lighting changed during the current tick and need a single batched `CLightUpdate`.
     unsent_light_chunks: Mutex<std::collections::HashSet<Vector2<i32>>>,
     /// Cached serialized `CChunkData` packet payloads keyed by chunk coordinates.
+    packet_epoch: std::sync::atomic::AtomicU64,
     chunk_packet_cache: std::sync::RwLock<HashMap<Vector2<i32>, (u16, Bytes)>>,
     light_masks: std::sync::Mutex<HashMap<Vector2<i32>, u16>>,
     pub(crate) tracker_scratch: std::sync::Mutex<crate::entity::tracker::TrackerScratch>,
@@ -302,9 +303,14 @@ impl World {
             weather: Mutex::new(Weather::new()),
             records: Default::default(),
             block_registry,
-            sea_level: generation_settings.sea_level,
+            sea_level: match dimension_type {
+                DimensionType::TheNether => 32,
+                DimensionType::TheEnd => 0,
+                _ => generation_settings.sea_level,
+            },
             unsent_block_changes: Mutex::new(HashMap::new()),
             unsent_light_chunks: Mutex::new(std::collections::HashSet::new()),
+            packet_epoch: Default::default(),
             chunk_packet_cache: std::sync::RwLock::new(HashMap::new()),
             light_masks: Default::default(),
             tracker_scratch: Default::default(),
@@ -313,10 +319,7 @@ impl World {
     }
 
     pub fn invalidate_chunk_cache(&self, pos: Vector2<i32>) {
-        self.chunk_packet_cache
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&pos);
+        self.invalidate_chunk_caches_iter(std::iter::once(pos));
     }
 
     pub(crate) fn chunk_packet_cache_len(&self) -> usize {
@@ -397,9 +400,14 @@ impl World {
             .chunk_packet_cache
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        cache.remove(&first);
-        for pos in iter {
-            cache.remove(&pos);
+        self.packet_epoch.fetch_add(1, Ordering::Release);
+        // Light crosses the chunk boundary even when the neighbor mask stays unchanged.
+        for pos in std::iter::once(first).chain(iter) {
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    cache.remove(&Vector2::new(pos.x + x, pos.z + z));
+                }
+            }
         }
     }
 
@@ -408,6 +416,7 @@ impl World {
         pos: Vector2<i32>,
         chunk: &SyncChunk,
     ) -> Option<Bytes> {
+        let epoch = self.packet_epoch.load(Ordering::Acquire);
         let neighborhood = self.light_neighborhood(pos, chunk);
         let mask = neighborhood.mask();
         if let Some((_, cached)) = self
@@ -477,6 +486,7 @@ impl World {
                 &block_entities,
                 neighbors,
             );
+            packet.compact_dimension = self.compact_dimension();
             packet.biome_bits = pumpkin_registry::SYNCED_REGISTRIES.biome_bits();
             let mut buf = Vec::with_capacity(8192);
             if let Err(err) = packet.write(&mut buf) {
@@ -495,7 +505,7 @@ impl World {
         if cache.len() >= max_entries {
             cache.clear();
         }
-        if max_entries != 0 {
+        if max_entries != 0 && epoch == self.packet_epoch.load(Ordering::Acquire) {
             cache.insert(pos, (mask, packet_bytes.clone()));
         }
         Some(packet_bytes)
@@ -1469,7 +1479,16 @@ impl World {
                             if d >= distance {
                                 continue;
                             }
-                            let y = Self::top_block_in_chunk(&data, x, z) + 1;
+                            let y = if matches!(self.dimension_type, DimensionType::TheNether) {
+                                let Some(h) = (3..=100).rev().find(|&h| {
+                                    Self::supported_landing(&data, BlockPos::new(x, h, z))
+                                }) else {
+                                    continue;
+                                };
+                                h
+                            } else {
+                                Self::top_block_in_chunk(&data, x, z) + 1
+                            };
                             if !(-63..319).contains(&y) {
                                 continue;
                             }
@@ -2929,6 +2948,19 @@ impl World {
     }
 
     /// Sets a block
+    pub(crate) fn compact_dimension(&self) -> bool {
+        matches!(
+            self.dimension_type,
+            DimensionType::TheNether | DimensionType::TheEnd
+        )
+    }
+    pub(crate) fn valid_height(&self, y: i32) -> bool {
+        if self.compact_dimension() {
+            (0..256).contains(&y)
+        } else {
+            (-64..320).contains(&y)
+        }
+    }
     pub async fn set_block_state(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -2998,7 +3030,7 @@ impl World {
         placement: Option<Placement>,
         capture: Option<&mut block::DropContext>,
     ) -> (u16, bool, bool) {
-        if !(-64..320).contains(&position.0.y) {
+        if !self.valid_height(position.0.y) {
             return (block_state_id, false, false);
         }
         let Ok(chunk) = self.get_chunk(position).await else {
@@ -3598,7 +3630,7 @@ impl World {
     }
 
     pub async fn get_block_state_id(&self, position: &BlockPos) -> Result<u16, GetBlockError> {
-        if !(-64..320).contains(&position.0.y) {
+        if !self.valid_height(position.0.y) {
             return Err(GetBlockError::BlockOutOfWorldBounds);
         }
         let chunk = self.get_chunk(position).await?;
@@ -3690,6 +3722,10 @@ impl World {
             return;
         };
 
+        if neighbor_block.id == Block::NETHER_PORTAL.id {
+            Box::pin(self.validate_portal(*neighbor_block_pos)).await;
+            return;
+        }
         if let Some(neighbor_pumpkin_block) = self.block_registry.get_pumpkin_block(&neighbor_block)
         {
             neighbor_pumpkin_block

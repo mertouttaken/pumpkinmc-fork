@@ -48,9 +48,31 @@ pub fn chunk_light_packet_with_neighbors(
     }
 }
 
+impl CLightUpdate {
+    /// Keep sections 4..20 and their boundary lights, in mask order.
+    pub fn for_dimension(mut self, compact: bool) -> Self {
+        if !compact {
+            return self;
+        }
+        let mask = self.block_light_mask.0[0];
+        let all = (1i64 << 18) - 1;
+        let before = (mask & 15).count_ones() as usize;
+        let selected = (mask >> 4) & all;
+        self.block_updates
+            .truncate(before + selected.count_ones() as usize);
+        self.block_updates.drain(..before);
+        self.block_light_mask.0[0] = selected;
+        self.empty_block_light_mask.0[0] = all ^ selected;
+        self.sky_updates.clear();
+        self.sky_light_mask.0[0] = 0;
+        self.empty_sky_light_mask.0[0] = all;
+        self
+    }
+}
 #[packet(PLAY_LEVEL_CHUNK_WITH_LIGHT)]
 pub struct CChunkData<'a> {
     pub chunk: &'a ChunkData,
+    pub compact_dimension: bool,
     pub biome_bits: u8,
     pub biomes: Option<&'a [i32]>,
     pub block_entities: &'a [ChunkBlockEntity],
@@ -60,6 +82,7 @@ pub struct CChunkData<'a> {
 impl<'a> CChunkData<'a> {
     pub fn new(chunk: &'a ChunkData) -> Self {
         Self {
+            compact_dimension: false,
             biome_bits: 7,
             chunk,
             biomes: None,
@@ -74,6 +97,7 @@ impl<'a> CChunkData<'a> {
         block_entities: &'a [ChunkBlockEntity],
     ) -> Self {
         Self {
+            compact_dimension: false,
             biome_bits: 7,
             chunk,
             biomes,
@@ -89,6 +113,7 @@ impl<'a> CChunkData<'a> {
         neighbors: ChunkLightNeighbors<'a>,
     ) -> Self {
         Self {
+            compact_dimension: false,
             biome_bits: 7,
             chunk,
             biomes,
@@ -190,12 +215,18 @@ impl ClientPacket for CChunkData<'_> {
         // Chunk Z
         write.write_i32_be(self.chunk.position.z)?;
 
-        pumpkin_nbt::serializer::to_bytes_unnamed(&self.chunk.heightmap, &mut write)
+        let sections = if self.compact_dimension {
+            4..20
+        } else {
+            0..SUBCHUNKS_COUNT
+        };
+        let heightmap = self.chunk.wire_heightmaps(sections.clone());
+        pumpkin_nbt::serializer::to_bytes_unnamed(&heightmap, &mut write)
             .map_err(|err| WritingError::Serde(err.to_string()))?;
 
         let mut data_buf = Vec::with_capacity(4096);
 
-        for section_idx in 0..SUBCHUNKS_COUNT {
+        for section_idx in sections {
             match self.chunk.blocks.subchunk(section_idx) {
                 SubchunkRef::Homogeneous(state) => {
                     let block_count = if state == 0 {
@@ -271,7 +302,18 @@ impl ClientPacket for CChunkData<'_> {
         write.write_slice(&data_buf)?;
 
         // Block entities
-        write.write_list(self.block_entities, |w, be| {
+        let visible;
+        let entities = if self.compact_dimension {
+            visible = self
+                .block_entities
+                .iter()
+                .filter(|be| (0..256).contains(&be.y))
+                .collect::<Vec<_>>();
+            visible
+        } else {
+            self.block_entities.iter().collect::<Vec<_>>()
+        };
+        write.write_list(&entities, |w, be| {
             let packed_xz = ((be.local_x & 0x0f) << 4) | (be.local_z & 0x0f);
             w.write_u8_be(packed_xz)?;
             w.write_i16_be(be.y)?;
@@ -285,15 +327,16 @@ impl ClientPacket for CChunkData<'_> {
                 .map_err(|err| WritingError::Serde(err.to_string()))
         })?;
 
-        let (
+        let CLightUpdate {
             sky_light_mask,
             block_light_mask,
             empty_sky_light_mask,
             empty_block_light_mask,
-            sky_sections,
-            block_sections,
-        ) = build_chunk_light_with_neighbors(self.chunk, self.neighbors);
-
+            sky_updates: sky_sections,
+            block_updates: block_sections,
+            ..
+        } = chunk_light_packet_with_neighbors(self.chunk, self.neighbors)
+            .for_dimension(self.compact_dimension);
         write.write_bitset(&sky_light_mask)?;
         write.write_bitset(&block_light_mask)?;
         write.write_bitset(&empty_sky_light_mask)?;

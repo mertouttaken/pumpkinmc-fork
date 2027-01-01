@@ -173,13 +173,7 @@ impl Registry {
         let registry_entries = SYNCED_REGISTRIES
             .dimension_type
             .iter()
-            .map(|(name, nbt)| {
-                // All worlds currently use the same 24-section wire layout and light masks.
-                let mut data = nbt.clone();
-                data.min_y = -64;
-                data.height = 384;
-                RegistryEntry::from_nbt(name, &data)
-            })
+            .map(|(name, nbt)| RegistryEntry::from_nbt(name, nbt))
             .collect();
         let dimension_type = Registry {
             registry_id: Identifier::vanilla("dimension_type"),

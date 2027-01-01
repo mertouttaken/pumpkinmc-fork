@@ -101,6 +101,7 @@ pub struct TickControl {
     pub tick_rate: f32,
     pub frozen: bool,
     pub step_ticks: i32,
+    pub sprint_ticks: i32,
 }
 
 impl Default for TickControl {
@@ -109,6 +110,7 @@ impl Default for TickControl {
             tick_rate: 20.0,
             frozen: false,
             step_ticks: 0,
+            sprint_ticks: 0,
         }
     }
 }
@@ -126,7 +128,7 @@ impl Ticker {
         );
         Self {
             tick_interval: Duration::from_secs_f64(1.0 / f64::from(tps))
-                .max(Duration::from_millis(1)),
+                .max(Duration::from_micros(100)),
         }
     }
 
@@ -144,27 +146,36 @@ impl Ticker {
         let started_at = Instant::now();
         let mut deadline = started_at;
         while !SHOULD_STOP.load(std::sync::atomic::Ordering::Relaxed) {
-            let rate = server
-                .tick_control
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .tick_rate;
+            let (rate, sprinting) = {
+                let ctl = server
+                    .tick_control
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (ctl.tick_rate, ctl.sprint_ticks > 0)
+            };
             if rate.is_finite() && rate > 0.0 {
                 self.tick_interval =
-                    Duration::from_secs_f64(1.0 / f64::from(rate)).max(Duration::from_millis(1));
+                    Duration::from_secs_f64(1.0 / f64::from(rate)).max(Duration::from_micros(100));
             }
-            if deadline > Instant::now() {
+            if !sprinting && deadline > Instant::now() {
                 sleep_until(deadline.into()).await;
                 continue;
             }
             let now = Instant::now();
-            deadline = self.next_deadline(deadline, now);
+            deadline = if sprinting {
+                now
+            } else {
+                self.next_deadline(deadline, now)
+            };
             let run_simulation = {
                 let mut ctl = server
                     .tick_control
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                if !ctl.frozen {
+                if ctl.sprint_ticks > 0 {
+                    ctl.sprint_ticks -= 1;
+                    true
+                } else if !ctl.frozen {
                     true
                 } else if ctl.step_ticks > 0 {
                     ctl.step_ticks -= 1;
@@ -175,6 +186,9 @@ impl Ticker {
             };
             if run_simulation {
                 server.tick().await;
+                if sprinting {
+                    tokio::task::yield_now().await;
+                }
             }
             let finished_at = Instant::now();
             let work = finished_at - now;

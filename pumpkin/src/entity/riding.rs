@@ -54,7 +54,7 @@ pub fn vehicle(n: &str) -> bool {
 fn cargo(n: &str) -> bool {
     n.contains("chest") || n == "hopper_minecart"
 }
-async fn sync_storage_viewers(server: &Server, world: &crate::world::World, storage: &Storage) {
+async fn sync_storage_viewers(_server: &Server, world: &crate::world::World, storage: &Storage) {
     let viewers: Vec<(u64, i32)> = {
         let views = world.open_containers.read().await;
         views

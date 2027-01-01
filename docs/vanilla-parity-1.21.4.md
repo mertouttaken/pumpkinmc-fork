@@ -2,7 +2,7 @@
 
 Target protocol 769 · branch `master` · source review baseline `69ef478cb`
 
-**Start at V01.** This is a roadmap. No phase has passed its acceptance gate yet. Existing implementations are candidates for reuse. Preserve working code and record the first observed difference before replacing it.
+See [V01–V20 implementation and pending comparisons](vanilla-progress-1.21.4.md). This is a roadmap. No phase has passed its acceptance gate yet. Existing implementations are candidates for reuse. Preserve working code and record the first observed difference before replacing it.
 
 ## Definition of done
 

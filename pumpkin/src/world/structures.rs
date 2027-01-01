@@ -18,12 +18,15 @@ pub(super) struct Queue {
     order: VecDeque<(Vector2<i32>, u64)>,
     tick: u64,
 }
+#[path = "structure_loot.rs"]
+mod overrides;
 fn loot(m: &StructureMarker) -> Vec<Option<ItemStack>> {
-    let mut seed = m.seed as u32;
-    let mut roll = |n: u32| {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 8) % n
-    };
+    if let Some(slots) = overrides::generate(m) {
+        return slots;
+    }
+    use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
+    let mut rng = LegacyRand::from_seed(m.seed as u64);
+    let mut roll = |n: u32| rng.next_bounded_i32(n as i32) as u32;
     if matches!(
         m.kind.as_str(),
         "weaponsmith" | "toolsmith" | "armorer" | "library" | "temple" | "cartographer" | "village"
@@ -302,6 +305,9 @@ impl World {
                     .get_block(p.chunk_and_chunk_relative_position().1.into());
                 let mut next = None;
                 match m.kind.as_str() {
+                    "dragon_ritual" if p == BlockPos::new(0, 65, 0) => {
+                        next = self.ritual_step(m.stage).await;
+                    }
                     "ender_dragon" | "end_crystal" => {
                         let kind = if m.kind == "ender_dragon" {
                             EntityType::ENDER_DRAGON
@@ -321,6 +327,41 @@ impl World {
                     }
                     "trial" if id == Some(Block::TRIAL_SPAWNER.default_state_id) => {
                         next = self.trial(p, point, &m).await;
+                    }
+                    "elytra_n" | "elytra_e" | "elytra_s" | "elytra_w"
+                        if id == Some(Block::AIR.default_state_id) =>
+                    {
+                        use pumpkin_world::block::BlockDirection as Face;
+                        let face = match m.kind.as_str() {
+                            "elytra_e" => Face::East,
+                            "elytra_s" => Face::South,
+                            "elytra_w" => Face::West,
+                            _ => Face::North,
+                        };
+                        let d = face.to_offset();
+                        let at = point
+                            .add_raw(0., 0.5, 0.)
+                            .sub(&d.to_f64().multiply(0.46875, 0.46875, 0.46875));
+                        if self
+                            .get_block_state(&p.offset(face.opposite().to_offset()))
+                            .await
+                            .is_ok_and(|s| !s.collision_shapes.is_empty())
+                        {
+                            let frame =
+                                crate::entity::mob::from_type(EntityType::ITEM_FRAME, at, self)
+                                    .await;
+                            frame
+                                .get_entity()
+                                .spawn_data
+                                .store(face as i32, std::sync::atomic::Ordering::Relaxed);
+                            if let Some(mob) = frame.mob() {
+                                mob.animal.lock().await.gear[0] =
+                                    Some(ItemStack::new(1, Item::ELYTRA));
+                            }
+                            if !self.spawn_entity(frame).await {
+                                next = Some(m.stage);
+                            }
+                        }
                     }
                     "minecart"
                         if id
@@ -404,12 +445,9 @@ impl World {
                     }
                 }
                 let mut data = chunk.write().await;
-                if let Some(i) = data
-                    .generation
-                    .markers
-                    .iter()
-                    .position(|v| (v.x, v.y, v.z, v.stage) == (m.x, m.y, m.z, m.stage))
-                {
+                if let Some(i) = data.generation.markers.iter().position(|v| {
+                    (v.x, v.y, v.z, v.stage) == (m.x, m.y, m.z, m.stage) && v.kind == m.kind
+                }) {
                     if let Some(stage) = next {
                         data.generation.markers[i].stage = stage;
                         if stage != m.stage {
@@ -518,9 +556,10 @@ impl World {
         if players.is_empty() {
             return Some(m.stage);
         }
+        let participants = players.len().min(16);
         let mut ominous = m.stage < 0;
         let stage = if ominous { -(m.stage + 1) } else { m.stage };
-        if stage == 0 {
+        if !ominous {
             for player in players {
                 if player.living_entity.has_effect(TrialOmen).await {
                     ominous = true;
@@ -554,19 +593,20 @@ impl World {
             return Some(encode(stage));
         }
         if stage == 3 {
-            crate::block::drop_stack(
-                self,
-                &p.up(),
-                ItemStack::new(
-                    1,
+            for _ in 0..participants {
+                let item = if rand::random::<bool>() {
                     if ominous {
                         Item::OMINOUS_TRIAL_KEY
                     } else {
                         Item::TRIAL_KEY
-                    },
-                ),
-            )
-            .await;
+                    }
+                } else if ominous {
+                    Item::GOLDEN_CARROT
+                } else {
+                    Item::BAKED_POTATO
+                };
+                crate::block::drop_stack(self, &p.up(), ItemStack::new(1, item)).await;
+            }
             return Some(1803);
         }
         let kind = match stage {
@@ -576,13 +616,22 @@ impl World {
             _ => EntityType::SKELETON,
         };
         let mut spawned = false;
-        for &dx in if ominous {
-            &[-3., 3., -1., 1.][..]
-        } else {
-            &[-3., 3.][..]
-        } {
+        let count = (if ominous { 4 } else { 2 }) + participants - 1;
+        for &(dx, dz) in [
+            (-3., 2.),
+            (3., 2.),
+            (-1., 2.),
+            (1., 2.),
+            (-3., -2.),
+            (3., -2.),
+            (-1., -2.),
+            (1., -2.),
+        ]
+        .iter()
+        .take(count)
+        {
             spawned |= self
-                .spawn_checked_mob(kind, point.add_raw(dx, 0., 2.), MobSource::Structure)
+                .spawn_checked_mob(kind, point.add_raw(dx, 0., dz), MobSource::Structure)
                 .await;
         }
         Some(encode(stage + i32::from(spawned)))

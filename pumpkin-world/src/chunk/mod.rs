@@ -417,11 +417,62 @@ impl ChunkData {
         self.blocks.set_block_no_heightmap_update(position, block);
     }
 
-    #[expect(dead_code)]
-    fn calculate_heightmap(&self) -> ChunkHeightmaps {
-        // figure out how LongArray is formatted
-        // figure out how to find out if block is motion blocking
-        todo!()
+    /// Rebuild the two client height maps from the transmitted section range.
+    /// Storage uses a -64 base even for dimensions starting at zero.
+    pub fn wire_heightmaps(&self, sections: std::ops::Range<usize>) -> ChunkHeightmaps {
+        use crate::block::registry::{collision_shapes, get_state_by_state_id};
+        let mut out = ChunkHeightmaps::default();
+        let mut top = [-65; 256];
+        let mut done = [false; 256];
+        let mut left = 256;
+        for section in sections.clone().rev() {
+            let part = self.blocks.subchunk(section);
+            if matches!(&part, SubchunkRef::Homogeneous(0)) {
+                continue;
+            }
+            for col in 0..256 {
+                if done[col] {
+                    continue;
+                }
+                for y in (0..16).rev() {
+                    let id = match &part {
+                        SubchunkRef::Homogeneous(id) => *id,
+                        SubchunkRef::Heterogeneous(data) => data[y * 256 + col],
+                    };
+                    if id == 0 {
+                        continue;
+                    }
+                    let Some(state) = get_state_by_state_id(id) else {
+                        continue;
+                    };
+                    if state.air {
+                        continue;
+                    }
+                    let h = ((section - sections.start) * 16 + y) as i32 - 64;
+                    if top[col] == -65 {
+                        top[col] = h
+                    }
+                    if state.is_solid
+                        || state.is_liquid
+                        || !collision_shapes(id).unwrap_or_default().is_empty()
+                    {
+                        out.set_column(col, top[col], h);
+                        done[col] = true;
+                        left -= 1;
+                        break;
+                    }
+                }
+            }
+            if left == 0 {
+                break;
+            }
+        }
+        for i in 0..256 {
+            if !done[i] {
+                out.set_column(i, top[i], -65);
+            }
+        }
+        out
     }
 }
 #[derive(Error, Debug)]

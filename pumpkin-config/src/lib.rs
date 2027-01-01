@@ -133,6 +133,11 @@ pub struct BasicConfiguration {
     pub seed: String,
     /// Enable Terraform-inspired terrain and structures for newly generated Overworld chunks.
     pub terraform_generation: bool,
+    /// Use the stock density surface with the structure and decoration passes.
+    /// Removes custom relief, camps and catacombs without rewriting existing settings.
+    pub vanilla_terrain_profile: bool,
+    /// Ordered directory packs under world/datapacks for supported generation overrides.
+    pub generation_packs: Vec<String>,
     /// Individual Terraform passes or structures to skip in newly generated chunks.
     #[serde(default)]
     pub terraform_disabled_features: Vec<String>,
@@ -181,6 +186,8 @@ impl Default for BasicConfiguration {
             server_address: SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 25565),
             seed: "".to_string(),
             terraform_generation: false,
+            vanilla_terrain_profile: false,
+            generation_packs: Vec::new(),
             terraform_disabled_features: Vec::new(),
             terraform_catacombs: false,
             max_players: 100000,

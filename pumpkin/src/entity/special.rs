@@ -239,9 +239,9 @@ impl Player {
             return;
         }
         let crystal = mob::from_type(T::END_CRYSTAL, at.up().to_f64(), &w).await;
-        if (!crystal_space_clear(&w, at).await || !w.spawn_entity(crystal).await)
-            && self.gamemode.load() != GameMode::Creative
-        {
+        if crystal_space_clear(&w, at).await && w.spawn_entity(crystal).await {
+            w.check_dragon_ritual(at).await;
+        } else if self.gamemode.load() != GameMode::Creative {
             self.return_stack(ItemStack {
                 item_count: 1,
                 ..s.clone()

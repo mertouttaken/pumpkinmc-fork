@@ -367,7 +367,7 @@ impl Player {
         }
         true
     }
-    pub(super) async fn place_recipe(&self, server: &Server, id: i32, all: bool) {
+    pub(super) async fn place_recipe(&self, _server: &Server, id: i32, all: bool) {
         let Some(recipe) = BOOK.get(&id) else {
             return;
         };

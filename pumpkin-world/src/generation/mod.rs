@@ -32,7 +32,9 @@ pub use seed::Seed;
 use generator::GeneratorInit;
 
 pub(crate) fn configured_generator(seed: Seed) -> Box<dyn WorldGenerator> {
-    if pumpkin_config::BASIC_CONFIG.terraform_generation {
+    if pumpkin_config::BASIC_CONFIG.terraform_generation
+        || pumpkin_config::BASIC_CONFIG.vanilla_terrain_profile
+    {
         log::info!("Terraform terrain and structures enabled for new chunks");
         Box::new(VanillaGenerator::with_terraform(seed))
     } else {

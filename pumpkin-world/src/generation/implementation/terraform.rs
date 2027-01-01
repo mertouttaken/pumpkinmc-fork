@@ -8,6 +8,11 @@ mod minerals;
 pub(crate) mod structures;
 mod woodland;
 fn enabled(key: &str) -> bool {
+    if pumpkin_config::BASIC_CONFIG.vanilla_terrain_profile
+        && matches!(key, "camp" | "landscape" | "catacombs" | "caves")
+    {
+        return false;
+    }
     !pumpkin_config::BASIC_CONFIG
         .terraform_disabled_features
         .iter()

@@ -85,7 +85,7 @@ fn take_one(slot: &mut Option<ItemStack>) {
 }
 
 impl World {
-    pub async fn tick_brewing(&self, server: &Server) {
+    pub async fn tick_brewing(&self, _server: &Server) {
         let stands: Vec<_> = {
             let all = self.open_containers.read().await;
             all.brewing_stands()

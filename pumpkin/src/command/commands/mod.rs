@@ -42,6 +42,7 @@ mod stopsound;
 mod summon;
 mod team;
 mod teleport;
+mod tick;
 mod time;
 mod timings;
 mod title;
@@ -89,6 +90,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(difficulty::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(gamerule::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(timings::init_command_tree(), PermissionLvl::Two);
+    dispatcher.register(tick::tree(), PermissionLvl::Three);
     // Three
     dispatcher.register(whitelist::tree(), PermissionLvl::Three);
     dispatcher.register(packetguard::tree(), PermissionLvl::Three);

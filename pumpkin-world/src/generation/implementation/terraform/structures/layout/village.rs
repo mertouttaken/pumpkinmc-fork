@@ -98,6 +98,9 @@ enum Lot {
 }
 use Lot::*;
 impl Brush<'_> {
+    fn abandoned(&self) -> bool {
+        self.s.seed.rem_euclid(50) == 0
+    }
     pub(super) fn village(&mut self) {
         let k = self.s.style.materials();
         let mut rng = random(self.s.seed as u32 as u64, 90301, self.s.x, self.s.z);
@@ -180,7 +183,9 @@ impl Brush<'_> {
         self.fill([-2, 4, -2], [2, 4, 2], k.roof.clone());
         self.set(0, 3, 0, Block::CHAIN);
         self.set(3, 1, 0, Block::BELL);
-        self.mark(-3, 1, 0, "iron_golem");
+        if !self.abandoned() {
+            self.mark(-3, 1, 0, "iron_golem");
+        }
         self.mark(2, 1, 2, "cat");
         for x in [-15, 15] {
             for d in [-1, 1] {
@@ -220,7 +225,16 @@ impl Brush<'_> {
             }
         }
         self.set(x + 1, 1, z - 4 * d, Block::COMPOSTER);
-        self.mark(x, 1, z - 4 * d, "villager");
+        self.mark(
+            x,
+            1,
+            z - 4 * d,
+            if self.abandoned() {
+                "zombie_villager"
+            } else {
+                "villager"
+            },
+        );
     }
     fn pen(&mut self, x: i32, z: i32, d: i32) {
         self.platform(x, z, 5, 4, Block::GRASS_BLOCK);
@@ -365,22 +379,28 @@ impl Brush<'_> {
             }
             self.fill([x - w + 1, h, z], [x + w - 1, h, z], k.beam.clone());
         }
-        for (part, y) in [("lower", 1), ("upper", 2)] {
-            let id = k.door.with_property_values(
-                k.door.default_state_id,
-                &[
-                    ("half", part),
-                    ("facing", face),
-                    ("hinge", if variant == 0 { "left" } else { "right" }),
-                    ("open", "false"),
-                    ("powered", "false"),
-                ],
-            );
-            if let Some(id) = id {
-                self.id(x, y, z - d * r, id);
+        if self.abandoned() {
+            self.clear([x, 1, z - d * r], [x, 2, z - d * r]);
+            self.set(x + w - 1, h - 1, z, Block::COBWEB);
+            self.set(x - w + 1, h - 1, z - d * (r - 1), Block::COBWEB);
+        } else {
+            for (part, y) in [("lower", 1), ("upper", 2)] {
+                let id = k.door.with_property_values(
+                    k.door.default_state_id,
+                    &[
+                        ("half", part),
+                        ("facing", face),
+                        ("hinge", if variant == 0 { "left" } else { "right" }),
+                        ("open", "false"),
+                        ("powered", "false"),
+                    ],
+                );
+                if let Some(id) = id {
+                    self.id(x, y, z - d * r, id);
+                }
             }
+            self.lamp(x, if lot == Church { 3 } else { h - 1 }, z);
         }
-        self.lamp(x, if lot == Church { 3 } else { h - 1 }, z);
         let bed = match variant {
             0 => Block::WHITE_BED,
             1 => Block::YELLOW_BED,
@@ -468,7 +488,16 @@ impl Brush<'_> {
             }
         }
         // Keep the workstation within the existing villager job search radius.
-        self.mark(x + 1, 1, z - d, "villager");
+        self.mark(
+            x + 1,
+            1,
+            z - d,
+            if self.abandoned() {
+                "zombie_villager"
+            } else {
+                "villager"
+            },
+        );
         let kind = match lot {
             Forge => "weaponsmith",
             Armory => "armorer",

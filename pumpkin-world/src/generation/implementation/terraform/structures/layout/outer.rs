@@ -80,7 +80,14 @@ impl Brush<'_> {
                     self.clear([27, 19, -6], [31, 20, 6]);
                     self.fill([29, 19, 0], [29, 29, 0], Block::PURPUR_PILLAR);
                     self.fill([26, 27, 0], [32, 27, 0], Block::PURPUR_BLOCK);
-                    self.chest(29, 19, 4, 0, "end_ship");
+                    self.chest(28, 19, 4, 0, "end_city");
+                    self.chest(30, 19, 4, 0, "end_city");
+                    self.mark(
+                        29,
+                        20,
+                        5,
+                        ["elytra_n", "elytra_e", "elytra_s", "elytra_w"][self.s.turn as usize],
+                    );
                     self.mark(28, 19, -4, "shulker");
                     self.facing(29, 21, -7, Block::DRAGON_WALL_HEAD, 0);
                 }

@@ -1,29 +1,78 @@
 //! Seeded connector expansion for local procedural pieces.
 use super::*;
-// Snap room sockets on a nine-block grid. Plan before clipping to chunks.
+// Each rotated piece has a named input, weighted selection and ordered outputs.
+// All footprints are a single cell. A terminal piece closes exhausted branches.
+#[derive(Clone, Copy)]
+struct Piece {
+    input: &'static str,
+    weight: i32,
+    outputs: &'static [(i32, i32)],
+}
+const CROSS: &[(i32, i32)] = &[(1, 0), (-1, 0), (0, 1), (0, -1)];
+const POOL: [Piece; 4] = [
+    Piece {
+        input: "room",
+        weight: 6,
+        outputs: CROSS,
+    },
+    Piece {
+        input: "room",
+        weight: 3,
+        outputs: &[(1, 0), (0, 1)],
+    },
+    Piece {
+        input: "room",
+        weight: 3,
+        outputs: &[(1, 0)],
+    },
+    Piece {
+        input: "terminal",
+        weight: 1,
+        outputs: &[],
+    },
+];
+fn select(rng: &mut LegacyRand, name: &str) -> Piece {
+    let weights = POOL
+        .iter()
+        .filter(|v| v.input == name)
+        .map(|v| v.weight)
+        .sum::<i32>();
+    if weights == 0 {
+        return POOL[3];
+    }
+    let mut roll = rng.next_bounded_i32(weights);
+    for piece in POOL {
+        if piece.input == name {
+            roll -= piece.weight;
+            if roll < 0 {
+                return piece;
+            }
+        }
+    }
+    POOL[3]
+}
 pub(super) fn pieces(seed: i32) -> Vec<(i32, i32, i32, i32)> {
     let mut rng = LegacyRand::from_seed(seed as u64);
     let mut plan = vec![(0, 0, 0, 0)];
-    let mut i = 0;
-    while i < plan.len() && plan.len() < 19 {
-        let (x, z, _, _) = plan[i];
-        i += 1;
-        for (dx, dz) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+    let mut pending = std::collections::VecDeque::from([(0, 0, 1, 0, 0, POOL[0])]);
+    while let Some((x, z, fx, fz, depth, piece)) = pending.pop_front() {
+        for &(forward, right) in piece.outputs {
+            let (dx, dz): (i32, i32) = (forward * fx - right * fz, forward * fz + right * fx);
             let (a, b) = (x + dx, z + dz);
             if a.abs() > 2
-                || plan.len() >= 19
                 || b.abs() > 2
+                || plan.len() >= 19
                 || plan.iter().any(|&(u, v, _, _)| u == a && v == b)
-                || (i > 1 && rng.next_bounded_i32(5) == 0)
             {
                 continue;
             }
+            let child = select(&mut rng, if depth >= 3 { "terminal" } else { "room" });
             plan.push((a, b, dx, dz));
+            pending.push_back((a, b, dx, dz, depth + 1, child));
         }
     }
     plan
 }
-
 #[derive(Clone, Copy)]
 pub(super) struct Plot {
     pub x: i32,

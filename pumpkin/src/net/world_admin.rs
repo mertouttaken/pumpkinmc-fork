@@ -531,7 +531,15 @@ impl World {
             .chunk_biomes
             .insert(chunk_pos, sections);
         self.invalidate_chunk_cache(chunk_pos);
-        let entry = ChunkBiomeEntry::from_subchunk_biomes(chunk_pos.x, chunk_pos.z, &sections);
+        let entry = ChunkBiomeEntry::from_subchunk_biomes(
+            chunk_pos.x,
+            chunk_pos.z,
+            if self.compact_dimension() {
+                &sections[4..20]
+            } else {
+                &sections[..]
+            },
+        );
         self.broadcast_packet_all(&CChunksBiomes { chunks: &[entry] })
             .await;
     }
@@ -580,6 +588,7 @@ impl World {
             let guards = self.light_neighborhood(chunk_pos, &chunk_arc).read().await;
             let (center, neighbors) = guards.parts();
             pumpkin_protocol::client::play::chunk_light_packet_with_neighbors(center, neighbors)
+                .for_dimension(self.compact_dimension())
         };
         let mut buf = Vec::with_capacity(2048);
         if let Err(err) = pumpkin_protocol::ClientPacket::write(&packet, &mut buf) {

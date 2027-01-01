@@ -1156,7 +1156,10 @@ impl Player {
         }
     }
 
-    pub async fn send_whole_container_change(&self, server: &Server) -> Result<(), InventoryError> {
+    pub async fn send_whole_container_change(
+        &self,
+        _server: &Server,
+    ) -> Result<(), InventoryError> {
         let Some(id) = self.open_container.load() else {
             return Ok(());
         };

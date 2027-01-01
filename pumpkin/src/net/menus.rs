@@ -136,7 +136,7 @@ impl Player {
                 .await;
         }
     }
-    pub(crate) async fn menu_in_reach(&self, server: &Server) -> bool {
+    pub(crate) async fn menu_in_reach(&self, _server: &Server) -> bool {
         let Some(key) = self.open_container.load() else {
             return true;
         };

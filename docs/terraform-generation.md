@@ -63,10 +63,10 @@ Before the first player connects, a world without level metadata searches its st
 2. Variant searches filter candidates for `shipwreck_beached`, `ocean_ruin_warm`, `ocean_ruin_cold`, `mineshaft_mesa`, village styles and biome-specific ruined portals. Mesa mine supports use dark oak.
 3. The mansion and buried ruins share seeded room growth. Rooms attach at cardinal sockets and reserve a grid cell. The child keeps its parent direction so doorways can cross chunk boundaries. Village roads grow toward occupied weighted sockets. Each plot reserves its roof envelope and faces a road. Java template pools and general data pack Jigsaw processors are not implemented.
 4. Ignite an empty obsidian frame with flint and steel. Nether travel scales the horizontal coordinates by eight. A player remembers the last counterpart. The return link survives a reconnect. If the search finds no supported landing, a portal can form on a ledge in a verified empty volume. Nether searches include `fortress`, `bastion_remnant`, `nether_fossil` and `ruined_portal_nether`.
-5. With `allow_end` enabled, complete a stronghold portal and enter the End on an obsidian platform. The central island has crystal towers and a dragon marker. Dragon death creates an exit, an egg and a gateway pair. Use `/locate structure end_city` in the End. Some cities include ships with elytra in a chest.
+5. With `allow_end` enabled, complete a stronghold portal and enter the End on an obsidian platform. The central island has crystal towers and a dragon marker. Dragon death creates an exit, an egg and a gateway pair. Use `/locate structure end_city` in the End. New ships place elytra in a frame. Existing ships retain their previous loot.
 6. Test both vault types with separate players and check the cooldown after a restart. The encounter uses a simplified wave controller. Ominous projectiles, full equipment distribution and exact reward probabilities remain open.
 
-The server loads the Nether under `world/DIM-1` and the End under `world/DIM1`, relative to the configured level directory. Back up the entire level together. Each dimension has its own storage, entity, map, device and checkpoint files. Player profiles retain their dimension and last portal. The server advertises a shared 24-section chunk height for all dimensions. The terrain functions, portal pairing, End fight, room geometry, loot and spawn rules are approximations. Vanilla seed parity, the dragon resurrection ritual, a full portal index, jungle lever puzzle and exact Java biome noise remain open. Only the server owner performs in-game verification.
+The server loads the Nether under `world/DIM-1` and the End under `world/DIM1`, relative to the configured level directory. Back up the entire level together. Each dimension has its own storage, entity, map, device and checkpoint files. Player profiles retain their dimension and last portal. Storage uses 24 sections internally. On the wire, the Overworld uses 24 sections starting at Y=-64 and the Nether and End use the 16 sections starting at Y=0. The terrain functions, portal pairing, End fight, room geometry, loot and spawn rules are approximations. Vanilla seed parity, full tower reconstruction during the four-crystal ritual, a full portal index, jungle lever puzzle and exact Java biome noise remain open. Only the server owner performs in-game verification.
 
 ## Owner verification pending
 
@@ -75,3 +75,21 @@ On a disposable world compare positive and negative coordinates, revisit a gener
 See [upstream revision, license and changes](../THIRD_PARTY/TerraformGenerator/README.md).
 
 Check rotated rooms across chunk boundaries, chest and legacy barrel persistence, village doors and beds, trial progress on reconnect, operator searches and old biome overrides.
+
+## Optional generation settings
+
+In the basic configuration, the following values preserve existing defaults.
+
+```toml
+vanilla_terrain_profile = false
+generation_packs = []
+```
+
+Setting `vanilla_terrain_profile = true` selects the terrain pass with Pumpkin base terrain, skips custom landscape, caves, camp and catacombs, and selects the alternate mineral distribution. Other decoration and structure rules still apply. Existing chunks stay intact. Keep the same settings for the life of a level to avoid seams.
+
+For a local pack named `example`, use `generation_packs = ["example"]`. Supported inputs include these paths relative to the level.
+
+- `datapacks/example/data/minecraft/worldgen/structure_set/villages.json` overrides placement spacing, separation and salt for the local village generator. Only mapped random-spread sets are read. Invalid placement settings discard the placement overrides together.
+- `datapacks/example/data/minecraft/loot_table/chests/simple_dungeon.json` is an example of the directory layout. Consult `TABLES` in [structure_loot.rs](../pumpkin/src/world/structure_loot.rs) for accepted paths. Only supported pools, item and empty entries, weights, uniform or constant rolls and simple set-count functions are read. Unsupported tables fall back to local generation.
+
+Pack directories are processed in configuration order. Later overrides take priority. Each subsystem caches its configuration on first use. Restart after edits. This loader does not handle archives, custom namespaces, registry reload or arbitrary pack content. See the [phase notes](vanilla-progress-1.21.4.md).

@@ -22,6 +22,53 @@ impl World {
     async fn is(&self, p: BlockPos, b: Block) -> bool {
         self.get_block(&p).await.is_ok_and(|v| v.id == b.id)
     }
+    pub(super) async fn validate_portal(self: &Arc<Self>, p: BlockPos) {
+        let Ok(id) = self.get_block_state_id(&p).await else {
+            return;
+        };
+        if Block::from_state_id(id).is_none_or(|b| b.id != Block::NETHER_PORTAL.id) {
+            return;
+        }
+        let (x, z) = if Block::NETHER_PORTAL.property_value(id, "axis") == Some("z") {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        let mut frontier = vec![p];
+        let mut cells = std::collections::HashSet::new();
+        let mut valid = true;
+        while let Some(cell) = frontier.pop() {
+            if !cells.insert(cell) || cells.len() > 441 {
+                continue;
+            }
+            for neighbor in [
+                shift(cell, x, 0, z),
+                shift(cell, -x, 0, -z),
+                cell.up(),
+                cell.down(),
+            ] {
+                if cells.contains(&neighbor) {
+                    continue;
+                }
+                match self.get_block_state_id(&neighbor).await {
+                    Ok(v) if v == id => frontier.push(neighbor),
+                    Ok(v) if v == Block::OBSIDIAN.default_state_id => {}
+                    _ => valid = false,
+                }
+            }
+        }
+        if !valid {
+            for at in cells {
+                self.replace_block_state(
+                    &at,
+                    id,
+                    Block::AIR.default_state_id,
+                    BlockFlags::NOTIFY_LISTENERS,
+                )
+                .await;
+            }
+        }
+    }
     pub(crate) async fn light_portal(self: &Arc<Self>, p: BlockPos) -> bool {
         if matches!(self.dimension_type, D::TheEnd) || !self.is(p, Block::AIR).await {
             return false;
@@ -152,18 +199,135 @@ impl World {
         }
         true
     }
+    // Persist the countdown in the fountain chunk so an unload pauses the ritual.
+    pub(crate) async fn check_dragon_ritual(self: &Arc<Self>, at: BlockPos) {
+        if !matches!(self.dimension_type, D::TheEnd)
+            || at.0.y != 65
+            || !matches!((at.0.x, at.0.z), (0, 3) | (0, -3) | (3, 0) | (-3, 0))
+        {
+            return;
+        }
+        let p = BlockPos::new(0, 65, 0);
+        if !self.is(shift(p, 1, 1, 0), Block::END_PORTAL).await {
+            return;
+        }
+        let Ok(chunk) = self.get_chunk(&p).await else {
+            return;
+        };
+        let mut data = chunk.write().await;
+        if data
+            .generation
+            .markers
+            .iter()
+            .any(|m| m.kind == "dragon_ritual")
+        {
+            return;
+        }
+        data.generation
+            .markers
+            .push(pumpkin_world::chunk::StructureMarker {
+                x: 0,
+                y: 65,
+                z: 0,
+                stage: 0,
+                kind: "dragon_ritual".into(),
+                rewarded: vec![],
+                seed: 0,
+            });
+        data.dirty = true;
+        drop(data);
+        self.queue_structures(p.chunk_and_chunk_relative_position().0);
+    }
+    pub(super) async fn ritual_step(self: &Arc<Self>, stage: i32) -> Option<i32> {
+        use pumpkin_data::entity::EntityType as T;
+        if !matches!(self.dimension_type, D::TheEnd) || !(0..=14).contains(&stage) {
+            return None;
+        }
+        let crystals = {
+            let mobs = self.entities.read().await;
+            if mobs.of_type(T::ENDER_DRAGON).next().is_some() {
+                return None;
+            }
+            mobs.of_type(T::END_CRYSTAL).cloned().collect::<Vec<_>>()
+        };
+        let ring = [(0, 3), (0, -3), (3, 0), (-3, 0)];
+        let mut ready = Vec::new();
+        for (x, z) in ring {
+            let Some(crystal) = crystals
+                .iter()
+                .find(|mob| mob.get_entity().block_pos.load() == BlockPos::new(x, 66, z))
+            else {
+                if stage != 0 {
+                    self.exit_surface(true).await;
+                }
+                return None;
+            };
+            ready.push(crystal.clone());
+        }
+        if stage == 0 {
+            self.exit_surface(false).await;
+        }
+        if (3..13).contains(&stage) {
+            let i = stage - 3;
+            let angle = f64::from(i) * std::f64::consts::TAU / 10.;
+            let x = (42. * angle.cos()).round() as i32;
+            let z = (42. * angle.sin()).round() as i32;
+            let y = 77 + i * 3;
+            let at = BlockPos::new(x, y, z);
+            self.put(at, Block::BEDROCK.default_state_id).await;
+            if !crystals
+                .iter()
+                .any(|c| c.get_entity().block_pos.load() == at.up())
+            {
+                let entity = crate::entity::mob::from_type(
+                    T::END_CRYSTAL,
+                    at.up().to_f64().add_raw(0.5, 0., 0.5),
+                    self,
+                )
+                .await;
+                if !self.spawn_entity(entity).await {
+                    return Some(stage);
+                }
+            }
+        }
+        if stage < 14 {
+            return Some(stage + 1);
+        }
+        let dragon =
+            crate::entity::mob::from_type(T::ENDER_DRAGON, Vector3::new(0.5, 89., 0.5), self).await;
+        dragon.get_entity().persistent.store(true, Relaxed);
+        if !self.spawn_entity(dragon).await {
+            return Some(stage);
+        }
+        for crystal in ready {
+            self.remove_entity(crystal.get_entity()).await;
+        }
+        None
+    }
+    async fn exit_surface(self: &Arc<Self>, enabled: bool) {
+        for x in -2..=2 {
+            for z in -2..=2 {
+                if x * x + z * z <= 5 && (x != 0 || z != 0) {
+                    self.put(
+                        BlockPos::new(x, 66, z),
+                        if enabled {
+                            Block::END_PORTAL
+                        } else {
+                            Block::AIR
+                        }
+                        .default_state_id,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
     pub(crate) async fn dragon_exit(self: &Arc<Self>) {
         if !matches!(self.dimension_type, D::TheEnd) {
             return;
         }
-        for x in -2..=2 {
-            for z in -2..=2 {
-                if x * x + z * z <= 5 && (x != 0 || z != 0) {
-                    self.put(BlockPos::new(x, 66, z), Block::END_PORTAL.default_state_id)
-                        .await;
-                }
-            }
-        }
+        self.exit_surface(true).await;
+        let first = !self.is(BlockPos::new(88, 76, 0), Block::END_GATEWAY).await;
         for (x, y) in [(88, 76), (1168, 86)] {
             for u in -2..=2 {
                 for z in -2..=2 {
@@ -179,8 +343,10 @@ impl World {
             self.put(BlockPos::new(x, y + 2, 0), Block::BEDROCK.default_state_id)
                 .await;
         }
-        self.put(BlockPos::new(0, 69, 0), Block::DRAGON_EGG.default_state_id)
-            .await;
+        if first {
+            self.put(BlockPos::new(0, 69, 0), Block::DRAGON_EGG.default_state_id)
+                .await;
+        }
     }
     async fn landing(self: &Arc<Self>, origin: BlockPos) -> Option<BlockPos> {
         for r in [0, 4, 8, 12, 16] {
