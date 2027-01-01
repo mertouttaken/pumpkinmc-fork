@@ -22,10 +22,15 @@ pub struct OpenContainer {
     container: Arc<Mutex<Box<dyn Container>>>,
     location: Option<BlockPos>,
     block: Option<Block>,
+    entity_uuid: Option<[u8; 16]>,
 }
 
 impl OpenContainer {
-    pub fn vehicle(id: i32, container: Arc<Mutex<Box<dyn Container>>>) -> Self {
+    pub fn vehicle(
+        id: i32,
+        container: Arc<Mutex<Box<dyn Container>>>,
+        entity_uuid: [u8; 16],
+    ) -> Self {
         Self {
             second: None,
             brew: Default::default(),
@@ -33,6 +38,7 @@ impl OpenContainer {
             container,
             location: None,
             block: None,
+            entity_uuid: Some(entity_uuid),
         }
     }
     pub fn personal(
@@ -48,6 +54,7 @@ impl OpenContainer {
             container,
             location: Some(location),
             block: Some(block),
+            entity_uuid: None,
         }
     }
 
@@ -59,6 +66,7 @@ impl OpenContainer {
             container: Arc::new(Mutex::new(Box::new(container))),
             location: Some(location),
             block: Some(block),
+            entity_uuid: None,
         }
     }
 
@@ -116,6 +124,7 @@ impl OpenContainer {
             container: Arc::new(Mutex::new(Box::new(C::default()))),
             location,
             block,
+            entity_uuid: None,
         }
     }
 
@@ -153,6 +162,10 @@ impl OpenContainer {
 
     pub fn get_block(&self) -> Option<Block> {
         self.block.clone()
+    }
+
+    pub fn get_entity_uuid(&self) -> Option<[u8; 16]> {
+        self.entity_uuid
     }
 }
 #[derive(Default)]
@@ -310,6 +323,9 @@ impl Container for Furnace {
     fn window_name(&self) -> &'static str {
         "Furnace"
     }
+    fn slot_accepts(&self, slot: usize, _stack: &ItemStack) -> bool {
+        slot < 2
+    }
     fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
         Box::new([&mut self.cook, &mut self.fuel, &mut self.output])
     }
@@ -344,8 +360,116 @@ macro_rules! menu {
     };
 }
 menu!(Dispenser, Generic3x3, 9);
-menu!(BrewingStand, BrewingStand, 5);
-menu!(Enchanting, Enchantment, 2);
+
+pub struct BrewingStand([Option<ItemStack>; 5]);
+
+impl Default for BrewingStand {
+    fn default() -> Self {
+        Self([const { None }; 5])
+    }
+}
+
+impl Container for BrewingStand {
+    fn window_type(&self) -> &'static WindowType {
+        &WindowType::BrewingStand
+    }
+
+    fn window_name(&self) -> &'static str {
+        "BrewingStand"
+    }
+
+    fn slot_accepts(&self, slot: usize, stack: &ItemStack) -> bool {
+        match slot {
+            0..=2 => matches!(
+                stack.item.registry_key,
+                "potion" | "splash_potion" | "lingering_potion" | "glass_bottle"
+            ),
+            3 => matches!(
+                stack.item.registry_key,
+                "nether_wart"
+                    | "glowstone_dust"
+                    | "fermented_spider_eye"
+                    | "redstone"
+                    | "sugar"
+                    | "glistering_melon_slice"
+                    | "spider_eye"
+                    | "magma_cream"
+                    | "blaze_powder"
+                    | "ghast_tear"
+                    | "rabbit_foot"
+                    | "golden_carrot"
+                    | "turtle_helmet"
+                    | "pufferfish"
+                    | "phantom_membrane"
+                    | "breeze_rod"
+                    | "cobweb"
+                    | "slime_block"
+                    | "stone"
+                    | "gunpowder"
+                    | "dragon_breath"
+            ),
+            4 => stack.item.registry_key == "blaze_powder",
+            _ => false,
+        }
+    }
+
+    fn slot_max_stack(&self, slot: usize, stack: &ItemStack) -> u8 {
+        match slot {
+            0..=2 => 1,
+            _ => stack.item.components.max_stack_size,
+        }
+    }
+
+    fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
+        self.0.iter_mut().collect()
+    }
+
+    fn all_slots_ref(&self) -> Box<[Option<&ItemStack>]> {
+        self.0.iter().map(Option::as_ref).collect()
+    }
+}
+
+pub struct Enchanting([Option<ItemStack>; 2]);
+
+impl Default for Enchanting {
+    fn default() -> Self {
+        Self([const { None }; 2])
+    }
+}
+
+impl Container for Enchanting {
+    fn window_type(&self) -> &'static WindowType {
+        &WindowType::Enchantment
+    }
+
+    fn window_name(&self) -> &'static str {
+        "Enchanting"
+    }
+
+    fn slot_accepts(&self, slot: usize, stack: &ItemStack) -> bool {
+        match slot {
+            0 => true,
+            1 => stack.item.registry_key == "lapis_lazuli",
+            _ => false,
+        }
+    }
+
+    fn slot_max_stack(&self, slot: usize, stack: &ItemStack) -> u8 {
+        match slot {
+            0 => 1,
+            _ => stack.item.components.max_stack_size,
+        }
+    }
+
+    fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
+        self.0.iter_mut().collect()
+    }
+
+    fn all_slots_ref(&self) -> Box<[Option<&ItemStack>]> {
+        self.0.iter().map(Option::as_ref).collect()
+    }
+}
+
 menu!(Beacon, Beacon, 1);
 menu!(Anvil, Anvil, 3);
 menu!(Grindstone, Grindstone, 3);
@@ -364,6 +488,9 @@ impl Container for Crafter {
     }
     fn window_name(&self) -> &'static str {
         "Crafter"
+    }
+    fn slot_accepts(&self, slot: usize, _stack: &ItemStack) -> bool {
+        slot < 9 && (self.disabled & (1 << slot)) == 0
     }
     fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
         self.slots.iter_mut().collect()
@@ -423,6 +550,25 @@ impl Container for HorseMenu {
     }
     fn window_name(&self) -> &'static str {
         "Horse"
+    }
+    fn slot_accepts(&self, slot: usize, stack: &ItemStack) -> bool {
+        match slot {
+            0 => !self.llama && stack.item.registry_key == "saddle",
+            1 => {
+                if self.llama {
+                    stack.item.registry_key.ends_with("_carpet")
+                } else {
+                    self.armor && stack.item.registry_key.ends_with("_horse_armor")
+                }
+            }
+            _ => slot < self.slots.len(),
+        }
+    }
+    fn slot_max_stack(&self, slot: usize, stack: &ItemStack) -> u8 {
+        match slot {
+            0 | 1 => 1,
+            _ => stack.item.components.max_stack_size,
+        }
     }
     fn all_slots(&mut self) -> Box<[&mut Option<ItemStack>]> {
         self.slots.iter_mut().collect()

@@ -239,6 +239,7 @@ impl Player {
         slot: usize,
         cursor: &mut Option<ItemStack>,
         target: &mut Option<ItemStack>,
+        target_limit: Option<u8>,
     ) -> bool {
         let selected = self
             .bundle_selection
@@ -259,7 +260,7 @@ impl Player {
             workstations::pack(bag, 40, &items);
             return true;
         }
-        workstations::bundle(cursor, target)
+        workstations::bundle(cursor, target, target_limit)
     }
 }
 

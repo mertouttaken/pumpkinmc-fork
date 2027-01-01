@@ -54,6 +54,21 @@ pub fn vehicle(n: &str) -> bool {
 fn cargo(n: &str) -> bool {
     n.contains("chest") || n == "hopper_minecart"
 }
+async fn sync_storage_viewers(server: &Server, world: &crate::world::World, storage: &Storage) {
+    let viewers: Vec<(u64, i32)> = {
+        let views = server.open_containers.read().await;
+        views
+            .iter()
+            .filter(|(_, v)| Arc::ptr_eq(&v.contents(), storage))
+            .flat_map(|(&cid, v)| v.all_player_ids().into_iter().map(move |pid| (cid, pid)))
+            .collect()
+    };
+    for (cid, pid) in viewers {
+        if let Some(player) = world.get_player_by_id(pid).await {
+            player.sync_shared_menu(world, cid, storage).await;
+        }
+    }
+}
 impl Ride {
     pub(super) fn replay_fuse(&self) -> bool {
         self.fuse_announced && self.tnt_fuse.is_some_and(|left| left > 0)
@@ -115,11 +130,10 @@ impl Ride {
         let hopper = name == "hopper_minecart";
         let storage = self.menu_for(e, chest);
         let id = u64::from(server.new_container_id());
-        server
-            .open_containers
-            .write()
-            .await
-            .insert(id, OpenContainer::vehicle(p.entity_id(), storage.clone()));
+        server.open_containers.write().await.insert(
+            id,
+            OpenContainer::vehicle(p.entity_id(), storage.clone(), e.entity_uuid.into_bytes()),
+        );
         p.open_container.store(Some(id));
         if horse(name) || llama(name) {
             let mut menu = storage.lock().await;
@@ -303,9 +317,19 @@ impl Player {
                     let storage = ride.menu(n, a.chest);
                     let mut menu = storage.lock().await;
                     let idx = usize::from(k != "saddle");
-                    if menu.all_slots_ref()[idx].is_none() && self.consume_one(slot, &s, None).await
+                    let equipped = if menu.all_slots_ref()[idx].is_none()
+                        && self.consume_one(slot, &s, None).await
                     {
                         *menu.all_slots()[idx] = Some(ItemStack { item_count: 1, ..s });
+                        true
+                    } else {
+                        false
+                    };
+                    drop(menu);
+                    drop(ride);
+                    if equipped {
+                        let world = self.world().await;
+                        sync_storage_viewers(server, &world, &storage).await;
                     }
                     return;
                 }
@@ -387,8 +411,19 @@ impl Player {
                 if k.ends_with("_carpet") {
                     let storage = ride.menu_for(e, a.chest);
                     let mut menu = storage.lock().await;
-                    if menu.all_slots_ref()[1].is_none() && self.consume_one(slot, &s, None).await {
+                    let equipped = if menu.all_slots_ref()[1].is_none()
+                        && self.consume_one(slot, &s, None).await
+                    {
                         *menu.all_slots()[1] = Some(ItemStack { item_count: 1, ..s });
+                        true
+                    } else {
+                        false
+                    };
+                    drop(menu);
+                    drop(ride);
+                    if equipped {
+                        let world = self.world().await;
+                        sync_storage_viewers(server, &world, &storage).await;
                     }
                     return;
                 }

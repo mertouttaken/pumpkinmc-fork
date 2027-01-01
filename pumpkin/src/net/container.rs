@@ -21,6 +21,77 @@ use pumpkin_util::{GameMode, MutableSplitSlice};
 use pumpkin_world::item::ItemStack;
 use std::sync::Arc;
 
+fn validated_item_change<'a>(
+    container: &mut OptionallyCombinedContainer<'a, 'a>,
+    carried_item: &mut Option<ItemStack>,
+    slot: usize,
+    mouse_click: MouseClick,
+    taking_crafted: bool,
+) -> Result<(), InventoryError> {
+    if slot >= container.all_slots_ref().len() {
+        return Err(InventoryError::InvalidSlot);
+    }
+    if taking_crafted {
+        return container.handle_item_change(carried_item, slot, mouse_click, true);
+    }
+    let max_stack = if let Some(carried) = carried_item.as_ref() {
+        if !container.slot_accepts(slot, carried) {
+            return Ok(());
+        }
+        let limit = container.slot_max_stack(slot, carried);
+        if limit == 0 {
+            return Ok(());
+        }
+        limit
+    } else {
+        0
+    };
+    let all_slots = container.all_slots();
+    let current_slot = &mut *all_slots[slot];
+    match (current_slot.as_mut(), carried_item.as_mut()) {
+        (Some(current), Some(carried)) => {
+            if *current == *carried {
+                let room = max_stack.saturating_sub(current.item_count);
+                let requested = match mouse_click {
+                    MouseClick::Left => carried.item_count,
+                    MouseClick::Right => 1,
+                };
+                let moved = requested.min(room).min(carried.item_count);
+                current.item_count += moved;
+                carried.item_count -= moved;
+                if carried.item_count == 0 {
+                    *carried_item = None;
+                }
+            } else if mouse_click == MouseClick::Left && carried.item_count <= max_stack {
+                std::mem::swap(carried_item, current_slot);
+            }
+        }
+        (None, Some(carried)) => {
+            let requested = match mouse_click {
+                MouseClick::Left => carried.item_count,
+                MouseClick::Right => 1,
+            };
+            let moved = requested.min(max_stack);
+            if moved == carried.item_count {
+                std::mem::swap(carried_item, current_slot);
+            } else {
+                let mut placed = carried.clone();
+                placed.item_count = moved;
+                *current_slot = Some(placed);
+                carried.item_count -= moved;
+                if carried.item_count == 0 {
+                    *carried_item = None;
+                }
+            }
+        }
+        (Some(_), None) => {
+            pumpkin_inventory::handle_item_take(carried_item, current_slot, mouse_click);
+        }
+        (None, None) => (),
+    }
+    Ok(())
+}
+
 impl Player {
     pub async fn open_container(&self, server: &Server, window_type: WindowType) {
         server.drag_handler.cancel(self.entity_id()).await;
@@ -717,14 +788,30 @@ impl Player {
         match slot {
             container_click::Slot::Normal(slot) => {
                 if mouse_click == MouseClick::Right && !taking_crafted {
+                    let target_limit = carried_item
+                        .as_ref()
+                        .and_then(crate::net::workstations::bundle_top)
+                        .map(|top| {
+                            if container.slot_accepts(slot, &top) {
+                                container.slot_max_stack(slot, &top)
+                            } else {
+                                0
+                            }
+                        });
                     let mut slots = container.all_slots();
                     if let Some(target) = slots.get_mut(slot)
-                        && self.bundle_click(slot, &mut carried_item, target)
+                        && self.bundle_click(slot, &mut carried_item, target, target_limit)
                     {
                         return Ok(());
                     }
                 }
-                container.handle_item_change(&mut carried_item, slot, mouse_click, taking_crafted)
+                validated_item_change(
+                    &mut container,
+                    &mut carried_item,
+                    slot,
+                    mouse_click,
+                    taking_crafted,
+                )
             }
             container_click::Slot::OutsideInventory => {
                 self.drop_from_slot(&mut carried_item, mouse_click == MouseClick::Left)
@@ -753,10 +840,11 @@ impl Player {
 
         match slot {
             container_click::Slot::Normal(slot) => {
-                let mut all_slots = container.all_slots();
-                let (item_stack, mut split_slice) =
-                    MutableSplitSlice::extract_ith(&mut all_slots, slot);
-                let Some(clicked_item_stack) = item_stack else {
+                let total_slots = container.all_slots_ref().len();
+                if slot >= total_slots {
+                    return Err(InventoryError::InvalidSlot);
+                }
+                let Some(clicked_snapshot) = container.all_slots_ref()[slot].cloned() else {
                     return Ok(());
                 };
 
@@ -765,7 +853,7 @@ impl Player {
                     // When container is open:
                     // Inv1 = Container slots (0 to container_size-1)
                     // Inv2 = Player inventory (container_size to end)
-                    ((0..container_size), (container_size..split_slice.len()))
+                    ((0..container_size), (container_size..total_slots))
                 } else {
                     // When no container:
                     // Inv1 = Hotbar (36-45)
@@ -792,6 +880,35 @@ impl Player {
                     };
 
                 target_slots.retain(|i| Some(*i) != output);
+                if has_container && source_inv == &inv2_range {
+                    if *container.window_type() == WindowType::Enchantment
+                        && clicked_snapshot.item.registry_key == "lapis_lazuli"
+                    {
+                        target_slots.retain(|&i| i == 1);
+                    } else if *container.window_type() == WindowType::BrewingStand
+                        && clicked_snapshot.item.registry_key == "blaze_powder"
+                        && let Some(pos) = target_slots.iter().position(|&i| i == 4)
+                    {
+                        let fuel = target_slots.remove(pos);
+                        target_slots.insert(0, fuel);
+                    }
+                }
+                let target_limits: Vec<(usize, u8)> = target_slots
+                    .into_iter()
+                    .filter(|&i| container.slot_accepts(i, &clicked_snapshot))
+                    .filter_map(|i| {
+                        let max = container.slot_max_stack(i, &clicked_snapshot);
+                        (max > 0).then_some((i, max))
+                    })
+                    .collect();
+
+                let mut all_slots = container.all_slots();
+                let (item_stack, mut split_slice) =
+                    MutableSplitSlice::extract_ith(&mut all_slots, slot);
+                let Some(clicked_item_stack) = item_stack else {
+                    return Ok(());
+                };
+
                 // Handle armor slots (max 1 item per armor slot, e.g. stacked carved_pumpkin/skulls)
                 if !has_container {
                     let armor_slot = if slot != SLOT_HELM
@@ -830,9 +947,8 @@ impl Player {
                 }
 
                 // First try to stack with existing items
-                let max_stack_size = clicked_item_stack.item.components.max_stack_size;
-                for target_idx in &target_slots {
-                    if let Some(target_item) = split_slice[*target_idx].as_mut() {
+                for &(target_idx, max_stack_size) in &target_limits {
+                    if let Some(target_item) = split_slice[target_idx].as_mut() {
                         if *target_item == *clicked_item_stack
                             && target_item.item_count < max_stack_size
                         {
@@ -850,14 +966,24 @@ impl Player {
                 }
 
                 // Then try to place in empty slots
-                for target_idx in target_slots {
+                for (target_idx, max_stack_size) in target_limits {
                     if split_slice[target_idx].is_none()
                         || split_slice[target_idx]
                             .as_ref()
                             .is_some_and(|item| item.item_count == 0)
                     {
-                        std::mem::swap(split_slice[target_idx], *item_stack);
-                        return Ok(());
+                        if clicked_item_stack.item_count <= max_stack_size {
+                            std::mem::swap(split_slice[target_idx], *item_stack);
+                            return Ok(());
+                        }
+                        let mut moved = clicked_item_stack.clone();
+                        moved.item_count = max_stack_size;
+                        *split_slice[target_idx] = Some(moved);
+                        clicked_item_stack.item_count -= max_stack_size;
+                        if clicked_item_stack.item_count == 0 {
+                            **item_stack = None;
+                            return Ok(());
+                        }
                     }
                 }
             }
@@ -888,7 +1014,8 @@ impl Player {
         let mut changing_item_slot = inventory.get_slot(changing_slot)?.clone();
         let mut container = OptionallyCombinedContainer::new(&mut inventory, opened_container);
 
-        container.handle_item_change(
+        validated_item_change(
+            &mut container,
             &mut changing_item_slot,
             slot,
             MouseClick::Left,
@@ -1034,20 +1161,28 @@ impl Player {
             let Some(storage) = view.try_open(self.entity_id()) else {
                 return Ok(());
             };
-            (storage.clone(), view.all_player_ids())
+            let storage = storage.clone();
+            let mut viewers = Vec::new();
+            for (&cid, other) in views.iter() {
+                if cid == id || Arc::ptr_eq(&other.contents(), &storage) {
+                    for pid in other.all_player_ids() {
+                        if pid != self.entity_id() {
+                            viewers.push((cid, pid));
+                        }
+                    }
+                }
+            }
+            (storage, viewers)
         };
-        if viewers.len() <= 1 {
+        if viewers.is_empty() {
             return Ok(());
         }
         let world = self.world().await;
-        for viewer in viewers {
-            if viewer == self.entity_id() {
-                continue;
-            }
+        for (cid, viewer) in viewers {
             let Some(player) = world.get_player_by_id(viewer).await else {
                 continue;
             };
-            player.sync_shared_menu(&world, id, &storage).await;
+            player.sync_shared_menu(&world, cid, &storage).await;
         }
         Ok(())
     }

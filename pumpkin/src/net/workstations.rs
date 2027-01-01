@@ -109,8 +109,30 @@ fn is_bundle(stack: &ItemStack) -> bool {
 fn weight(stack: &ItemStack) -> usize {
     64 / usize::from(stack.item.components.max_stack_size.max(1))
 }
-pub fn bundle(cursor: &mut Option<ItemStack>, slot: &mut Option<ItemStack>) -> bool {
-    let (bag, other) = if cursor.as_ref().is_some_and(is_bundle) {
+pub fn bundle_top(stack: &ItemStack) -> Option<ItemStack> {
+    if !is_bundle(stack) {
+        return None;
+    }
+    let (_, raw) = stack.patch.added.iter().find(|v| v.0 == 40)?;
+    let (&n, rest) = raw.split_first()?;
+    if n == 0 {
+        return None;
+    }
+    let mut decoder = pumpkin_protocol::ser::deserializer::Deserializer::new(rest);
+    use serde::Deserialize;
+    Slot::deserialize(&mut decoder)
+        .ok()
+        .and_then(|s| s.to_stack().ok())
+        .flatten()
+}
+
+pub fn bundle(
+    cursor: &mut Option<ItemStack>,
+    slot: &mut Option<ItemStack>,
+    target_limit: Option<u8>,
+) -> bool {
+    let from_cursor = cursor.as_ref().is_some_and(is_bundle);
+    let (bag, other) = if from_cursor {
         (cursor.as_mut().unwrap(), slot)
     } else if slot.as_ref().is_some_and(is_bundle) {
         (slot.as_mut().unwrap(), cursor)
@@ -156,7 +178,22 @@ pub fn bundle(cursor: &mut Option<ItemStack>, slot: &mut Option<ItemStack>) -> b
             *other = None;
         }
     } else if !items.is_empty() {
-        *other = Some(items.remove(0));
+        if from_cursor {
+            let limit = target_limit.unwrap_or(0);
+            if limit == 0 {
+                return true;
+            }
+            if items[0].item_count <= limit {
+                *other = Some(items.remove(0));
+            } else {
+                let mut moved = items[0].clone();
+                moved.item_count = limit;
+                items[0].item_count -= limit;
+                *other = Some(moved);
+            }
+        } else {
+            *other = Some(items.remove(0));
+        }
     }
     let mut bytes = vec![items.len() as u8];
     for s in items {

@@ -138,7 +138,7 @@ impl Player {
         }
         // y = feet Y
         let position = packet.position;
-        if position.x.is_nan() || position.y.is_nan() || position.z.is_nan() {
+        if !position.x.is_finite() || !position.y.is_finite() || !position.z.is_finite() {
             self.kick(TextComponent::translate(
                 "multiplayer.disconnect.invalid_player_movement",
                 [],
@@ -220,14 +220,7 @@ impl Player {
             }
 
             'cancelled: {
-                self.client.enqueue_packet(&CPlayerPosition::new(
-                    self.teleport_id_count.load(std::sync::atomic::Ordering::Relaxed).into(),
-                    self.living_entity.entity.pos.load(),
-                    Vector3::new(0.0, 0.0, 0.0),
-                    self.living_entity.entity.yaw.load(),
-                    self.living_entity.entity.pitch.load(),
-                    &[],
-                )).await;
+                self.force_tp(self.living_entity.entity.pos.load()).await;
             }
         }}
     }
@@ -238,11 +231,11 @@ impl Player {
         }
         // y = feet Y
         let position = packet.position;
-        if position.x.is_nan()
-            || position.y.is_nan()
-            || position.z.is_nan()
-            || packet.yaw.is_infinite()
-            || packet.pitch.is_infinite()
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !position.z.is_finite()
+            || !packet.yaw.is_finite()
+            || !packet.pitch.is_finite()
         {
             self.kick(TextComponent::translate(
                 "multiplayer.disconnect.invalid_player_movement",
@@ -339,7 +332,7 @@ impl Player {
             }
 
             'cancelled: {
-                self.force_tp(position).await;
+                self.force_tp(self.living_entity.entity.pos.load()).await;
             }
         }}
     }
@@ -353,7 +346,7 @@ impl Player {
         self.client
             .enqueue_packet(&CPlayerPosition::new(
                 teleport_id.into(),
-                self.living_entity.entity.pos.load(),
+                position,
                 Vector3::new(0.0, 0.0, 0.0),
                 self.living_entity.entity.yaw.load(),
                 self.living_entity.entity.pitch.load(),
@@ -427,6 +420,7 @@ impl Player {
         };
         let shared = server.clone();
         server.spawn_task(async move {
+            let _gate = shared.checkpoint_gate.read().await;
             crate::command::dispatcher::CommandDispatcher::run_prepared(&mut sender, &shared, cmd)
                 .await;
         });

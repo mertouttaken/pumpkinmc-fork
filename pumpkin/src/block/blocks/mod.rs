@@ -35,9 +35,18 @@ pub async fn standard_open_container<C: Container + Default + 'static>(
     window_type: WindowType,
 ) {
     let entity_id = player.entity_id();
-    // Search and insert under the same lock so two viewers share one inventory.
+    let world = player.world().await;
+    // Search and insert under the same lock so two viewers share one inventory,
+    // rechecking the live block to avoid leaking a ghost container if broken concurrently.
     {
         let mut containers = server.open_containers.write().await;
+        if !world
+            .get_block(&location)
+            .await
+            .is_ok_and(|b| b.id == block.id)
+        {
+            return;
+        }
         let id = if let Some((id, _)) = containers.by_pos_block(location, block.id) {
             if let Some(container) = containers.get_mut(&id) {
                 container.add_player(entity_id);

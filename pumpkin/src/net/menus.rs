@@ -140,7 +140,7 @@ impl Player {
         let Some(key) = self.open_container.load() else {
             return true;
         };
-        let (pos, block) = {
+        let (pos, block, entity_uuid) = {
             let views = server.open_containers.read().await;
             let Some(view) = views.get(&key) else {
                 return false;
@@ -148,13 +148,32 @@ impl Player {
             if view.try_open(self.entity_id()).is_none() {
                 return false;
             }
-            (view.get_location(), view.get_block())
+            (
+                view.get_location(),
+                view.get_block(),
+                view.get_entity_uuid(),
+            )
         };
         if let (Some(pos), Some(block)) = (pos, block) {
             return self.can_interact_with_block_at(&pos, 1.)
                 && self.world().await.get_block(&pos).await.is_ok_and(|b| {
                     b.id == block.id || (b.name.ends_with("anvil") && block.name.ends_with("anvil"))
                 });
+        }
+        if let Some(bytes) = entity_uuid {
+            let uuid = uuid::Uuid::from_bytes(bytes);
+            let target = self.world().await.entities.read().await.get(&uuid).cloned();
+            return target.is_some_and(|target| {
+                target
+                    .get_living_entity()
+                    .is_none_or(|living| living.health.load() > 0.0)
+                    && target
+                        .get_entity()
+                        .bounding_box
+                        .load()
+                        .squared_magnitude(self.living_entity.entity.pos.load())
+                        <= 25.
+            });
         }
         let trader = self.menus.local.lock().await.trader;
         if let Some(id) = trader {
