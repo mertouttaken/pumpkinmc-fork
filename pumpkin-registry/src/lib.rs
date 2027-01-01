@@ -67,6 +67,9 @@ pub enum DimensionType {
 }
 
 impl SyncedRegistry {
+    pub fn biome_bits(&self) -> u8 {
+        self.biome.len().max(2).next_power_of_two().trailing_zeros() as u8
+    }
     pub fn biome_id(&self, name: &str) -> Option<i32> {
         self.biome
             .get_index_of(name)

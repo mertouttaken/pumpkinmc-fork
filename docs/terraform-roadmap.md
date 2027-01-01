@@ -10,18 +10,16 @@ Reference [Hex27/TerraformGenerator at f687630a](https://github.com/Hex27/Terraf
 | 4 | Birch, spruce, cherry and acacia woodland, forest floor and biome-specific ground cover | biome/flat, tree | Source complete, owner checks pending |
 | 5 | Biome selection, smooth borders, river valleys, shores, mountains and climate | BiomeBank, BiomeSection, HeightMap, biome/river and beach | Source complete, owner checks pending |
 | 6 | Cave networks, lush and dripstone decoration, underground water and ravines | cave, biome/cavepopulators, structure/caves | Source complete, owner checks pending |
-| 7 | Cross-chunk structure planning, rotations, terrain checks, block entities and seeded loot | schematic, structure/room, TerraLootTable | Planned |
-| 8 | Dungeons, shipwrecks, igloos, huts, ruined portals and other small features | structure/small | Planned |
-| 9 | Village roads, houses, workstation placement and inhabitants | structure/village, villagehouse | Planned |
-| 10 | Mineshafts, catacombs, pyramids, outposts, ocean monuments, ruins and ancient cities | structure/* | Planned |
-| 11 | Strongholds, trial chambers and other features requiring gameplay support | structure/stronghold, trialchamber | Pending gameplay scope |
-| 12 | Per-feature config, locate integration, dense biome palettes and compatibility review | command, main/config, implementation/v1_21_R3 | Planned |
+| 7 | Cross-chunk structure planning, rotations, terrain checks, block entities and seeded loot | schematic, structure/room, TerraLootTable | Implemented in Rust, owner checks pending |
+| 8 | Dungeons, shipwrecks, igloos, huts, ruined portals and other small features | structure/small | Implemented in Rust, owner checks pending |
+| 9 | Village roads, houses, workstation placement and inhabitants | structure/village, villagehouse | Implemented in Rust, owner checks pending |
+| 10 | Mineshafts, catacombs, pyramids, outposts, ocean monuments, ruins and ancient cities | structure/* | Implemented in Rust, owner checks pending |
+| 11 | Strongholds, trial chambers and other features requiring gameplay support | structure/stronghold, trialchamber | Portal room and three-wave encounter implemented, End travel excluded |
+| 12 | Per-feature config, locate integration, dense biome palettes and compatibility review | command, main/config, implementation/v1_21_R3 | Implemented in Rust, owner checks pending |
 
-## Next handoff
+## Compatibility handoff
 
-Start at phase 7. Use a pure layout planner keyed by seed, feature family and origin region. Limit all writes to the requested chunk, reject overlapping reservations in stable priority order and persist block-entity metadata before enabling containers. Keep live-world edits out of the generator.
-
-The current port extends the existing Overworld. Vanilla registry biomes stand in for custom TG climate families, and the existing network encoder still reports one biome per section. Tree geometry is procedural. The cave pass adapts the upstream noise fields on a four-block lattice and keeps existing aquifers. Exact Java seed parity, complete custom biomes and parity with every TG tree or cave variant remain outside these phases.
+Phases 7–12 use procedural layouts and the fork's existing block, inventory and entity systems. The bounded region planner is shared by generation and locate. See [scope and limits](terraform-generation.md) before testing a world. The source review covers negative coordinate division, clipping, registry lookup, old chunk defaults and administrator overrides. Gameplay, reload and visual checks are pending. Exact seed parity, custom biome registration and the full Java structure catalogue are outside this adaptation.
 
 ## Constraints for every phase
 

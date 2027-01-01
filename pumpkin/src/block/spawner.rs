@@ -392,6 +392,7 @@ fn pick_water_species(biome: &str, y: i32, ambient: bool) -> Option<&'static str
 }
 
 pub(crate) enum MobSource {
+    Structure,
     Natural {
         category: SpawnCategory,
         limit: usize,
@@ -504,7 +505,8 @@ impl World {
         if matches!(source, MobSource::Natural { limit: 0, .. }) {
             return false;
         }
-        let allow_water = kind == EntityType::IRON_GOLEM
+        let allow_water = (matches!(source, MobSource::Structure) && kind == EntityType::GUARDIAN)
+            || kind == EntityType::IRON_GOLEM
             || matches!(
                 source,
                 MobSource::Village(_)

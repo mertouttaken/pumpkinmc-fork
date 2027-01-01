@@ -5,7 +5,14 @@ mod caves;
 mod geode;
 mod landscape;
 mod minerals;
+mod structures;
 mod woodland;
+fn enabled(key: &str) -> bool {
+    !pumpkin_config::BASIC_CONFIG
+        .terraform_disabled_features
+        .iter()
+        .any(|v| v.eq_ignore_ascii_case(key))
+}
 use super::*;
 use crate::block::registry::get_state_by_state_id;
 use ::noise::{NoiseFn, OpenSimplex, Perlin};
@@ -15,6 +22,7 @@ use std::sync::LazyLock;
 
 pub(super) struct Terrain {
     seed: u64,
+    plans: structures::Cache,
     climate: landscape::Climate,
     caves: caves::Caves,
     core: OpenSimplex,
@@ -73,6 +81,7 @@ impl Terrain {
     pub(super) fn new(seed: u64) -> Self {
         Self {
             seed,
+            plans: Default::default(),
             climate: landscape::Climate::new(seed),
             caves: caves::Caves::new(seed),
             core: OpenSimplex::new(seed as u32),
@@ -102,7 +111,13 @@ impl Terrain {
             .clamp(-3., 5.) as i32
     }
 
-    pub(super) fn populate(&self, chunk: &mut ChunkData, proto: &ProtoChunk<'_>) {
+    pub(super) fn populate(
+        &self,
+        chunk: &mut ChunkData,
+        proto: &ProtoChunk<'_>,
+        generator: &VanillaGenerator,
+        finish: bool,
+    ) {
         let pos = chunk.position;
         let ox = pos.x * 16;
         let oz = pos.z * 16;
@@ -112,6 +127,7 @@ impl Terrain {
         chunk.generated_biomes = (0..crate::chunk::SUBCHUNKS_COUNT)
             .map(|i| biome(8, i as i32 * 16 - 56, 8).registry_name().to_owned())
             .collect();
+        let shape = enabled("landscape");
         let b = &mut chunk.blocks;
         let mut land = [Surface {
             y: -65,
@@ -128,7 +144,8 @@ impl Terrain {
                 let kind = biome(x, y, z);
                 let top = state(b, x, y, z);
                 let grassy = top == Block::GRASS_BLOCK.default_state_id;
-                if (64..100).contains(&y)
+                if shape
+                    && (64..100).contains(&y)
                     && (grassy
                         || top == Block::SAND.default_state_id
                         || top == Block::RED_SAND.default_state_id)
@@ -160,10 +177,13 @@ impl Terrain {
                 land[index(x, z)] = Surface { y, biome: kind };
             }
         }
-        landscape::shape(self, pos, b, &mut land);
-        self.caves.carve(pos, b, &mut land);
-        // The existing packet encoder uses one biome per section. Keep cave
-        // sections intact and update only the sampled surface and the air above.
+        if shape {
+            landscape::shape(self, pos, b, &mut land);
+        }
+        if enabled("caves") {
+            self.caves.carve(pos, b, &mut land);
+        }
+        // Keep section summaries for old readers and planning probes.
         let center = land[index(8, 8)];
         if center.y >= -64 {
             let original = biome(8, center.y, 8);
@@ -177,10 +197,54 @@ impl Terrain {
                     center.biome.registry_name().to_owned();
             }
         }
-        self.caves.decorate(self.seed, pos, b, &land, proto);
-        geode::populate(self.seed, pos, b, &land);
-        minerals::populate(self, pos, b, &land);
+        if !finish {
+            return;
+        }
+        if enabled("dense_biomes") {
+            let extra = &mut chunk.generation;
+            extra.cells.reserve(1536);
+            for y in (-64..320).step_by(4) {
+                for z in (2..16).step_by(4) {
+                    for x in (2..16).step_by(4) {
+                        let g = land[index(x, z)];
+                        let mut k = biome(x, y, z);
+                        if g.y >= -64 && y + 3 >= g.y && (y <= g.y || k == biome(x, g.y, z)) {
+                            k = g.biome;
+                        }
+                        let name = k.registry_name();
+                        let id =
+                            extra
+                                .palette
+                                .iter()
+                                .position(|s| s == name)
+                                .unwrap_or_else(|| {
+                                    extra.palette.push(name.to_owned());
+                                    extra.palette.len() - 1
+                                });
+                        extra.cells.push(id as i32);
+                    }
+                }
+            }
+        }
+        let sites = self.sites(generator, pos);
+        if enabled("caves") {
+            self.caves.decorate(self.seed, pos, b, &land, proto);
+        }
+        if enabled("geodes") {
+            geode::populate(self.seed, pos, b, &land);
+        }
+        if enabled("minerals") {
+            minerals::populate(self, pos, b, &land);
+        }
         for kind in [Feature::Well, Feature::Camp] {
+            if sites.iter().any(|s| s.y > 40)
+                || !enabled(match kind {
+                    Feature::Well => "well",
+                    Feature::Camp => "camp",
+                })
+            {
+                continue;
+            }
             if let Some((x, z)) = kind.candidate(self.seed, pos) {
                 let ground = land[index(x, z)];
                 if kind.accepts(ground.biome) && suitable(b, &land, x, z, kind) {
@@ -202,16 +266,29 @@ impl Terrain {
                 }
             }
         }
-        decorate(b, &land, random(self.seed, 37651, pos.x, pos.z));
-        woodland::populate(b, &land, random(self.seed, 764523, pos.x, pos.z));
-        landscape::shore_plants(b, &land, random(self.seed, 281376, pos.x, pos.z));
+        if enabled("woodland") {
+            decorate(b, &land, random(self.seed, 37651, pos.x, pos.z));
+            woodland::populate(b, &land, random(self.seed, 764523, pos.x, pos.z));
+        }
+        if shape {
+            landscape::shore_plants(b, &land, random(self.seed, 281376, pos.x, pos.z));
+        }
+        for site in &sites {
+            site.draw(pos, b, &land, &mut chunk.generation.markers);
+        }
         // Tallest canopy is ten blocks above the trunk base, with one block of slope.
         for z in 0..16 {
             for x in 0..16 {
                 let i = index(x, z);
                 let mut surface = -65;
                 let mut motion = -65;
-                for y in (-64..=(land[i].y + 11).min(319)).rev() {
+                for y in (-64..=if sites.is_empty() {
+                    (land[i].y + 11).min(319)
+                } else {
+                    319
+                })
+                    .rev()
+                {
                     let id = state(b, x, y, z);
                     if id == 0 {
                         continue;

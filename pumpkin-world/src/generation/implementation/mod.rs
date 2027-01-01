@@ -47,6 +47,14 @@ impl VanillaGenerator {
 
 impl WorldGenerator for VanillaGenerator {
     fn generate_chunk(&self, at: Vector2<i32>) -> ChunkData {
+        self.build(at, true)
+    }
+    fn locate(&self, name: &str, origin: Vector2<i32>) -> Option<[i32; 3]> {
+        self.terraform.as_ref()?.locate(self, name, origin)
+    }
+}
+impl VanillaGenerator {
+    fn build(&self, at: Vector2<i32>, decorate: bool) -> ChunkData {
         let mut blocks = ChunkBlocks::Homogeneous(0);
         // TODO: This is bad, but it works
         let generation_settings = GENERATION_SETTINGS
@@ -86,6 +94,7 @@ impl WorldGenerator for VanillaGenerator {
 
         let mut chunk = ChunkData {
             generated_biomes: Vec::new(),
+            generation: Default::default(),
             blocks,
             heightmap: Default::default(),
             position: at,
@@ -95,7 +104,7 @@ impl WorldGenerator for VanillaGenerator {
             inhabited_time: std::sync::atomic::AtomicI64::new(0),
         };
         if let Some(terrain) = &self.terraform {
-            terrain.populate(&mut chunk, &proto_chunk);
+            terrain.populate(&mut chunk, &proto_chunk, self, decorate);
         }
         chunk
     }

@@ -13,7 +13,7 @@ async fn variant(world: &World, pos: BlockPos) -> i32 {
     let (chunk, _) = pos.chunk_and_chunk_relative_position();
     let section = (pos.0.y.div_euclid(16) + 4) as usize;
     let Some(name) = world
-        .section_biome_id(chunk, section)
+        .section_biome_id(chunk, section, pos)
         .await
         .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
     else {

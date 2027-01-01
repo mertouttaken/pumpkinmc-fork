@@ -143,7 +143,7 @@ impl Player {
                 let (chunk, _) = p.chunk_and_chunk_relative_position();
                 let section = (p.0.y.div_euclid(16) + 4) as usize;
                 let jungle = world
-                    .section_biome_id(chunk, section)
+                    .section_biome_id(chunk, section, p)
                     .await
                     .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
                     .is_some_and(|name| {

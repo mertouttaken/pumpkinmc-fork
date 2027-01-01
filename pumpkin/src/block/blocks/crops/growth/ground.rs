@@ -76,11 +76,11 @@ async fn grass(plan: &mut Growth, w: &World, p: BlockPos) -> Option<()> {
         if get_state_by_state_id(id)?.air {
             let (chunk, _) = at.chunk_and_chunk_relative_position();
             let section = (at.0.y.div_euclid(16) + 4) as usize;
-            let biome = match biomes.entry((chunk, section)) {
+            let biome = match biomes.entry((at.0.x >> 2, at.0.y >> 2, at.0.z >> 2)) {
                 std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
                 std::collections::hash_map::Entry::Vacant(v) => {
                     let name = w
-                        .section_biome_id(chunk, section)
+                        .section_biome_id(chunk, section, at)
                         .await
                         .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
                         .unwrap_or("plains");

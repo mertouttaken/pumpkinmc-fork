@@ -85,6 +85,7 @@ pub mod bossbar;
 pub mod custom_bossbar;
 pub mod scoreboard;
 mod storm;
+mod structures;
 pub mod weather;
 
 use weather::Weather;
@@ -141,6 +142,7 @@ impl PumpkinError for GetBlockError {
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
 pub struct World {
+    structure_queue: std::sync::Mutex<structures::Queue>,
     pub spawners: Mutex<crate::block::spawner::Spawners>,
     pub maps: Mutex<Vec<crate::entity::maps::Chart>>,
     pub(crate) devices: crate::block::interactive::Devices,
@@ -270,6 +272,7 @@ impl World {
             ),
             devices: crate::block::interactive::Devices::load(&world_path),
             signs: Default::default(),
+            structure_queue: Default::default(),
             container_id: Default::default(),
             open_containers: Default::default(),
             players: Arc::new(RwLock::new(HashMap::new())),
@@ -440,23 +443,38 @@ impl World {
         let guards = neighborhood.read().await;
         let packet_bytes: Bytes = {
             let (center, neighbors) = guards.parts();
-            let biomes = biomes.or_else(|| {
-                if center.generated_biomes.len() != pumpkin_world::chunk::SUBCHUNKS_COUNT {
-                    return None;
+            let biomes = biomes.map(|ids| ids.to_vec()).or_else(|| {
+                let ids = |names: &[String]| {
+                    names
+                        .iter()
+                        .map(|v| {
+                            pumpkin_registry::SYNCED_REGISTRIES
+                                .biome_id(v)
+                                .unwrap_or(10)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let g = &center.generation;
+                if g.cells.len() == 64 * pumpkin_world::chunk::SUBCHUNKS_COUNT {
+                    let palette = ids(&g.palette);
+                    return Some(
+                        g.cells
+                            .iter()
+                            .map(|&v| palette.get(v as usize).copied().unwrap_or(10))
+                            .collect(),
+                    );
                 }
-                Some(std::array::from_fn(|i| {
-                    pumpkin_registry::SYNCED_REGISTRIES
-                        .biome_id(&center.generated_biomes[i])
-                        .unwrap_or(10)
-                }))
+                (center.generated_biomes.len() == pumpkin_world::chunk::SUBCHUNKS_COUNT)
+                    .then(|| ids(&center.generated_biomes))
             });
             let block_entities = self.chunk_block_entities(pos, center, &admin_entries);
-            let packet = pumpkin_protocol::client::play::CChunkData::with_extras_and_neighbors(
+            let mut packet = pumpkin_protocol::client::play::CChunkData::with_extras_and_neighbors(
                 center,
-                biomes.as_ref().map(|b| &b[..]),
+                biomes.as_deref(),
                 &block_entities,
                 neighbors,
             );
+            packet.biome_bits = pumpkin_registry::SYNCED_REGISTRIES.biome_bits();
             let mut buf = Vec::with_capacity(8192);
             if let Err(err) = packet.write(&mut buf) {
                 log::error!("Failed to serialize chunk ({}, {}): {}", pos.x, pos.z, err);
@@ -772,6 +790,7 @@ impl World {
             .record_phase(TimingsPhase::FlushBlocksAndLight, t0.elapsed());
 
         // world ticks
+        self.tick_structures().await;
         let t_world = Instant::now();
         {
             let advance_daylight = self
@@ -2207,6 +2226,7 @@ impl World {
                     (world, chunk)
                 };
 
+                if !chunk.read().await.generation.markers.is_empty(){world.queue_structures(position);}
                 if !player.client.closed.load(Ordering::Relaxed) {
                     send_cancellable! {{
                         ChunkSend {

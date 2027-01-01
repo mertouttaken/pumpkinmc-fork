@@ -295,7 +295,7 @@ impl World {
     async fn brush_biome(&self, pos: BlockPos) -> Option<String> {
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = usize::try_from(pos.0.y.div_euclid(16) + 4).ok()?;
-        self.section_biome_id(chunk, section)
+        self.section_biome_id(chunk, section, pos)
             .await
             .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
             .map(|name| name.trim_start_matches("minecraft:").to_owned())

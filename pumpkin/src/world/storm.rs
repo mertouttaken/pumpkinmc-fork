@@ -50,6 +50,7 @@ impl World {
         &self,
         chunk: Vector2<i32>,
         section: usize,
+        pos: BlockPos,
     ) -> Option<i32> {
         if let Some(id) = self
             .admin
@@ -65,13 +66,22 @@ impl World {
         // Never generate a missing chunk for a weather or spawn query.
         let loaded = self.level.try_get_chunk(chunk)?.value().clone();
         let data = loaded.try_read().ok()?;
-        pumpkin_registry::SYNCED_REGISTRIES.biome_id(data.generated_biomes.get(section)?)
+        let cell = ((pos.0.y.clamp(-64, 319) + 64) / 4 * 16
+            + (pos.0.z & 15) / 4 * 4
+            + (pos.0.x & 15) / 4) as usize;
+        let g = &data.generation;
+        let name = g
+            .cells
+            .get(cell)
+            .and_then(|&id| g.palette.get(id as usize))
+            .or_else(|| data.generated_biomes.get(section))?;
+        pumpkin_registry::SYNCED_REGISTRIES.biome_id(name)
     }
 
     pub(crate) async fn biome_name_at(&self, pos: BlockPos) -> &'static str {
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
-        let biome_id = self.section_biome_id(chunk, section).await;
+        let biome_id = self.section_biome_id(chunk, section, pos).await;
         biome_id
             .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
             .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
@@ -145,7 +155,7 @@ impl World {
         }
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
-        let biome_id = self.section_biome_id(chunk, section).await;
+        let biome_id = self.section_biome_id(chunk, section, pos).await;
         biome_id.map_or(true, |id| {
             pumpkin_registry::SYNCED_REGISTRIES
                 .biome_rains(id)

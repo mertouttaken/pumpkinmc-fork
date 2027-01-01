@@ -109,6 +109,9 @@ pub struct LevelFolder {
 }
 
 impl Level {
+    pub fn locate(&self, name: &str, origin: Vector2<i32>) -> Option<[i32; 3]> {
+        self.world_gen.locate(name, origin)
+    }
     pub fn from_root_folder(root_folder: PathBuf) -> Self {
         // If we are using an already existing world we want to read the seed from the level.dat, If not we want to check if there is a seed in the config, if not lets create a random one
         let region_folder = root_folder.join("region");

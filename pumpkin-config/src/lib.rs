@@ -133,6 +133,9 @@ pub struct BasicConfiguration {
     pub seed: String,
     /// Enable Terraform-inspired terrain and structures for newly generated Overworld chunks.
     pub terraform_generation: bool,
+    /// Individual Terraform passes or structures to skip in newly generated chunks.
+    #[serde(default)]
+    pub terraform_disabled_features: Vec<String>,
     /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
     pub max_players: u32,
     /// The maximum view distance for players.
@@ -175,6 +178,7 @@ impl Default for BasicConfiguration {
             server_address: SocketAddr::new(Ipv4Addr::new(0, 0, 0, 0).into(), 25565),
             seed: "".to_string(),
             terraform_generation: false,
+            terraform_disabled_features: Vec::new(),
             max_players: 100000,
             view_distance: NonZeroU8::new(10).unwrap(),
             simulation_distance: NonZeroU8::new(10).unwrap(),

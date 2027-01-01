@@ -9,6 +9,7 @@ Use a separate server directory with an empty world for evaluation. Set these to
 ```toml
 default_level_name = "terraform-preview"
 terraform_generation = true
+terraform_disabled_features = []
 seed = "20270101"
 ```
 
@@ -23,11 +24,35 @@ Keep the mode and seed stable for that world. Switching modes affects new chunks
 - Geodes roll a 5% candidate chance before the rock and height checks. Radius-seven geodes stay inside one chunk and have basalt, calcite, amethyst, budding amethyst and oriented clusters. Geometry is adapted and centers are limited to local X/Z 7–8.
 - Underground generation uses noise caves, ravines up to 50 blocks deep, protection near bedrock and roofs, mossy pockets, supported water pools and pointed dripstone. Cave and vegetation distribution are unmeasured.
 - Changing generation versions can make existing borders visible. Only new chunks get these additions. Follow the [transfer roadmap](terraform-roadmap.md) for remaining work.
-- Heightmaps include vegetation and structures. The existing protocol uses a single representative biome per vertical section. Generated names are saved in the fork-specific `PumpkinBiomes` NBT field. Explicit admin biome settings take priority. Legacy chunks without the field retain the existing fallback.
-- The same seed does not reproduce a Java TerraformGenerator or Mojang world. This port does not include TG's custom biome registry, schematics, large structures, structure loot, archaeology, or structure location commands. It requires no Spigot runtime.
+- Heightmaps include vegetation and structures. The fork keeps section names in `PumpkinBiomes` for legacy readers. New chunks use `PumpkinGeneration` for a local name palette, 1,536 four-block cells in YZX order and outstanding structure work. The packet writer uses single, indirect or direct palettes per section. Administrator overrides win. Old chunks retain their section or default fallback.
+- The same seed will differ from Java TerraformGenerator and Mojang worlds. Layouts, loot, spacing and encounters are local adaptations. No Java schematics, Bukkit runtime, custom biome registration or archaeology tables are bundled.
+
+## Selecting features
+
+Add strings to the top-level list to disable individual passes before generating an area. For example, `terraform_disabled_features = ["outpost", "geodes"]`. Available pass names are `landscape`, `caves`, `minerals`, `geodes`, `woodland`, `well`, `camp`, `structures` and `dense_biomes`. The structures switch controls the following fifteen names, which can also be disabled individually.
+
+| Group | Structure names |
+| --- | --- |
+| Small sites | `dungeon`, `shipwreck`, `igloo`, `swamp_hut`, `ruined_portal` |
+| Settlement | `village` |
+| Larger sites | `mineshaft`, `catacombs`, `pyramid`, `outpost`, `monument`, `ruins`, `ancient_city` |
+| Progression | `stronghold`, `trial_chambers` |
+
+Each 12×12 chunk region has a jittered anchor. Planning samples its undecorated terrain without loading the live world. Sites reserve separate vertical bands with room for rotation. Disabling a selected site leaves its slot empty. Keep settings fixed across a region or previously saved borders can cut through a new site.
+
+Use `/locate structure village` or `/locate stronghold` at permission level 2. The search returns the closest planned anchor in a 5×5 region window, with all eight rings considered for strongholds. Console searches start at the origin. The command cannot confirm that an old chunk contains a newly planned structure. One search runs at a time.
+
+## Gameplay scope
+
+- Villages have connected paths, houses, beds, workstations and villager spawn attempts. Mob admission, clearance and difficulty checks still apply.
+- Barrel contents use seeded local tables. A pending marker is consumed when the inventory initializes. Standard containers and spawners use the server's existing persistence. World ticks process up to eight queued chunk entries at a time.
+- Trial rooms activate near survival or adventure players within 12 blocks. Three waves use zombies, spiders and skeletons. Living mobs of these types within 24 blocks delay progress. The final reward replaces the trial spawner with a stocked barrel. This is a one-time encounter without vault unlocking, ominous variants or cooldown resets.
+- Strongholds contain a library and oriented portal frames. End travel remains outside this fork's world generation work. Ancient city and monument layouts rely on existing sculk and mob behavior.
 
 ## Owner verification pending
 
 On a disposable world compare positive and negative coordinates, revisit a generated area after a clean restart and compare the same seed with chunks requested in another order. Check well water, camp roofs, tree clearance, weather, spawn choices, F3 biome names and old-world loading. Also check veins across X/Z zero, geode crystals, river banks, cliff crossings, cave pools, and dripstone attachment. No runtime or performance claims are made.
 
 See [upstream revision, license and changes](../THIRD_PARTY/TerraformGenerator/README.md).
+
+Check rotated rooms across chunk boundaries, barrel persistence, village beds, trial progress on reconnect, operator searches and old biome overrides.

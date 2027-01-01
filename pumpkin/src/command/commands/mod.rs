@@ -22,6 +22,7 @@ mod help;
 mod kick;
 mod kill;
 mod list;
+mod locate;
 mod op;
 mod packetguard;
 mod pardon;
@@ -68,6 +69,7 @@ pub fn default_dispatcher() -> CommandDispatcher {
     dispatcher.register(give::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(clear::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(setblock::init_command_tree(), PermissionLvl::Two);
+    dispatcher.register(locate::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(seed::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(fill::init_command_tree(), PermissionLvl::Two);
     dispatcher.register(playsound::init_command_tree(), PermissionLvl::Two);

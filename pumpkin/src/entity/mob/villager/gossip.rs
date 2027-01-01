@@ -376,7 +376,7 @@ impl World {
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = (pos.0.y.div_euclid(16) + 4) as usize;
         let name = self
-            .section_biome_id(chunk, section)
+            .section_biome_id(chunk, section, pos)
             .await
             .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
             .unwrap_or("plains");

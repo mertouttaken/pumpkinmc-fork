@@ -286,9 +286,13 @@ impl World {
         // Hold the registry write lock until the populated menu is visible.
         let initial = || self.devices.take_initial_slots(pos, b.name);
         if b.name.ends_with("shulker_box") || b.name == "barrel" {
+            let mut slots = initial();
+            if b.name == "barrel" && slots.is_empty() {
+                slots = self.take_structure_loot(pos).await;
+            }
             all.insert(
                 id,
-                OpenContainer::restored(filled::<Chest>(initial()), pos, b.clone()),
+                OpenContainer::restored(filled::<Chest>(slots), pos, b.clone()),
             );
             return Some(id);
         }

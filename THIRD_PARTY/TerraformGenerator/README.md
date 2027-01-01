@@ -17,3 +17,7 @@ Additional Rust adaptations in `pumpkin-world/src/generation/implementation/terr
 - `cave/CheeseCave.java`, `NoiseRavine.java`, `NoiseCaveRegistry.java` and decorators under `biome/cavepopulators/` — noise scales, suppression, barriers and cluster concepts. The Rust pass interpolates density on a coarse grid and keeps the existing aquifers.
 
 Changes for this fork: Rust noise functions, tapered elevation changes on Pumpkin's existing terrain, local footprint checks, chunk-safe placement, and original procedural geometry for wells, tents and trees. No Bukkit, NMS, Java bytecode or schematic files are bundled.
+
+## Structure adaptation
+
+The Rust region planner adapts the ring counts and radii from `structure/stronghold/StrongholdPopulator.java`, region selection from `data/MegaChunk.java`, and selected seeds and placement rules from the monument, mineshaft, catacombs and ancient city populators and `main/config/TConfig.java` at the revision above. Regional snapping, duplicate rejection, vertical bands, rotation, procedural rooms, marker storage, loot tables, encounters, biome packets and search are fork-specific implementations. No upstream schematic or loot assets are included.

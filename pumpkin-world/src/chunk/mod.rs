@@ -111,7 +111,28 @@ pub struct ScheduledTick {
     pub target_block_id: u16,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StructureMarker {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: String,
+    pub seed: i32,
+    pub stage: i32,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GeneratedExtras {
+    pub palette: Vec<String>,
+    pub cells: Vec<i32>,
+    pub markers: Vec<StructureMarker>,
+}
+impl GeneratedExtras {
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.markers.is_empty()
+    }
+}
 pub struct ChunkData {
+    pub generation: GeneratedExtras,
     /// See description in [`ChunkBlocks`]
     pub blocks: ChunkBlocks,
     /// See `https://minecraft.wiki/w/Heightmap` for more info
@@ -371,7 +392,7 @@ impl ChunkData {
     /// Sets the given block in the chunk, returning the old block
     pub fn set_block(&mut self, position: ChunkRelativeBlockCoordinates, block_id: u16) {
         // TODO @LUK_ESC? update the heightmap
-        self.blocks.set_block(position, block_id);
+        self.set_block_no_heightmap_update(position, block_id);
     }
 
     /// Sets the given block in the chunk, returning the old block
@@ -384,6 +405,13 @@ impl ChunkData {
         position: ChunkRelativeBlockCoordinates,
         block: u16,
     ) {
+        if !self.generation.markers.is_empty() && self.blocks.get_block(position) != Some(block) {
+            self.generation.markers.retain(|m| {
+                m.x & 15 != i32::from(*position.x)
+                    || m.z & 15 != i32::from(*position.z)
+                    || m.y != i32::from(position.y.get_absolute()) - 64
+            });
+        }
         self.blocks.set_block_no_heightmap_update(position, block);
     }
 

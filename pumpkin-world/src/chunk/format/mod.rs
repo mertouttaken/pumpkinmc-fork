@@ -160,6 +160,7 @@ impl ChunkData {
             blocks,
             heightmap: chunk_data.heightmaps,
             generated_biomes: chunk_data.pumpkin_biomes,
+            generation: chunk_data.pumpkin_generation,
             position,
             // This chunk is read from disk, so it has not been modified
             dirty: false,
@@ -235,4 +236,9 @@ struct ChunkNbt {
     inhabited_time: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pumpkin_biomes: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::chunk::GeneratedExtras::is_empty"
+    )]
+    pumpkin_generation: crate::chunk::GeneratedExtras,
 }

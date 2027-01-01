@@ -13,6 +13,9 @@ pub trait GeneratorInit {
 }
 
 pub trait WorldGenerator: Sync + Send {
+    fn locate(&self, _name: &str, _origin: Vector2<i32>) -> Option<[i32; 3]> {
+        None
+    }
     fn generate_chunk(&self, at: Vector2<i32>) -> ChunkData;
 }
 

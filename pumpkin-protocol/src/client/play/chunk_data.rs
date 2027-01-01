@@ -51,6 +51,7 @@ pub fn chunk_light_packet_with_neighbors(
 #[packet(PLAY_LEVEL_CHUNK_WITH_LIGHT)]
 pub struct CChunkData<'a> {
     pub chunk: &'a ChunkData,
+    pub biome_bits: u8,
     pub biomes: Option<&'a [i32]>,
     pub block_entities: &'a [ChunkBlockEntity],
     pub neighbors: ChunkLightNeighbors<'a>,
@@ -59,6 +60,7 @@ pub struct CChunkData<'a> {
 impl<'a> CChunkData<'a> {
     pub fn new(chunk: &'a ChunkData) -> Self {
         Self {
+            biome_bits: 7,
             chunk,
             biomes: None,
             block_entities: &[],
@@ -72,6 +74,7 @@ impl<'a> CChunkData<'a> {
         block_entities: &'a [ChunkBlockEntity],
     ) -> Self {
         Self {
+            biome_bits: 7,
             chunk,
             biomes,
             block_entities,
@@ -86,6 +89,7 @@ impl<'a> CChunkData<'a> {
         neighbors: ChunkLightNeighbors<'a>,
     ) -> Self {
         Self {
+            biome_bits: 7,
             chunk,
             biomes,
             block_entities,
@@ -207,7 +211,52 @@ impl ClientPacket for CChunkData<'_> {
                 }
             }
 
-            // Biomes (single-valued palette per subchunk)
+            if let Some(ids) = self.biomes.filter(|b| b.len() == 64 * SUBCHUNKS_COUNT) {
+                let cells = &ids[section_idx * 64..section_idx * 64 + 64];
+                let mut palette = Vec::with_capacity(8);
+                let mut indices = [0usize; 64];
+                for (n, &id) in cells.iter().enumerate() {
+                    indices[n] = palette.iter().position(|&v| v == id).unwrap_or_else(|| {
+                        palette.push(id);
+                        palette.len() - 1
+                    });
+                }
+                let direct = palette.len() > 8;
+                let bits = if direct {
+                    self.biome_bits.clamp(4, 32)
+                } else {
+                    palette.len().next_power_of_two().trailing_zeros() as u8
+                };
+                data_buf.write_u8_be(bits)?;
+                if !direct {
+                    if bits != 0 {
+                        data_buf.write_var_int(&VarInt(palette.len() as i32))?;
+                    }
+                    for id in palette {
+                        data_buf.write_var_int(&VarInt(id))?;
+                    }
+                }
+                if bits == 0 {
+                    data_buf.write_var_int(&VarInt(0))?;
+                } else {
+                    // Protocol 769 pads each word, never split an index across longs.
+                    let per = 64 / usize::from(bits);
+                    data_buf.write_var_int(&VarInt(64usize.div_ceil(per) as i32))?;
+                    for base in (0..64).step_by(per) {
+                        let mut word = 0u64;
+                        for n in base..64.min(base + per) {
+                            let v = if direct {
+                                cells[n] as u64
+                            } else {
+                                indices[n] as u64
+                            };
+                            word |= v << ((n - base) * usize::from(bits));
+                        }
+                        data_buf.write_i64_be(word as i64)?;
+                    }
+                }
+                continue;
+            }
             let biome_id = self
                 .biomes
                 .and_then(|list| list.get(section_idx).copied())

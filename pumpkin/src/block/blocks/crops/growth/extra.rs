@@ -289,7 +289,7 @@ async fn underwater(plan: &mut Growth, w: &World, p: BlockPos) -> Option<()> {
     use pumpkin_world::block::registry::{LIGHT_FACE_POS_Y, support_faces};
     let (chunk, _) = p.chunk_and_chunk_relative_position();
     let warm = w
-        .section_biome_id(chunk, (p.0.y.div_euclid(16) + 4) as usize)
+        .section_biome_id(chunk, (p.0.y.div_euclid(16) + 4) as usize, p)
         .await
         .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
         .is_some_and(|n| n.trim_start_matches("minecraft:") == "warm_ocean");
