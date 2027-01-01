@@ -159,6 +159,7 @@ impl ChunkData {
         Ok(ChunkData {
             blocks,
             heightmap: chunk_data.heightmaps,
+            generated_biomes: chunk_data.pumpkin_biomes,
             position,
             // This chunk is read from disk, so it has not been modified
             dirty: false,
@@ -232,4 +233,6 @@ struct ChunkNbt {
     fluid_ticks: Vec<SerializedScheduledTick>,
     #[serde(default)]
     inhabited_time: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pumpkin_biomes: Vec<String>,
 }

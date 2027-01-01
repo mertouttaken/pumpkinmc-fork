@@ -4,6 +4,8 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
+- **Optional Overworld generation:** [Terraform port](docs/terraform-generation.md) uses `terraform_generation = false` by default. Only new chunks receive terrain shaping, wells, camps and vegetation when enabled. Keep the [Apache-2.0 attribution](THIRD_PARTY/TerraformGenerator/README.md) with distributions. Owner world testing pending.
+
 - **Optimization handoff:** See [optimization roadmap](docs/optimization-roadmap.md) for completed work, the next unchecked phase and owner verification limits.
 
 - **Phase 16.4:** `checkpoint::finish` snapshots the final saves on clean shutdown. Recovery verifies the restored files before marking the original generation clean. Keep both paths under their existing world barriers.

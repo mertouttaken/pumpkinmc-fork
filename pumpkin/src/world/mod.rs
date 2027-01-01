@@ -440,6 +440,16 @@ impl World {
         let guards = neighborhood.read().await;
         let packet_bytes: Bytes = {
             let (center, neighbors) = guards.parts();
+            let biomes = biomes.or_else(|| {
+                if center.generated_biomes.len() != pumpkin_world::chunk::SUBCHUNKS_COUNT {
+                    return None;
+                }
+                Some(std::array::from_fn(|i| {
+                    pumpkin_registry::SYNCED_REGISTRIES
+                        .biome_id(&center.generated_biomes[i])
+                        .unwrap_or(10)
+                }))
+            });
             let block_entities = self.chunk_block_entities(pos, center, &admin_entries);
             let packet = pumpkin_protocol::client::play::CChunkData::with_extras_and_neighbors(
                 center,

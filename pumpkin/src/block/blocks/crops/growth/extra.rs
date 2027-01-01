@@ -289,13 +289,9 @@ async fn underwater(plan: &mut Growth, w: &World, p: BlockPos) -> Option<()> {
     use pumpkin_world::block::registry::{LIGHT_FACE_POS_Y, support_faces};
     let (chunk, _) = p.chunk_and_chunk_relative_position();
     let warm = w
-        .admin
-        .read()
+        .section_biome_id(chunk, (p.0.y.div_euclid(16) + 4) as usize)
         .await
-        .chunk_biomes
-        .get(&chunk)
-        .and_then(|ids| ids.get((p.0.y.div_euclid(16) + 4) as usize))
-        .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
+        .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
         .is_some_and(|n| n.trim_start_matches("minecraft:") == "warm_ocean");
     let mut seen = std::collections::HashSet::new();
     for i in 0..64 {

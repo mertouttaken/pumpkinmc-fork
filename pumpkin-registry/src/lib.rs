@@ -67,6 +67,13 @@ pub enum DimensionType {
 }
 
 impl SyncedRegistry {
+    pub fn biome_id(&self, name: &str) -> Option<i32> {
+        self.biome
+            .get_index_of(name)
+            .or_else(|| self.biome.get_index_of(name.strip_prefix("minecraft:")?))
+            .and_then(|idx| i32::try_from(idx).ok())
+    }
+
     pub fn biome_name(&self, id: i32) -> Option<&str> {
         self.biome
             .get_index(usize::try_from(id).ok()?)

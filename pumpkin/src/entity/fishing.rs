@@ -143,13 +143,9 @@ impl Player {
                 let (chunk, _) = p.chunk_and_chunk_relative_position();
                 let section = (p.0.y.div_euclid(16) + 4) as usize;
                 let jungle = world
-                    .admin
-                    .read()
+                    .section_biome_id(chunk, section)
                     .await
-                    .chunk_biomes
-                    .get(&chunk)
-                    .and_then(|ids| ids.get(section))
-                    .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
+                    .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
                     .is_some_and(|name| {
                         matches!(
                             name.trim_start_matches("minecraft:"),

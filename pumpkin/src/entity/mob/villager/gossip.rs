@@ -375,12 +375,10 @@ impl World {
     pub(crate) async fn villager_biome_at(&self, pos: BlockPos) -> super::VillagerBiome {
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = (pos.0.y.div_euclid(16) + 4) as usize;
-        let admin = self.admin.read().await;
-        let name = admin
-            .chunk_biomes
-            .get(&chunk)
-            .and_then(|ids| ids.get(section))
-            .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
+        let name = self
+            .section_biome_id(chunk, section)
+            .await
+            .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
             .unwrap_or("plains");
         super::VillagerBiome::from_biome_name(name)
     }

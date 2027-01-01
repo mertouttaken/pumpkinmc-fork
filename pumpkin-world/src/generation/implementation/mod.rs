@@ -1,4 +1,5 @@
 pub mod superflat;
+mod terraform;
 
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
@@ -15,6 +16,7 @@ use crate::{
 use super::settings::{GENERATION_SETTINGS, GeneratorSetting};
 
 pub struct VanillaGenerator {
+    terraform: Option<terraform::Terrain>,
     random_config: GlobalRandomConfig,
     base_router: GlobalProtoNoiseRouter,
 }
@@ -27,8 +29,18 @@ impl GeneratorInit for VanillaGenerator {
         let base_router =
             GlobalProtoNoiseRouter::generate(&NOISE_ROUTER_ASTS.overworld, &random_config);
         Self {
+            terraform: None,
             random_config,
             base_router,
+        }
+    }
+}
+
+impl VanillaGenerator {
+    pub(super) fn with_terraform(seed: Seed) -> Self {
+        Self {
+            terraform: Some(terraform::Terrain::new(seed.0)),
+            ..Self::new(seed)
         }
     }
 }
@@ -72,7 +84,8 @@ impl WorldGenerator for VanillaGenerator {
             }
         }
 
-        ChunkData {
+        let mut chunk = ChunkData {
+            generated_biomes: Vec::new(),
             blocks,
             heightmap: Default::default(),
             position: at,
@@ -80,6 +93,10 @@ impl WorldGenerator for VanillaGenerator {
             block_ticks: Default::default(),
             fluid_ticks: Default::default(),
             inhabited_time: std::sync::atomic::AtomicI64::new(0),
+        };
+        if let Some(terrain) = &self.terraform {
+            terrain.populate(&mut chunk, &proto_chunk);
         }
+        chunk
     }
 }

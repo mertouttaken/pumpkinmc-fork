@@ -46,17 +46,32 @@ impl World {
         }
     }
 
-    pub(crate) async fn biome_name_at(&self, pos: BlockPos) -> &'static str {
-        let (chunk, _) = pos.chunk_and_chunk_relative_position();
-        let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
-        let biome_id = self
+    pub(crate) async fn section_biome_id(
+        &self,
+        chunk: Vector2<i32>,
+        section: usize,
+    ) -> Option<i32> {
+        if let Some(id) = self
             .admin
             .read()
             .await
             .chunk_biomes
             .get(&chunk)
             .and_then(|ids| ids.get(section))
-            .copied();
+            .copied()
+        {
+            return Some(id);
+        }
+        // Never generate a missing chunk for a weather or spawn query.
+        let loaded = self.level.try_get_chunk(chunk)?.value().clone();
+        let data = loaded.try_read().ok()?;
+        pumpkin_registry::SYNCED_REGISTRIES.biome_id(data.generated_biomes.get(section)?)
+    }
+
+    pub(crate) async fn biome_name_at(&self, pos: BlockPos) -> &'static str {
+        let (chunk, _) = pos.chunk_and_chunk_relative_position();
+        let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
+        let biome_id = self.section_biome_id(chunk, section).await;
         biome_id
             .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
             .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
@@ -130,14 +145,7 @@ impl World {
         }
         let (chunk, _) = pos.chunk_and_chunk_relative_position();
         let section = (pos.0.y.clamp(-64, 319).div_euclid(16) + 4) as usize;
-        let biome_id = self
-            .admin
-            .read()
-            .await
-            .chunk_biomes
-            .get(&chunk)
-            .and_then(|ids| ids.get(section))
-            .copied();
+        let biome_id = self.section_biome_id(chunk, section).await;
         biome_id.map_or(true, |id| {
             pumpkin_registry::SYNCED_REGISTRIES
                 .biome_rains(id)

@@ -79,12 +79,10 @@ async fn grass(plan: &mut Growth, w: &World, p: BlockPos) -> Option<()> {
             let biome = match biomes.entry((chunk, section)) {
                 std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
                 std::collections::hash_map::Entry::Vacant(v) => {
-                    let admin = w.admin.read().await;
-                    let name = admin
-                        .chunk_biomes
-                        .get(&chunk)
-                        .and_then(|ids| ids.get(section))
-                        .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(*id))
+                    let name = w
+                        .section_biome_id(chunk, section)
+                        .await
+                        .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
                         .unwrap_or("plains");
                     v.insert(name.to_owned())
                 }

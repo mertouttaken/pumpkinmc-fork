@@ -116,6 +116,8 @@ pub struct ChunkData {
     pub blocks: ChunkBlocks,
     /// See `https://minecraft.wiki/w/Heightmap` for more info
     pub heightmap: ChunkHeightmaps,
+    /// One registry name per section for generated terrain. Empty on legacy chunks.
+    pub generated_biomes: Vec<String>,
     pub position: Vector2<i32>,
     pub dirty: bool,
     pub block_ticks: Vec<ScheduledTick>,
@@ -163,6 +165,20 @@ pub struct ChunkHeightmaps {
     motion_blocking: Box<[i64]>,
     #[serde(serialize_with = "nbt_long_array")]
     world_surface: Box<[i64]>,
+}
+
+impl ChunkHeightmaps {
+    pub(crate) fn set_column(&mut self, index: usize, surface: i32, motion: i32) {
+        // Protocol 769 packs seven 9-bit heights per long, relative to Y = -64.
+        let shift = index % 7 * 9;
+        for (table, top) in [
+            (&mut self.world_surface, surface),
+            (&mut self.motion_blocking, motion),
+        ] {
+            let word = &mut table[index / 7];
+            *word = (*word & !(511_i64 << shift)) | (i64::from(top + 65) << shift);
+        }
+    }
 }
 
 /// The Heightmap for a completely empty chunk

@@ -30,8 +30,17 @@ pub use seed::Seed;
 
 use generator::GeneratorInit;
 
+pub(crate) fn configured_generator(seed: Seed) -> Box<dyn WorldGenerator> {
+    if pumpkin_config::BASIC_CONFIG.terraform_generation {
+        log::info!("Terraform terrain and structures enabled for new chunks");
+        Box::new(VanillaGenerator::with_terraform(seed))
+    } else {
+        get_world_gen(seed)
+    }
+}
+
 pub fn get_world_gen(seed: Seed) -> Box<dyn WorldGenerator> {
-    // TODO decide which WorldGenerator to pick based on config.
+    // Keep the default constructor independent of server configuration.
     Box::new(VanillaGenerator::new(seed))
 }
 
