@@ -867,7 +867,10 @@ impl Player {
                     break;
                 }
                 let dest = at.to_f64();
-                if let Some(me) = w.get_player_by_id(self.entity_id()).await {
+                if let Some(me) = w.get_player_by_id(self.entity_id()).await
+                    && me.gamemode.load() != GameMode::Spectator
+                    && me.living_entity.health.load() > 0.0
+                {
                     w.play_sound(
                         Sound::ItemChorusFruitTeleport,
                         pumpkin_data::sound::SoundCategory::Players,
@@ -875,7 +878,10 @@ impl Player {
                     )
                     .await;
                     self.living_entity.fall_distance.store(0.);
-                    me.teleport(dest, e.yaw.load(), e.pitch.load()).await;
+                    me.clone()
+                        .request_teleport(dest, e.yaw.load(), e.pitch.load())
+                        .await;
+                    crate::world::chunker::update_position(&me).await;
                     w.play_sound(
                         Sound::ItemChorusFruitTeleport,
                         pumpkin_data::sound::SoundCategory::Players,

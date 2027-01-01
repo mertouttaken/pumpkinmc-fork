@@ -57,24 +57,43 @@ impl PumpkinBlock for RepeaterBlock {
         _source_block: &Block,
         _notify: bool,
     ) {
-        let Ok(state) = world.get_block_state(block_pos).await else {
+        let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
             return;
         };
-        let mut rep = RepeaterProperties::from_state_id(state.id, block);
+        if cur.id != block.id {
+            return;
+        }
+        let mut rep = RepeaterProperties::from_state_id(state.id, &cur);
         let should_be_locked = should_be_locked(&rep.facing, world, block_pos).await;
         if !rep.locked.to_bool() && should_be_locked {
             rep.locked = Boolean::True;
-            world
-                .set_block_state(block_pos, rep.to_state_id(block), BlockFlags::empty())
-                .await;
+            if !world
+                .replace_block_state(
+                    block_pos,
+                    state.id,
+                    rep.to_state_id(&cur),
+                    BlockFlags::empty(),
+                )
+                .await
+            {
+                return;
+            }
         } else if rep.locked.to_bool() && !should_be_locked {
             rep.locked = Boolean::False;
-            world
-                .set_block_state(block_pos, rep.to_state_id(block), BlockFlags::empty())
-                .await;
+            if !world
+                .replace_block_state(
+                    block_pos,
+                    state.id,
+                    rep.to_state_id(&cur),
+                    BlockFlags::empty(),
+                )
+                .await
+            {
+                return;
+            }
         }
 
-        if !rep.locked.to_bool() && !world.is_block_tick_scheduled(block_pos, block).await {
+        if !rep.locked.to_bool() && !world.is_block_tick_scheduled(block_pos, &cur).await {
             let should_be_powered = should_be_powered(rep, world, block_pos).await;
             if should_be_powered != rep.powered.to_bool() {
                 schedule_tick(rep, world, *block_pos, should_be_powered).await;
@@ -83,10 +102,13 @@ impl PumpkinBlock for RepeaterBlock {
     }
 
     async fn on_scheduled_tick(&self, world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
-        let Ok(state) = world.get_block_state(block_pos).await else {
+        let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
             return;
         };
-        let mut rep = RepeaterProperties::from_state_id(state.id, block);
+        if cur.id != block.id {
+            return;
+        }
+        let mut rep = RepeaterProperties::from_state_id(state.id, &cur);
         if rep.locked.to_bool() {
             return;
         }
@@ -94,15 +116,31 @@ impl PumpkinBlock for RepeaterBlock {
         let should_be_powered = should_be_powered(rep, world, block_pos).await;
         if rep.powered.to_bool() && !should_be_powered {
             rep.powered = Boolean::False;
-            world
-                .set_block_state(block_pos, rep.to_state_id(block), BlockFlags::empty())
-                .await;
+            if !world
+                .replace_block_state(
+                    block_pos,
+                    state.id,
+                    rep.to_state_id(&cur),
+                    BlockFlags::empty(),
+                )
+                .await
+            {
+                return;
+            }
             on_state_change(rep, world, block_pos).await;
         } else if !rep.powered.to_bool() {
             rep.powered = Boolean::True;
-            world
-                .set_block_state(block_pos, rep.to_state_id(block), BlockFlags::empty())
-                .await;
+            if !world
+                .replace_block_state(
+                    block_pos,
+                    state.id,
+                    rep.to_state_id(&cur),
+                    BlockFlags::empty(),
+                )
+                .await
+            {
+                return;
+            }
             on_state_change(rep, world, block_pos).await;
             if !should_be_powered {
                 schedule_tick(rep, world, *block_pos, false).await;
@@ -118,11 +156,14 @@ impl PumpkinBlock for RepeaterBlock {
         _server: &Server,
         world: &Arc<World>,
     ) {
-        let Ok(state) = world.get_block_state(&location).await else {
+        let Ok((cur, state)) = world.get_block_and_block_state(&location).await else {
             return;
         };
-        let props = RepeaterProperties::from_state_id(state.id, block);
-        on_use(props, world, location, block).await;
+        if cur.id != block.id {
+            return;
+        }
+        let props = RepeaterProperties::from_state_id(state.id, &cur);
+        on_use(props, state.id, world, location, &cur).await;
     }
 
     async fn use_with_item(
@@ -134,11 +175,14 @@ impl PumpkinBlock for RepeaterBlock {
         _server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        let Ok(state) = world.get_block_state(&location).await else {
+        let Ok((cur, state)) = world.get_block_and_block_state(&location).await else {
             return BlockActionResult::Continue;
         };
-        let props = RepeaterProperties::from_state_id(state.id, block);
-        on_use(props, world, location, block).await;
+        if cur.id != block.id {
+            return BlockActionResult::Continue;
+        }
+        let props = RepeaterProperties::from_state_id(state.id, &cur);
+        on_use(props, state.id, world, location, &cur).await;
         BlockActionResult::Consume
     }
 
@@ -192,7 +236,13 @@ impl PumpkinBlock for RepeaterBlock {
     }
 }
 
-async fn on_use(props: RepeaterProperties, world: &Arc<World>, block_pos: BlockPos, block: &Block) {
+async fn on_use(
+    props: RepeaterProperties,
+    expected_state_id: u16,
+    world: &Arc<World>,
+    block_pos: BlockPos,
+    block: &Block,
+) {
     let mut props = props;
     props.delay = match props.delay {
         Integer1To4::L1 => Integer1To4::L2,
@@ -202,7 +252,7 @@ async fn on_use(props: RepeaterProperties, world: &Arc<World>, block_pos: BlockP
     };
     let state = props.to_state_id(block);
     world
-        .set_block_state(&block_pos, state, BlockFlags::empty())
+        .replace_block_state(&block_pos, expected_state_id, state, BlockFlags::empty())
         .await;
 }
 

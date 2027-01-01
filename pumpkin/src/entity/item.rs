@@ -320,6 +320,7 @@ impl EntityBase for ItemEntity {
                     // Removal may have drained this menu while we waited. A
                     // remover locks the registry or ride before the menu.
                     // Never wait for that outer lock while holding the menu.
+                    let is_cart = cart.is_some();
                     let players = if let Some(cart) = cart {
                         let Some(mob) = cart.mob() else {
                             break;
@@ -374,10 +375,39 @@ impl EntityBase for ItemEntity {
                     }
                     let left = *count;
                     drop(count);
+                    drop(menu);
                     if left < before {
-                        for id in players {
-                            if let Some(player) = world.get_player_by_id(id).await {
-                                player.set_container_content(Some(&mut *menu)).await;
+                        if is_cart {
+                            let viewers: Vec<_> = world
+                                .players
+                                .read()
+                                .await
+                                .values()
+                                .filter_map(|p| Some((p.clone(), p.open_container.load()?)))
+                                .collect();
+                            if !viewers.is_empty() {
+                                let matched: Vec<_> = {
+                                    let all = world.open_containers.read().await;
+                                    viewers
+                                        .into_iter()
+                                        .filter_map(|(player, id)| {
+                                            let c = all.get(&id)?;
+                                            Arc::ptr_eq(&c.contents(), &storage)
+                                                .then_some((player, id))
+                                        })
+                                        .collect()
+                                };
+                                for (player, id) in matched {
+                                    player.sync_shared_menu(&world, id, &storage).await;
+                                }
+                            }
+                        } else if let Some(vid) = view_id {
+                            for id in players {
+                                if let Some(player) = world.get_player_by_id(id).await
+                                    && player.open_container.load() == Some(vid)
+                                {
+                                    player.sync_shared_menu(&world, vid, &storage).await;
+                                }
                             }
                         }
                         if left == 0 {

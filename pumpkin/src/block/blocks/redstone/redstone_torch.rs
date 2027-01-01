@@ -73,16 +73,19 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                 _source_block: &Block,
                 _notify: bool,
             ) {
-                let Ok(state) = world.get_block_state(block_pos).await else {
+                let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
                     return;
                 };
-
-                if world.is_block_tick_scheduled(block_pos, block).await {
+                if cur.id != block.id {
                     return;
                 }
 
-                if block == &Block::REDSTONE_WALL_TORCH {
-                    let props = RWallTorchProps::from_state_id(state.id, block);
+                if world.is_block_tick_scheduled(block_pos, &cur).await {
+                    return;
+                }
+
+                if cur == Block::REDSTONE_WALL_TORCH {
+                    let props = RWallTorchProps::from_state_id(state.id, &cur);
                     if props.lit.to_bool()
                         != should_be_lit(
                             world,
@@ -92,16 +95,16 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                         .await
                     {
                         world
-                            .schedule_block_tick(block, *block_pos, 2, TickPriority::Normal)
+                            .schedule_block_tick(&cur, *block_pos, 2, TickPriority::Normal)
                             .await;
                     }
-                } else if block == &Block::REDSTONE_TORCH {
-                    let props = RTorchProps::from_state_id(state.id, block);
+                } else if cur == Block::REDSTONE_TORCH {
+                    let props = RTorchProps::from_state_id(state.id, &cur);
                     if props.lit.to_bool()
                         != should_be_lit(world, block_pos, &BlockDirection::Down).await
                     {
                         world
-                            .schedule_block_tick(block, *block_pos, 2, TickPriority::Normal)
+                            .schedule_block_tick(&cur, *block_pos, 2, TickPriority::Normal)
                             .await;
                     }
                 }
@@ -172,11 +175,14 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                 block: &Block,
                 block_pos: &BlockPos,
             ) {
-                let Ok(state) = world.get_block_state(block_pos).await else {
+                let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
                     return;
                 };
-                if block == &Block::REDSTONE_WALL_TORCH {
-                    let mut props = RWallTorchProps::from_state_id(state.id, block);
+                if cur.id != block.id {
+                    return;
+                }
+                if cur == Block::REDSTONE_WALL_TORCH {
+                    let mut props = RWallTorchProps::from_state_id(state.id, &cur);
                     let should_be_lit_now = should_be_lit(
                         world,
                         block_pos,
@@ -185,28 +191,36 @@ pub fn register_redstone_torch_blocks(manager: &mut BlockRegistry) {
                     .await;
                     if props.lit.to_bool() != should_be_lit_now {
                         props.lit = Boolean::from_bool(should_be_lit_now);
-                        world
-                            .set_block_state(
+                        if !world
+                            .replace_block_state(
                                 block_pos,
-                                props.to_state_id(block),
+                                state.id,
+                                props.to_state_id(&cur),
                                 BlockFlags::NOTIFY_ALL,
                             )
-                            .await;
+                            .await
+                        {
+                            return;
+                        }
                         update_neighbors(world, block_pos).await;
                     }
-                } else if block == &Block::REDSTONE_TORCH {
-                    let mut props = RTorchProps::from_state_id(state.id, block);
+                } else if cur == Block::REDSTONE_TORCH {
+                    let mut props = RTorchProps::from_state_id(state.id, &cur);
                     let should_be_lit_now =
                         should_be_lit(world, block_pos, &BlockDirection::Down).await;
                     if props.lit.to_bool() != should_be_lit_now {
                         props.lit = Boolean::from_bool(should_be_lit_now);
-                        world
-                            .set_block_state(
+                        if !world
+                            .replace_block_state(
                                 block_pos,
-                                props.to_state_id(block),
+                                state.id,
+                                props.to_state_id(&cur),
                                 BlockFlags::NOTIFY_ALL,
                             )
-                            .await;
+                            .await
+                        {
+                            return;
+                        }
                         update_neighbors(world, block_pos).await;
                     }
                 }

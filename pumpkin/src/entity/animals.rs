@@ -205,7 +205,11 @@ impl Player {
             && let Some(m) = target.mob()
         {
             let mut animal = m.animal.lock().await;
-            if animal.age == 0 && animal.love == 0 && self.consume_one(slot, stack, None).await {
+            if m.living_entity.health.load() > 0.0
+                && animal.age == 0
+                && animal.love == 0
+                && self.consume_one(slot, stack, None).await
+            {
                 animal.love = 600;
                 drop(animal);
                 world
@@ -220,6 +224,7 @@ impl Player {
             && key == "golden_apple"
             && let Some((slot, ref stack)) = held
             && let Some(m) = target.mob()
+            && m.living_entity.health.load() > 0.0
             && m.living_entity
                 .get_effect(pumpkin_data::entity::EffectType::Weakness)
                 .await
@@ -325,6 +330,9 @@ impl Player {
             return;
         };
         let mut animal = m.animal.lock().await;
+        if m.living_entity.health.load() <= 0.0 {
+            return;
+        }
         let tick = self.tick_counter.load(Relaxed);
         if animal
             .last

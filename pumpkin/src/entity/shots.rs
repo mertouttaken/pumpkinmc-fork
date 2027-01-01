@@ -970,11 +970,16 @@ impl EntityBase for Shot {
                 }
             } else if self.entity.entity_type == EntityType::ENDER_PEARL {
                 if let Some(owner) = w.get_player_by_id(self.owner).await
+                    && owner.gamemode.load() != GameMode::Spectator
                     && owner.living_entity.health.load() > 0.0
                 {
                     let oe = &owner.living_entity.entity;
                     owner.living_entity.fall_distance.store(0.0);
-                    owner.teleport(pos, oe.yaw.load(), oe.pitch.load()).await;
+                    owner
+                        .clone()
+                        .request_teleport(pos, oe.yaw.load(), oe.pitch.load())
+                        .await;
+                    crate::world::chunker::update_position(&owner).await;
                     w.play_sound(
                         Sound::EntityPlayerTeleport,
                         pumpkin_data::sound::SoundCategory::Players,
@@ -1032,6 +1037,11 @@ impl EntityBase for Shot {
                     .await
             {
                 for p in w.nearby_player_list(pos, 3.0).await {
+                    if p.gamemode.load() == GameMode::Spectator
+                        || p.living_entity.health.load() <= 0.0
+                    {
+                        continue;
+                    }
                     p.receive_effect(pumpkin_data::entity::EffectType::Wither, 200, 1, 1.0)
                         .await;
                 }

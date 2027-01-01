@@ -31,29 +31,36 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
         get_tag_values(RegistryKey::Block, "minecraft:buttons").unwrap();
 
     for block in tag_values {
-        async fn click_button(world: &Arc<World>, block_pos: &BlockPos) {
-            let Ok((block, state)) = world.get_block_and_block_state(block_pos).await else {
+        async fn click_button(world: &Arc<World>, block: &Block, block_pos: &BlockPos) {
+            let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
                 return;
             };
+            if cur.id != block.id {
+                return;
+            }
 
-            let mut button_props = ButtonLikeProperties::from_state_id(state.id, &block);
+            let mut button_props = ButtonLikeProperties::from_state_id(state.id, &cur);
             if !button_props.powered.to_bool() {
                 button_props.powered = Boolean::True;
-                world
-                    .set_block_state(
+                if !world
+                    .replace_block_state(
                         block_pos,
-                        button_props.to_state_id(&block),
+                        state.id,
+                        button_props.to_state_id(&cur),
                         BlockFlags::NOTIFY_ALL,
                     )
-                    .await;
+                    .await
+                {
+                    return;
+                }
                 let delay =
-                    if block == Block::STONE_BUTTON || block == Block::POLISHED_BLACKSTONE_BUTTON {
+                    if cur == Block::STONE_BUTTON || cur == Block::POLISHED_BLACKSTONE_BUTTON {
                         20
                     } else {
                         30
                     };
                 world
-                    .schedule_block_tick(&block, *block_pos, delay, TickPriority::Normal)
+                    .schedule_block_tick(&cur, *block_pos, delay, TickPriority::Normal)
                     .await;
                 ButtonBlock::update_neighbors(world, block_pos, &button_props).await;
             }
@@ -104,25 +111,25 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
 
             async fn normal_use(
                 &self,
-                _block: &Block,
+                block: &Block,
                 _player: &Player,
                 location: BlockPos,
                 _server: &Server,
                 world: &Arc<World>,
             ) {
-                click_button(world, &location).await;
+                click_button(world, block, &location).await;
             }
 
             async fn use_with_item(
                 &self,
-                _block: &Block,
+                block: &Block,
                 _player: &Player,
                 location: BlockPos,
                 _item: &Item,
                 _server: &Server,
                 world: &Arc<World>,
             ) -> BlockActionResult {
-                click_button(world, &location).await;
+                click_button(world, block, &location).await;
                 BlockActionResult::Consume
             }
 
@@ -132,14 +139,25 @@ pub fn register_button_blocks(manager: &mut BlockRegistry) {
                 block: &Block,
                 block_pos: &BlockPos,
             ) {
-                let Ok(state) = world.get_block_state(block_pos).await else {
+                let Ok((cur, state)) = world.get_block_and_block_state(block_pos).await else {
                     return;
                 };
-                let mut props = ButtonLikeProperties::from_state_id(state.id, block);
+                if cur.id != block.id {
+                    return;
+                }
+                let mut props = ButtonLikeProperties::from_state_id(state.id, &cur);
                 props.powered = Boolean::False;
-                world
-                    .set_block_state(block_pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL)
-                    .await;
+                if !world
+                    .replace_block_state(
+                        block_pos,
+                        state.id,
+                        props.to_state_id(&cur),
+                        BlockFlags::NOTIFY_ALL,
+                    )
+                    .await
+                {
+                    return;
+                }
                 Self::update_neighbors(world, block_pos, &props).await;
             }
 

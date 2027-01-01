@@ -260,8 +260,8 @@ fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
     let mut result = Vec::new();
     for (kind, bytes) in &stack.patch.added {
         let mut data = bytes.as_slice();
-        if *kind == 41 && data.first() == Some(&1) && data.len() > 1 {
-            result.extend(potion(data[1]));
+        if *kind == 41 {
+            append_potion_effects(bytes, &mut result);
         }
         if *kind == 42 {
             for _ in 0..read_int(&mut data).unwrap_or_default().min(64) {
@@ -335,6 +335,9 @@ impl Player {
         }
     }
     pub(crate) async fn receive_effect(&self, kind: E, time: i32, amp: u8, scale: f32) {
+        if self.living_entity.health.load() <= 0.0 || self.gamemode.load() == GameMode::Spectator {
+            return;
+        }
         match kind {
             E::InstantHealth => {
                 self.set_health(
@@ -356,12 +359,12 @@ impl Player {
                 self.send_health().await;
             }
             _ => {
-                let duration = (time as f32 * scale).round() as i32;
-                if self.living_entity.get_effect(kind).await.is_some_and(|e| {
-                    e.amplifier > amp || (e.amplifier == amp && e.duration >= duration)
-                }) {
-                    return;
-                }
+                // try_add_effect already compares amplifier and infinite durations under one lock.
+                let duration = if time == -1 {
+                    -1
+                } else {
+                    (time as f32 * scale).round() as i32
+                };
                 self.add_effect(
                     Effect {
                         r#type: kind,
@@ -391,11 +394,17 @@ impl Player {
         let mut poison = false;
         let mut wither = false;
         active.retain(|kind, e| {
+            // Infinite effects have no countdown to drive their periodic actions.
+            let clock = if e.duration == -1 {
+                self.tick_counter.load(Relaxed)
+            } else {
+                e.duration
+            };
             let interval = |base: i32| (base >> e.amplifier.min(7)).max(1);
             match kind {
-                E::Regeneration => heal = e.duration % interval(50) == 0,
-                E::Poison => poison = e.duration % interval(25) == 0,
-                E::Wither => wither = e.duration % interval(40) == 0,
+                E::Regeneration => heal = clock % interval(50) == 0,
+                E::Poison => poison = clock % interval(25) == 0,
+                E::Wither => wither = clock % interval(40) == 0,
                 E::Hunger => self
                     .hunger_manager
                     .add_exhausten(0.005 * (1. + f32::from(e.amplifier))),
@@ -573,16 +582,16 @@ impl EntityBase for Bottle {
                     (e.entity_id != self.owner || age > 5)
                         && e.bounding_box.load().squared_magnitude(next) < 0.04
                 };
-                if w.players
+                if w.players.read().await.values().any(|p| {
+                    p.gamemode.load() != GameMode::Spectator
+                        && p.living_entity.health.load() > 0.0
+                        && touches(&p.living_entity.entity)
+                }) || w
+                    .entities
                     .read()
                     .await
                     .values()
-                    .any(|p| touches(&p.living_entity.entity))
-                    || w.entities
-                        .read()
-                        .await
-                        .values()
-                        .any(|e| e.get_living_entity().is_some() && touches(e.get_entity()))
+                    .any(|e| e.get_living_entity().is_some() && touches(e.get_entity()))
                 {
                     impact = Some(at);
                     break;
@@ -642,6 +651,11 @@ impl EntityBase for Bottle {
         };
         let list = effects(&self.stack);
         for player in w.nearby_player_list(pos, radius).await.iter() {
+            if player.gamemode.load() == GameMode::Spectator
+                || player.living_entity.health.load() <= 0.0
+            {
+                continue;
+            }
             let scale = if self.cloud {
                 0.25
             } else {
@@ -720,7 +734,11 @@ impl EntityBase for Bottle {
                     living
                         .add_effect(Effect {
                             r#type: kind,
-                            duration: (time as f32 * scale) as i32,
+                            duration: if time == -1 {
+                                -1
+                            } else {
+                                (time as f32 * scale) as i32
+                            },
                             amplifier: amp,
                             ambient: false,
                             show_particles: true,
@@ -735,7 +753,7 @@ impl EntityBase for Bottle {
 
 // PotionContents carries custom effects after the optional potion ID and color.
 // Only the active instance in each hidden-effect chain applies on impact.
-fn custom_arrow_effects(mut data: &[u8]) -> Option<Vec<(E, i32, u8)>> {
+fn custom_potion_effects(mut data: &[u8]) -> Option<Vec<(E, i32, u8)>> {
     fn flag(data: &mut &[u8]) -> Option<bool> {
         let (&value, tail) = data.split_first()?;
         *data = tail;
@@ -769,6 +787,19 @@ fn custom_arrow_effects(mut data: &[u8]) -> Option<Vec<(E, i32, u8)>> {
     }
     Some(list)
 }
+fn append_potion_effects(bytes: &[u8], list: &mut Vec<(E, i32, u8)>) {
+    let mut data = bytes;
+    if let Some((&1, tail)) = data.split_first() {
+        data = tail;
+        if let Some(id) = read_int(&mut data).and_then(|v| u8::try_from(v).ok()) {
+            list.extend(potion(id));
+        }
+    }
+    if let Some(custom) = custom_potion_effects(bytes) {
+        list.extend(custom);
+    }
+}
+
 fn arrow_effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
     if stack.item.id == Item::SPECTRAL_ARROW.id {
         return vec![(E::Glowing, 200, 0)];
@@ -778,19 +809,12 @@ fn arrow_effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
     }
     let mut list = Vec::new();
     if let Some((_, bytes)) = stack.patch.added.iter().find(|x| x.0 == 41) {
-        let mut data = bytes.as_slice();
-        if let Some((&1, tail)) = data.split_first() {
-            data = tail;
-            if let Some(id) = read_int(&mut data).and_then(|v| u8::try_from(v).ok()) {
-                list.extend(potion(id));
-            }
-        }
-        if let Some(custom) = custom_arrow_effects(bytes) {
-            list.extend(custom);
-        }
+        append_potion_effects(bytes, &mut list);
     }
     for (_, time, _) in &mut list {
-        *time = (*time / 8).max(1);
+        if *time != -1 {
+            *time = (*time / 8).max(1);
+        }
     }
     list
 }
