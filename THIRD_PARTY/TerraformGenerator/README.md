@@ -9,4 +9,11 @@ Upstream paths relative to `common/src/main/java/org/terraform/`:
 - `structure/small/DesertWellPopulator.java` and `structure/small/camp/AbandonedCampPopulator.java` — placement salts, probabilities, habitat selection and well depth.
 - `biome/flat/PlainsHandler.java` and `main/config/TConfig.java` — vegetation probabilities and generation defaults.
 
+Additional Rust adaptations in `pumpkin-world/src/generation/implementation/terraform/` retain the same Apache-2.0 license.
+
+- `coregen/TerraformPopulator.java`, `populators/OrePopulator.java`, `populators/AmethystGeodePopulator.java` and `main/config/TConfig.java` — ore settings, height filters, noisy veins and geode shells. Rust uses bounded candidate replay, separate seeded draws and chunk-contained geodes.
+- `biome/flat/TaigaHandler.java`, `SavannaHandler.java`, `CherryGroveHandler.java` and `ForestHandler.java` — biome-specific tree families and vegetation. The procedural canopies and placement checks are original.
+- `coregen/HeightMap.java`, `data/TerraformWorld.java`, `biome/beach/SandyBeachHandler.java` and `biome/mountainous/AbstractMountainHandler.java` — river falloff, climate seeds, shore materials and ridge shaping. The Rust pass adapts the existing surface.
+- `cave/CheeseCave.java`, `NoiseRavine.java`, `NoiseCaveRegistry.java` and decorators under `biome/cavepopulators/` — noise scales, suppression, barriers and cluster concepts. The Rust pass interpolates density on a coarse grid and keeps the existing aquifers.
+
 Changes for this fork: Rust noise functions, tapered elevation changes on Pumpkin's existing terrain, local footprint checks, chunk-safe placement, and original procedural geometry for wells, tents and trees. No Bukkit, NMS, Java bytecode or schematic files are bundled.

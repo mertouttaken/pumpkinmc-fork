@@ -1,6 +1,11 @@
 //! Rust adaptation of Hex27/TerraformGenerator (Apache-2.0).
 //! See THIRD_PARTY/TerraformGenerator for attribution and modification details.
 //! Retains Pumpkin's noise, caves and biome sampler. All writes are chunk-local.
+mod caves;
+mod geode;
+mod landscape;
+mod minerals;
+mod woodland;
 use super::*;
 use crate::block::registry::get_state_by_state_id;
 use ::noise::{NoiseFn, OpenSimplex, Perlin};
@@ -10,8 +15,11 @@ use std::sync::LazyLock;
 
 pub(super) struct Terrain {
     seed: u64,
+    climate: landscape::Climate,
+    caves: caves::Caves,
     core: OpenSimplex,
     attrition: Perlin,
+    mineral_noise: OpenSimplex,
 }
 
 fn sample(noise: &impl NoiseFn<f64, 2>, x: i32, z: i32, mut frequency: f64, octaves: usize) -> f64 {
@@ -65,7 +73,15 @@ impl Terrain {
     pub(super) fn new(seed: u64) -> Self {
         Self {
             seed,
+            climate: landscape::Climate::new(seed),
+            caves: caves::Caves::new(seed),
             core: OpenSimplex::new(seed as u32),
+            mineral_noise: OpenSimplex::new(
+                ((seed ^ (seed >> 32)) as u32)
+                    .wrapping_add(31)
+                    .wrapping_mul(31)
+                    .wrapping_add(7118794),
+            ),
             attrition: Perlin::new((seed as u32).wrapping_add(113)),
         }
     }
@@ -144,6 +160,26 @@ impl Terrain {
                 land[index(x, z)] = Surface { y, biome: kind };
             }
         }
+        landscape::shape(self, pos, b, &mut land);
+        self.caves.carve(pos, b, &mut land);
+        // The existing packet encoder uses one biome per section. Keep cave
+        // sections intact and update only the sampled surface and the air above.
+        let center = land[index(8, 8)];
+        if center.y >= -64 {
+            let original = biome(8, center.y, 8);
+            if center.biome != original {
+                for name in &mut chunk.generated_biomes[((center.y + 64) / 16) as usize..] {
+                    if name == original.registry_name() {
+                        *name = center.biome.registry_name().to_owned();
+                    }
+                }
+                chunk.generated_biomes[((center.y + 64) / 16) as usize] =
+                    center.biome.registry_name().to_owned();
+            }
+        }
+        self.caves.decorate(self.seed, pos, b, &land, proto);
+        geode::populate(self.seed, pos, b, &land);
+        minerals::populate(self, pos, b, &land);
         for kind in [Feature::Well, Feature::Camp] {
             if let Some((x, z)) = kind.candidate(self.seed, pos) {
                 let ground = land[index(x, z)];
@@ -167,13 +203,15 @@ impl Terrain {
             }
         }
         decorate(b, &land, random(self.seed, 37651, pos.x, pos.z));
-        // Include trees and roofs. No feature in this pass exceeds eight blocks.
+        woodland::populate(b, &land, random(self.seed, 764523, pos.x, pos.z));
+        landscape::shore_plants(b, &land, random(self.seed, 281376, pos.x, pos.z));
+        // Tallest canopy is ten blocks above the trunk base, with one block of slope.
         for z in 0..16 {
             for x in 0..16 {
                 let i = index(x, z);
                 let mut surface = -65;
                 let mut motion = -65;
-                for y in (-64..=(land[i].y + 8).min(319)).rev() {
+                for y in (-64..=(land[i].y + 11).min(319)).rev() {
                     let id = state(b, x, y, z);
                     if id == 0 {
                         continue;

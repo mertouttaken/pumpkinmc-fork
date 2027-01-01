@@ -4,7 +4,7 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
-- **Optional Overworld generation:** [Terraform port](docs/terraform-generation.md) uses `terraform_generation = false` by default. Only new chunks receive terrain shaping, wells, camps and vegetation when enabled. Keep the [Apache-2.0 attribution](THIRD_PARTY/TerraformGenerator/README.md) with distributions. Owner world testing pending.
+- **Optional Overworld generation:** [Terraform port](docs/terraform-generation.md) uses `terraform_generation = false` by default. Only new chunks receive terrain shaping, wells, camps, vegetation, ores, geodes and cave decoration when enabled. [Transfer roadmap](docs/terraform-roadmap.md) phases 1–6 are in source. Phase 7 is next. Keep the [Apache-2.0 attribution](THIRD_PARTY/TerraformGenerator/README.md) with distributions. Owner world testing pending.
 
 - **Optimization handoff:** See [optimization roadmap](docs/optimization-roadmap.md) for completed work, the next unchecked phase and owner verification limits.
 
