@@ -117,6 +117,26 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
             n
         }};
     }
+    macro_rules! signed_var {
+        ($min:expr) => {{
+            let mut n = 0u32;
+            for shift in (0..=28).step_by(7) {
+                let b = byte!();
+                if shift == 28 && b > 15 {
+                    return Err(de::Error::custom("invalid component integer"));
+                }
+                n |= u32::from(b & 127) << shift;
+                if b < 128 {
+                    break;
+                }
+            }
+            let v = n as i32;
+            if v < $min {
+                return Err(de::Error::custom("component value out of range"));
+            }
+            v
+        }};
+    }
     match id {
         36 | 38 => {
             var!(2147483647);
@@ -343,7 +363,7 @@ fn component<'de, A: SeqAccess<'de>>(seq: &mut A, id: i32, depth: u8) -> Result<
                 var!(65535);
                 for depth in 0..16 {
                     var!(255);
-                    var!(i32::MAX as u32);
+                    signed_var!(-1);
                     byte!();
                     byte!();
                     byte!();
@@ -492,14 +512,25 @@ impl<'de> Deserialize<'de> for Slot {
                         .next_element::<VarInt>()?
                         .ok_or_else(|| de::Error::custom("component id"))?
                         .0;
+                    if patch.added.iter().any(|(added_id, _)| *added_id == id) {
+                        return Err(de::Error::custom("duplicate component id"));
+                    }
                     patch.added.push((id, component(&mut seq, id, 0)?));
                 }
                 for _ in 0..num_components_to_remove.0 {
-                    patch.removed.push(
-                        seq.next_element::<VarInt>()?
-                            .ok_or_else(|| de::Error::custom("removed component id"))?
-                            .0,
-                    );
+                    let id = seq
+                        .next_element::<VarInt>()?
+                        .ok_or_else(|| de::Error::custom("removed component id"))?
+                        .0;
+                    if !(0..=66).contains(&id) {
+                        return Err(de::Error::custom("invalid removed component id"));
+                    }
+                    if patch.removed.contains(&id)
+                        || patch.added.iter().any(|(added_id, _)| *added_id == id)
+                    {
+                        return Err(de::Error::custom("duplicate component id"));
+                    }
+                    patch.removed.push(id);
                 }
                 Ok(Slot {
                     item_count,

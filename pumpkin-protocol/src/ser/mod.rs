@@ -246,8 +246,9 @@ impl<R: Read> NetworkReadExt for R {
         &mut self,
         parse: impl Fn(&mut Self) -> Result<G, ReadingError>,
     ) -> Result<Vec<G>, ReadingError> {
-        let len = self.get_var_int()?.0 as usize;
-        let mut list = Vec::with_capacity(len);
+        let len = usize::try_from(self.get_var_int()?.0)
+            .map_err(|_| ReadingError::Message("Negative list length".into()))?;
+        let mut list = Vec::with_capacity(len.min(1024));
         for _ in 0..len {
             list.push(parse(self)?);
         }

@@ -82,6 +82,8 @@ pub struct GameRules {
     pub players_sleeping_percentage: i32,
     pub random_tick_speed: i32,
     pub spawn_radius: i32,
+    #[serde(skip)]
+    failed: bool,
 }
 
 impl Default for GameRules {
@@ -114,11 +116,20 @@ impl Default for GameRules {
             players_sleeping_percentage: 100,
             random_tick_speed: 3,
             spawn_radius: 10,
+            failed: false,
         }
     }
 }
 
 impl GameRules {
+    #[must_use]
+    pub fn failed() -> Self {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
+    }
+
     pub fn load(world_path: &Path) -> io::Result<Self> {
         let path = world_path.join(GAMERULES_FILE);
         let data = match fs::read(&path) {
@@ -129,6 +140,11 @@ impl GameRules {
     }
 
     pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other(
+                "Refusing to overwrite unreadable gamerules state",
+            ));
+        }
         let path = world_path.join(GAMERULES_FILE);
         if *self == Self::default() {
             if path.exists() {
@@ -136,9 +152,9 @@ impl GameRules {
             }
             return Ok(());
         }
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
-        fs::rename(tmp, path)
+        fs::create_dir_all(world_path)?;
+        let bytes = serde_json::to_vec(self)?;
+        pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
 
     #[must_use]

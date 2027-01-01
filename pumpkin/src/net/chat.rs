@@ -330,16 +330,14 @@ impl SignatureCache {
     }
 
     pub fn push(&mut self, last_seen: &[[u8; 256]], own: Option<[u8; 256]>) {
-        // Match vanilla MessageSignatureCache order: last_seen[0..] then own at front.
-        for sig in own.into_iter().chain(last_seen.iter().rev().copied()) {
+        // Match vanilla MessageSignatureCache order: [own, last_seen[n-1], ..., last_seen[0], ...older].
+        for sig in last_seen.iter().copied().chain(own) {
             if let Some(pos) = self.index_of(&sig) {
                 self.entries.remove(pos);
             }
             self.entries.push_front(sig);
-            if self.entries.len() > SIGNATURE_CACHE_SIZE {
-                self.entries.pop_back();
-            }
         }
+        self.entries.truncate(SIGNATURE_CACHE_SIZE);
     }
 }
 

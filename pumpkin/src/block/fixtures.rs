@@ -493,19 +493,15 @@ pub async fn placement(
 
 impl World {
     pub async fn save_signs(&self) -> io::Result<()> {
-        let path = pumpkin_config::BASIC_CONFIG
-            .get_world_path()
-            .join("pumpkin-signs.json");
+        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        let path = world_path.join("pumpkin-signs.json");
         let signs = self.signs.lock().await;
         if signs.is_empty() && !path.exists() {
             return Ok(());
         }
-        let tmp = path.with_extension("tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_vec(&signs.values().collect::<Vec<_>>())?,
-        )?;
-        fs::rename(tmp, path)
+        let bytes = serde_json::to_vec(&signs.values().collect::<Vec<_>>())?;
+        fs::create_dir_all(&world_path)?;
+        pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
     pub async fn store_sign(&self, s: SUpdateSign, hanging: bool) {
         let p = s.location;

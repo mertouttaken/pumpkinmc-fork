@@ -49,6 +49,7 @@ impl CustomBossbar {
 
 pub struct CustomBossbars {
     pub custom_bossbars: HashMap<String, CustomBossbar>,
+    failed: bool,
 }
 
 impl Default for CustomBossbars {
@@ -62,6 +63,15 @@ impl CustomBossbars {
     pub fn new() -> Self {
         Self {
             custom_bossbars: HashMap::new(),
+            failed: false,
+        }
+    }
+
+    #[must_use]
+    pub fn failed() -> Self {
+        Self {
+            custom_bossbars: HashMap::new(),
+            failed: true,
         }
     }
 
@@ -72,10 +82,18 @@ impl CustomBossbars {
             res => res?,
         };
         let custom_bossbars: HashMap<String, CustomBossbar> = serde_json::from_slice(&data)?;
-        Ok(Self { custom_bossbars })
+        Ok(Self {
+            custom_bossbars,
+            failed: false,
+        })
     }
 
     pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other(
+                "Refusing to overwrite unreadable bossbar state",
+            ));
+        }
         let path = world_path.join(BOSSBARS_FILE);
         if self.custom_bossbars.is_empty() {
             if path.exists() {
@@ -83,9 +101,9 @@ impl CustomBossbars {
             }
             return Ok(());
         }
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&self.custom_bossbars)?)?;
-        fs::rename(tmp, path)
+        fs::create_dir_all(world_path)?;
+        let bytes = serde_json::to_vec(&self.custom_bossbars)?;
+        pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
 
     #[must_use]

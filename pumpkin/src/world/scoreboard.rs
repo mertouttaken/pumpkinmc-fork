@@ -93,12 +93,21 @@ pub struct Scoreboard {
     display_slots: HashMap<i32, String>,
     scores: HashMap<(String, String), ScoreboardScore>,
     teams: HashMap<String, ScoreboardTeam>,
+    failed: bool,
 }
 
 impl Scoreboard {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub fn failed() -> Self {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
     }
 
     pub fn load(world_path: &Path) -> io::Result<Self> {
@@ -164,6 +173,11 @@ impl Scoreboard {
     }
 
     pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other(
+                "Refusing to overwrite unreadable scoreboard state",
+            ));
+        }
         let path = world_path.join(SCOREBOARD_FILE);
         if self.objectives.is_empty()
             && self.display_slots.is_empty()
@@ -218,9 +232,9 @@ impl Scoreboard {
                 })
                 .collect(),
         };
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&saved)?)?;
-        fs::rename(tmp, path)
+        fs::create_dir_all(world_path)?;
+        let bytes = serde_json::to_vec(&saved)?;
+        pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
 
     #[must_use]

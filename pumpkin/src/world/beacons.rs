@@ -31,9 +31,18 @@ struct PersistedBeacon {
 #[derive(Default)]
 pub struct BeaconStore {
     pub entries: HashMap<BlockPos, ActiveBeacon>,
+    failed: bool,
 }
 
 impl BeaconStore {
+    #[must_use]
+    pub fn failed() -> Self {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
+    }
+
     fn path(world_path: &Path) -> PathBuf {
         world_path.join(FILE)
     }
@@ -57,10 +66,18 @@ impl BeaconStore {
                 },
             );
         }
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            failed: false,
+        })
     }
 
     pub fn save(&self, world_path: &Path) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other(
+                "Refusing to overwrite unreadable beacon state",
+            ));
+        }
         fs::create_dir_all(world_path)?;
         let list: Vec<PersistedBeacon> = self
             .entries
