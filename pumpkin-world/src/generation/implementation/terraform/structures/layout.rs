@@ -1,5 +1,6 @@
 //! Original procedural rooms. All coordinates, including facings, are local to a site.
 use super::*;
+pub(super) mod village;
 use crate::chunk::StructureMarker;
 struct Brush<'a> {
     s: Site,
@@ -231,66 +232,6 @@ impl Brush<'_> {
                 self.loot(-3, 1, 2);
             }
         }
-    }
-    fn village(&mut self) {
-        self.platform(0, 0, 26, 1, Block::DIRT_PATH);
-        self.platform(0, 0, 1, 19, Block::DIRT_PATH);
-        for (i, x) in [-17, 0, 17].into_iter().enumerate() {
-            for d in [-1, 1] {
-                let z = d * 11;
-                self.platform(x, d * 4, 1, 3, Block::DIRT_PATH);
-                self.platform(x, z, 5, 5, Block::COBBLESTONE);
-                self.room(x, z, 4, 5, Block::OAK_PLANKS);
-                for j in [-4, 4] {
-                    for k in [-4, 4] {
-                        self.fill([x + j, 1, z + k], [x + j, 4, z + k], Block::OAK_LOG);
-                    }
-                    self.fill([x + j, 2, z - 1], [x + j, 3, z + 1], Block::GLASS);
-                }
-                for a in -5i32..=5 {
-                    let h = 5 + (5 - a.abs()) / 2;
-                    self.fill([x + a, 5, z - 5], [x + a, h, z + 5], Block::SPRUCE_PLANKS);
-                }
-                // Place from the road toward the interior. Both halves share
-                // the same rotated facing, hinge, power and open state.
-                let face = ["north", "east", "south", "west"]
-                    [((self.s.turn + if d > 0 { 2 } else { 0 }) % 4) as usize];
-                let door = Block::OAK_DOOR;
-                for (half, y) in [("lower", 1), ("upper", 2)] {
-                    if let Some(id) = door.with_property_values(
-                        door.default_state_id,
-                        &[
-                            ("half", half),
-                            ("facing", face),
-                            ("hinge", if d > 0 { "left" } else { "right" }),
-                            ("powered", "false"),
-                            ("open", "false"),
-                        ],
-                    ) {
-                        self.id(x, y, z - d * 4, id);
-                    }
-                }
-                self.set(
-                    x + 3,
-                    1,
-                    z + d * 3,
-                    [Block::COMPOSTER, Block::SMITHING_TABLE, Block::LECTERN][i].clone(),
-                );
-                self.lamp(x, 4, z);
-                let bed = Block::RED_BED;
-                for (part, offset) in [("foot", 2), ("head", 3)] {
-                    if let Some(id) = bed.with_property_values(
-                        bed.default_state_id,
-                        &[("facing", face), ("part", part)],
-                    ) {
-                        self.id(x - 2, 1, z + d * offset, id);
-                    }
-                }
-                self.loot(x - 3, 1, z);
-                self.mark(x, 1, z, "villager");
-            }
-        }
-        self.set(3, 1, 0, Block::BELL);
     }
     fn landmark(&mut self) {
         match self.s.kind {

@@ -16,6 +16,7 @@ pub(super) struct Cache {
 #[derive(Clone, Copy)]
 pub(super) struct Site {
     kind: &'static str,
+    style: layout::village::Style,
     x: i32,
     pub(super) y: i32,
     z: i32,
@@ -99,6 +100,7 @@ impl Terrain {
                     if enabled(kind) {
                         list.push(Site {
                             kind,
+                            style: layout::village::Style::at(name),
                             x: p.x * 16 + 8,
                             y,
                             z: p.z * 16 + 8,

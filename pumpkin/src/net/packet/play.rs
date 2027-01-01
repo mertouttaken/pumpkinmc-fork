@@ -133,7 +133,7 @@ impl Player {
     }
 
     pub async fn handle_position(self: &Arc<Self>, packet: SPlayerPosition) {
-        if !self.has_client_loaded() {
+        if !self.has_client_loaded() || self.awaiting_teleport.lock().await.is_some() {
             return;
         }
         // y = feet Y
@@ -226,7 +226,7 @@ impl Player {
     }
 
     pub async fn handle_position_rotation(self: &Arc<Self>, packet: SPlayerPositionRotation) {
-        if !self.has_client_loaded() {
+        if !self.has_client_loaded() || self.awaiting_teleport.lock().await.is_some() {
             return;
         }
         // y = feet Y
@@ -427,7 +427,7 @@ impl Player {
     }
 
     pub async fn handle_player_ground(&self, ground: &SSetPlayerGround) {
-        if !self.has_client_loaded() {
+        if !self.has_client_loaded() || self.awaiting_teleport.lock().await.is_some() {
             return;
         }
         self.update_fall_distance(0.0, ground.flags.grounded())

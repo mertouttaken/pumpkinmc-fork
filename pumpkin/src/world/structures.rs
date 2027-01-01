@@ -24,6 +24,35 @@ fn loot(m: &StructureMarker) -> Vec<Option<ItemStack>> {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (seed >> 8) % n
     };
+    if matches!(
+        m.kind.as_str(),
+        "weaponsmith" | "toolsmith" | "armorer" | "library" | "temple" | "cartographer" | "village"
+    ) {
+        let mut slots = vec![None; 27];
+        let start = roll(27) as usize;
+        for i in 0..3 + roll(5) as usize {
+            let (item, limit) = match (m.kind.as_str(), roll(100)) {
+                ("weaponsmith" | "toolsmith", 0..=4) => (Item::DIAMOND, 3),
+                ("weaponsmith", 5..=14) => (Item::IRON_SWORD, 1),
+                ("toolsmith", 5..=14) => (Item::IRON_PICKAXE, 1),
+                ("armorer", 0..=14) => (Item::IRON_HELMET, 1),
+                ("weaponsmith" | "armorer" | "toolsmith", 15..=43) => (Item::IRON_INGOT, 5),
+                ("weaponsmith" | "armorer" | "toolsmith", 44..=52) => (Item::GOLD_INGOT, 3),
+                ("weaponsmith", 53..=64) => (Item::OBSIDIAN, 4),
+                ("library", 0..=45) => (Item::BOOK, 4),
+                ("cartographer", 0..=24) => (Item::MAP, 2),
+                ("cartographer" | "library", 46..=75) => (Item::PAPER, 5),
+                ("temple", 0..=40) => (Item::REDSTONE, 4),
+                (_, 0..=16) => (Item::EMERALD, 2),
+                (_, 17..=35) => (Item::POTATO, 5),
+                (_, 36..=54) => (Item::WHEAT, 5),
+                (_, 55..=75) => (Item::APPLE, 3),
+                _ => (Item::BREAD, 4),
+            };
+            slots[(start + i * 7) % 27] = Some(ItemStack::new((1 + roll(limit)) as u8, item));
+        }
+        return slots;
+    }
     let rare = match m.kind.as_str() {
         "village" => Item::EMERALD,
         "igloo" => Item::GOLDEN_APPLE,
@@ -148,9 +177,14 @@ impl World {
                         };
                         self.configure_spawner(p, kind).await;
                     }
-                    "villager" | "pillager" | "witch" | "guardian" => {
+                    "villager" | "pillager" | "witch" | "guardian" | "cat" | "iron_golem"
+                    | "sheep" | "cow" => {
                         let kind = match m.kind.as_str() {
                             "villager" => EntityType::VILLAGER,
+                            "cat" => EntityType::CAT,
+                            "iron_golem" => EntityType::IRON_GOLEM,
+                            "sheep" => EntityType::SHEEP,
+                            "cow" => EntityType::COW,
                             "pillager" => EntityType::PILLAGER,
                             "guardian" => EntityType::GUARDIAN,
                             _ => EntityType::WITCH,

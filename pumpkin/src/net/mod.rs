@@ -627,13 +627,24 @@ impl Client {
             return;
         }
 
-        let packet_buf = Bytes::from(packet_buf);
+        self.write_immediate_data(Bytes::from(packet_buf), control)
+            .await;
+    }
+
+    pub(crate) async fn send_landing_data(&self, packet: Bytes) -> bool {
+        if self.closed.load(std::sync::atomic::Ordering::Relaxed) || self.play_paused() {
+            return false;
+        }
+        self.write_immediate_data(packet, false).await
+    }
+
+    async fn write_immediate_data(&self, packet_buf: Bytes, control: bool) -> bool {
         if !control && !crate::plugin::network::send(self, &packet_buf).await {
-            return;
+            return false;
         }
         let mut writer = self.network_writer.lock().await;
         if !control && self.play_paused() {
-            return;
+            return false;
         }
         if let Err(err) = writer.write_packet(packet_buf).await {
             // It is expected that the packet will fail if we are closed
@@ -643,7 +654,9 @@ impl Client {
                 // unknown state
                 self.close();
             }
+            return false;
         }
+        true
     }
 
     /// Processes all packets received from the connected client in a loop.

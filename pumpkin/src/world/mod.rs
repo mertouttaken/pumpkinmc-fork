@@ -1383,6 +1383,55 @@ impl World {
             && at(pos.up()).is_some_and(|(_, s)| s.air)
     }
 
+    /// Only natural world spawn selection needs this extra clearance. Beds
+    /// and explicit /setworldspawn locations may be in small rooms.
+    fn clear_spawn_area(chunk: &ChunkData, pos: BlockPos) -> bool {
+        if !(-63..=317).contains(&pos.0.y) {
+            return false;
+        }
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let p = BlockPos(pos.0.add_raw(dx, 0, dz));
+                let (key, rel) = p.chunk_and_chunk_relative_position();
+                if key != chunk.position || !Self::supported_landing(chunk, p) {
+                    return false;
+                }
+                let Some((floor, state)) = chunk
+                    .get_block(p.down().chunk_and_chunk_relative_position().1.into())
+                    .and_then(get_block_and_state_by_state_id)
+                else {
+                    return false;
+                };
+                if state.is_liquid
+                    || floor.name.ends_with("_leaves")
+                    || floor.name.ends_with("_log")
+                    || floor.name.ends_with("_ice")
+                    || floor.name == "ice"
+                    || !pumpkin_world::block::registry::collision_shapes(state.id)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|s| {
+                            s.min[0] <= 0.
+                                && s.max[0] >= 1.
+                                && s.min[2] <= 0.
+                                && s.max[2] >= 1.
+                                && s.max[1] == 1.
+                        })
+                {
+                    return false;
+                }
+                if !chunk
+                    .get_block(rel.add_raw(0, 2, 0).into())
+                    .and_then(get_state_by_state_id)
+                    .is_some_and(|s| s.air)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Search the nine local chunks first, then sample larger rings. The cap
     /// avoids generating an entire ocean just to find a shoreline.
     async fn find_spawn_surface(&self, origin: BlockPos) -> Option<BlockPos> {
@@ -1406,8 +1455,9 @@ impl World {
                     };
                     let data = chunk.read().await;
 
-                    for x in x0..x0 + 16 {
-                        for z in z0..z0 + 16 {
+                    // Leave a margin so the entire landing is in the first chunk.
+                    for x in x0 + 1..x0 + 15 {
+                        for z in z0 + 1..z0 + 15 {
                             let d =
                                 i64::from(x - origin.0.x).pow(2) + i64::from(z - origin.0.z).pow(2);
                             if d >= distance {
@@ -1421,23 +1471,7 @@ impl World {
                             if !border.contains_block(&pos) {
                                 continue;
                             }
-                            let local = pos.down().chunk_and_chunk_relative_position().1;
-                            let Some((floor, state)) = data
-                                .get_block(local.into())
-                                .and_then(get_block_and_state_by_state_id)
-                            else {
-                                continue;
-                            };
-                            if state.is_liquid
-                                || !state.is_solid
-                                || floor.name.ends_with("_leaves")
-                                || floor.name.ends_with("_log")
-                                || floor.name.ends_with("_ice")
-                                || floor.name == "ice"
-                            {
-                                continue;
-                            }
-                            if Self::supported_landing(&data, pos) {
+                            if Self::clear_spawn_area(&data, pos) {
                                 if d == 0 {
                                     return Some(pos);
                                 }
@@ -1665,7 +1699,8 @@ impl World {
         };
 
         // Teleport
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let first_join = !player.has_played_before.load(Ordering::Relaxed);
+        let (position, yaw, pitch) = if !first_join {
             let position = player.position();
             let yaw = player.living_entity.entity.yaw.load(); //info.spawn_angle;
             let pitch = player.living_entity.entity.pitch.load();
@@ -1685,6 +1720,24 @@ impl World {
             let pitch = 0.0;
 
             (position, yaw, pitch)
+        };
+
+        // Start waiting for level chunks. Sets the "Loading Terrain" screen
+        log::debug!("Sending waiting chunks to {}", player.gameprofile.name);
+        player
+            .client
+            .send_packet_now(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
+            .await;
+        // On a fresh join, publish the floor before the position. Async
+        // generation of the remaining view can complete in any order.
+        let initial_chunk = if first_join {
+            self.send_landing_chunk(
+                &player,
+                BlockPos::floored(position.x, position.y, position.z),
+            )
+            .await
+        } else {
+            None
         };
 
         let velocity = player.living_entity.entity.velocity.load();
@@ -1882,13 +1935,6 @@ impl World {
         // Set skin parts
         player.send_client_information().await;
 
-        // Start waiting for level chunks. Sets the "Loading Terrain" screen
-        log::debug!("Sending waiting chunks to {}", player.gameprofile.name);
-        player
-            .client
-            .send_packet_now(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
-            .await;
-
         self.worldborder
             .lock()
             .await
@@ -1902,7 +1948,7 @@ impl World {
         self.send_weather(&player).await;
 
         // Spawn in initial chunks
-        chunker::player_join(&player).await;
+        chunker::player_join(&player, initial_chunk).await;
 
         let bossbars = server
             .bossbars
@@ -2046,7 +2092,7 @@ impl World {
         .await;
         player.send_client_information().await;
 
-        chunker::player_join(player).await;
+        chunker::player_join(player, None).await;
         // Update commands
 
         player.send_health().await;
@@ -2275,6 +2321,41 @@ impl World {
         player.sync_player_attributes().await;
         player.last_sent_xp.store(-1, Ordering::Relaxed);
         player.tick_experience().await;
+    }
+
+    async fn send_landing_chunk(
+        &self,
+        player: &Arc<Player>,
+        pos: BlockPos,
+    ) -> Option<Vector2<i32>> {
+        use pumpkin_protocol::client::play::CCenterChunk;
+        let key = pos.chunk_and_chunk_relative_position().0;
+        // safe_world_spawn already loaded and validated this chunk.
+        let chunk = self.get_chunk(&pos).await.ok()?;
+        let world = player.world().await.clone();
+        send_cancellable! {{
+            ChunkSend {world,chunk,cancelled:false};
+            'cancelled: {return Some(key);}
+        }}
+        let chunk = event.chunk;
+        let packet = event.world.get_or_build_chunk_packet(key, &chunk).await?;
+        player
+            .client
+            .send_packet_now(&CCenterChunk {
+                chunk_x: key.x.into(),
+                chunk_z: key.z.into(),
+            })
+            .await;
+        if !player.client.send_landing_data(packet).await {
+            return None;
+        }
+        log::debug!(
+            "Sent initial terrain at {}, {} before teleport to {:?}",
+            key.x,
+            key.z,
+            pos
+        );
+        Some(key)
     }
 
     // NOTE: This function doesn't actually await on anything, it just spawns two tokio tasks

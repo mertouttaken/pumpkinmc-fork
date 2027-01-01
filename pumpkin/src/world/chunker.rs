@@ -2,6 +2,7 @@ use std::{num::NonZeroU8, sync::Arc};
 
 use pumpkin_config::BASIC_CONFIG;
 use pumpkin_protocol::client::play::{CCenterChunk, CUnloadChunk};
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
 use crate::entity::player::Player;
@@ -13,7 +14,7 @@ pub async fn get_view_distance(player: &Player) -> NonZeroU8 {
     )
 }
 
-pub async fn player_join(player: &Arc<Player>) {
+pub async fn player_join(player: &Arc<Player>, initial: Option<Vector2<i32>>) {
     let chunk_pos = player.living_entity.entity.chunk_pos.load();
 
     log::debug!("Sending center chunk to {}", player.gameprofile.name);
@@ -65,10 +66,13 @@ pub async fn player_join(player: &Arc<Player>) {
         view_distance
     );
 
-    update_position(player).await;
+    update_view(player, initial).await;
 }
 
 pub async fn update_position(player: &Arc<Player>) {
+    update_view(player, None).await;
+}
+async fn update_view(player: &Arc<Player>, initial: Option<Vector2<i32>>) {
     let entity = &player.living_entity.entity;
 
     let view_distance = get_view_distance(player).await;
@@ -140,6 +144,20 @@ pub async fn update_position(player: &Arc<Player>) {
                 .await;
         }
 
+        // The initial chunk still participates in watch/unwatch accounting.
+        if let Some(key) = initial
+            && loading_chunks.contains(&key)
+        {
+            loading_chunks.retain(|p| *p != key);
+            let loaded = world.level.try_get_chunk(key).map(|v| v.value().clone());
+            if let Some(chunk) = loaded {
+                if !chunk.read().await.generation.markers.is_empty() {
+                    world.queue_structures(key);
+                }
+            }
+            player.send_signs(key.x, key.z).await;
+            player.send_spawners(key.x, key.z).await;
+        }
         if !loading_chunks.is_empty() {
             world.spawn_world_chunks(player.clone(), loading_chunks, new_chunk_center);
         }
