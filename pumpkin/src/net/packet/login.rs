@@ -110,23 +110,18 @@ impl Client {
         }
         // Default game profile, when no online mode
         // TODO: Make offline UUID
-        let mut gameprofile = self.gameprofile.lock().await;
         let proxy = &advanced_config().networking.proxy;
         if proxy.enabled {
             if proxy.velocity.enabled {
                 velocity::velocity_login(self).await;
             } else if proxy.bungeecord.enabled {
-                match bungeecord::bungeecord_login(
-                    &self.address,
-                    &self.server_address.lock().await,
-                    login_start.name,
-                )
-                .await
+                let server_address = self.server_address.lock().await.clone();
+                match bungeecord::bungeecord_login(&self.address, &server_address, login_start.name)
+                    .await
                 {
                     Ok((_ip, profile)) => {
                         // self.address.lock() = ip;
-                        self.finish_login(&profile).await;
-                        *gameprofile = Some(profile);
+                        self.finish_login(Some(server), profile).await;
                     }
                     Err(error) => self.kick(TextComponent::text(error.to_string())).await,
                 }
@@ -150,6 +145,7 @@ impl Client {
             }
 
             if BASIC_CONFIG.encryption {
+                *self.gameprofile.lock().await = Some(profile);
                 let verify_token: [u8; 4] = rand::random();
                 // Wait until we have sent the encryption packet to the client
                 self.send_packet_now(
@@ -157,10 +153,8 @@ impl Client {
                 )
                 .await;
             } else {
-                self.finish_login(&profile).await;
+                self.finish_login(Some(server), profile).await;
             }
-
-            *gameprofile = Some(profile);
         }
     }
 
@@ -181,9 +175,7 @@ impl Client {
             return;
         }
 
-        let mut gameprofile = self.gameprofile.lock().await;
-
-        let Some(profile) = gameprofile.as_mut() else {
+        let Some(mut profile) = self.gameprofile.lock().await.clone() else {
             self.kick(TextComponent::text("No `GameProfile`")).await;
             return;
         };
@@ -194,7 +186,7 @@ impl Client {
                 .authenticate(server, &shared_secret, &profile.name)
                 .await
             {
-                Ok(new_profile) => *profile = new_profile,
+                Ok(new_profile) => profile = new_profile,
                 Err(error) => {
                     self.kick(match error {
                         AuthError::FailedResponse => {
@@ -212,43 +204,7 @@ impl Client {
             }
         }
 
-        // Don't allow duplicate UUIDs
-        if let Some(online_player) = &server.get_player_by_uuid(profile.id).await {
-            log::debug!(
-                "Player (IP '{}', username '{}') tried to log in with the same UUID ('{}') as an online player (IP '{}', username '{}')",
-                &self.address.lock().await,
-                &profile.name,
-                &profile.id,
-                &online_player.client.address.lock().await,
-                &online_player.gameprofile.name
-            );
-            self.kick(TextComponent::translate(
-                "multiplayer.disconnect.duplicate_login",
-                [],
-            ))
-            .await;
-            return;
-        }
-
-        // Don't allow a duplicate username
-        if let Some(online_player) = &server.get_player_by_name(&profile.name).await {
-            log::debug!(
-                "A player (IP '{}', attempted username '{}') tried to log in with the same username as an online player (UUID '{}', IP '{}', username '{}')",
-                &self.address.lock().await,
-                &profile.name,
-                &profile.id,
-                &online_player.client.address.lock().await,
-                &online_player.gameprofile.name
-            );
-            self.kick(TextComponent::translate(
-                "multiplayer.disconnect.duplicate_login",
-                [],
-            ))
-            .await;
-            return;
-        }
-
-        self.finish_login(profile).await;
+        self.finish_login(Some(server), profile).await;
     }
 
     async fn enable_compression(&self) {
@@ -259,10 +215,76 @@ impl Client {
         self.set_compression(compression).await;
     }
 
-    async fn finish_login(&self, profile: &GameProfile) {
+    async fn reject_duplicate_login(&self, server: &Server, profile: &GameProfile) -> bool {
+        // Don't allow duplicate UUIDs
+        if let Some(online_player) = server.get_player_by_uuid(profile.id).await {
+            let incoming_addr = *self.address.lock().await;
+            let online_addr = *online_player.client.address.lock().await;
+            log::debug!(
+                "Player (IP '{}', username '{}') tried to log in with the same UUID ('{}') as an online player (IP '{}', username '{}')",
+                incoming_addr,
+                &profile.name,
+                &profile.id,
+                online_addr,
+                &online_player.gameprofile.name
+            );
+            self.kick(TextComponent::translate(
+                "multiplayer.disconnect.duplicate_login",
+                [],
+            ))
+            .await;
+            return true;
+        }
+
+        // Don't allow a duplicate username (case-insensitive)
+        if let Some(online_player) = server.get_player_by_name(&profile.name).await {
+            let incoming_addr = *self.address.lock().await;
+            let online_addr = *online_player.client.address.lock().await;
+            log::debug!(
+                "A player (IP '{}', attempted username '{}') tried to log in with the same username as an online player (UUID '{}', IP '{}', username '{}')",
+                incoming_addr,
+                &profile.name,
+                &online_player.gameprofile.id,
+                online_addr,
+                &online_player.gameprofile.name
+            );
+            self.kick(TextComponent::translate(
+                "multiplayer.disconnect.duplicate_login",
+                [],
+            ))
+            .await;
+            return true;
+        }
+
+        if server.is_login_pending(profile.id, &profile.name) {
+            let incoming_addr = *self.address.lock().await;
+            log::debug!(
+                "Player (IP '{}', username '{}', UUID '{}') tried to log in while another login for the same account is in progress",
+                incoming_addr,
+                &profile.name,
+                &profile.id
+            );
+            self.kick(TextComponent::translate(
+                "multiplayer.disconnect.duplicate_login",
+                [],
+            ))
+            .await;
+            return true;
+        }
+
+        false
+    }
+
+    async fn finish_login(&self, server: Option<&Server>, profile: GameProfile) {
+        if let Some(server) = server
+            && self.reject_duplicate_login(server, &profile).await
+        {
+            return;
+        }
+        *self.gameprofile.lock().await = Some(profile.clone());
         self.session_event(crate::net::session::SessionMessage::Ready)
             .await;
-        self.send_login_when_ready(profile).await;
+        self.send_login_when_ready(&profile).await;
     }
 
     async fn authenticate(
@@ -318,16 +340,12 @@ impl Client {
         log::debug!("Handling plugin");
         let velocity_config = &advanced_config().networking.proxy.velocity;
         if velocity_config.enabled {
-            let mut address = self.address.lock().await;
-            match velocity::receive_velocity_plugin_response(
-                address.port(),
-                velocity_config,
-                plugin_response,
-            ) {
+            let port = self.address.lock().await.port();
+            match velocity::receive_velocity_plugin_response(port, velocity_config, plugin_response)
+            {
                 Ok((profile, new_address)) => {
-                    self.finish_login(&profile).await;
-                    *self.gameprofile.lock().await = Some(profile);
-                    *address = new_address;
+                    *self.address.lock().await = new_address;
+                    self.finish_login(None, profile).await;
                 }
                 Err(error) => self.kick(TextComponent::text(error.to_string())).await,
             }
@@ -343,6 +361,12 @@ impl Client {
     pub async fn handle_login_acknowledged(&self, server: &Server) {
         log::debug!("Handling login acknowledgement");
         self.connection_state.store(ConnectionState::Config);
+        let profile = self.gameprofile.lock().await.clone();
+        if let Some(profile) = profile
+            && self.reject_duplicate_login(server, &profile).await
+        {
+            return;
+        }
         use pumpkin_protocol::client::config::{CConfigKeepAlive, CConfigPing, CEnabledFeatures};
         let id = rand::random::<i64>();
         *self.config_keep_alive.lock().await = Some((id, std::time::Instant::now()));

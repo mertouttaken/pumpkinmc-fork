@@ -1171,13 +1171,12 @@ impl Player {
 
     /// Sends the world time to only this player.
     pub async fn send_time(&self, world: &World) {
-        let l_world = world.level_time.lock().await;
+        let (world_age, time_of_day) = {
+            let l_world = world.level_time.lock().await;
+            (l_world.world_age, l_world.time_of_day)
+        };
         self.client
-            .enqueue_packet(&CUpdateTime::new(
-                l_world.world_age,
-                l_world.time_of_day,
-                true,
-            ))
+            .enqueue_packet(&CUpdateTime::new(world_age, time_of_day, true))
             .await;
     }
 
@@ -1196,6 +1195,99 @@ impl Player {
             super::tracker::watch(entity.as_ref(), self, true).await;
         }
     }
+
+    pub(crate) async fn reset_watched_chunks(&self, world: &World) {
+        let radial_chunks = self.watched_section.load().all_chunks_within();
+        self.watched_section.store(Cylindrical::new(
+            Vector2::new(i32::MAX >> 1, i32::MAX >> 1),
+            unsafe { NonZeroU8::new_unchecked(1) },
+        ));
+        *self.chunk_manager.lock().await = ChunkManager::new(16);
+        let level = &world.level;
+        let chunks_to_clean = level.mark_chunks_as_not_watched(&radial_chunks).await;
+        if !chunks_to_clean.is_empty() {
+            level.clean_chunks(&chunks_to_clean).await;
+            world.invalidate_chunk_caches(&chunks_to_clean);
+        }
+    }
+
+    async fn close_open_menu_for_world(&self, world: &Arc<World>) {
+        self.bundle_selection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.menus.clear().await;
+        let mut temporary_inputs = Vec::new();
+        if let Some(id) = self.open_container.swap(None) {
+            let (lid, view) = {
+                let mut open_containers = world.open_containers.write().await;
+                if let Some(container) = open_containers.get_mut(&id) {
+                    container.remove_player(self.entity_id());
+                }
+                let block = open_containers.get(&id).and_then(|c| c.get_block());
+                let lid = open_containers
+                    .get(&id)
+                    .and_then(|view| Some((view.get_location()?, view.get_block()?, view.second)));
+                let temporary = block.is_none()
+                    || block.is_some_and(|b| {
+                        matches!(
+                            b.name,
+                            "ender_chest"
+                                | "enchanting_table"
+                                | "crafting_table"
+                                | "anvil"
+                                | "chipped_anvil"
+                                | "damaged_anvil"
+                                | "grindstone"
+                                | "loom"
+                                | "stonecutter"
+                                | "lectern"
+                                | "beacon"
+                                | "smithing_table"
+                                | "cartography_table"
+                        )
+                    });
+                let view = if temporary {
+                    open_containers.remove(&id)
+                } else {
+                    None
+                };
+                (lid, view)
+            };
+            if let Some((first, b, second)) = lid {
+                world.sync_storage_lid(first, &b, second, false).await;
+                if b.name == "trapped_chest" {
+                    for at in [Some(first), second].into_iter().flatten() {
+                        world.update_neighbors(&at, None).await;
+                    }
+                }
+            }
+            self.close_container().await;
+            if let Some(view) = view {
+                temporary_inputs = Self::returnable_inputs(&view).await;
+            }
+        }
+        let cursor = self.carried_item.lock().await.take();
+        let craft_inputs = {
+            let mut inv = self.inventory.lock().await;
+            if let Ok(output) = inv.get_slot(0) {
+                *output = None;
+            }
+            (1..=4)
+                .filter_map(|i| inv.get_slot(i).ok()?.take())
+                .collect::<Vec<_>>()
+        };
+        for stack in cursor
+            .into_iter()
+            .chain(craft_inputs)
+            .chain(temporary_inputs)
+        {
+            if stack.item_count > 0 {
+                self.return_stack(stack).await;
+            }
+        }
+    }
+
     async fn unload_watched_chunks(&self, world: &World) {
         let radial_chunks = self.watched_section.load().all_chunks_within();
         let level = &world.level;
@@ -1257,13 +1349,20 @@ impl Player {
 
                 self.set_client_loaded(false);
                 let uuid = self.gameprofile.id;
+                self.close_open_menu_for_world(&current_world).await;
                 self.reset_camera(false).await;
                 self.finish_combat(true).await;
                 self.dismount().await;
+                self.reset_watched_chunks(&current_world).await;
+                {
+                    let entities = current_world.entities.read().await;
+                    for entity in entities.values() {
+                        entity.get_entity().forget_viewer(self.client.id);
+                    }
+                }
                 current_world.remove_player(self, false).await;
                 *self.living_entity.entity.world.write().await = new_world.clone();
                 new_world.players.write().await.insert(uuid, self.clone());
-                self.unload_watched_chunks(&current_world).await;
                 let last_pos = self.living_entity.last_pos.load();
                 let death_dimension = current_world.dimension_type.name();
                 let death_location = BlockPos::floored(last_pos.x, last_pos.y, last_pos.z);
@@ -1288,6 +1387,14 @@ impl Player {
                 self.living_entity.last_pos.store(position);
 
                 new_world.send_world_info(self, position, yaw, pitch).await;
+                new_world.send_existing_players(self).await;
+                self.send_mobs(&new_world).await;
+                self.send_time(&new_world).await;
+                new_world.send_weather(self).await;
+                self.send_inventory().await;
+                self.sync_player_attributes().await;
+                self.last_sent_xp.store(-1, Ordering::Relaxed);
+                self.tick_experience().await;
             }
         }}
     }
@@ -2193,10 +2300,9 @@ impl Player {
     /// Send the player's inventory to the client.
     pub async fn send_inventory(&self) {
         self.set_container_content(None).await;
+        let selected = self.inventory.lock().await.selected as i8;
         self.client
-            .send_packet_now(&CSetHeldItem::new(
-                self.inventory.lock().await.selected as i8,
-            ))
+            .send_packet_now(&CSetHeldItem::new(selected))
             .await;
     }
 }
@@ -2298,7 +2404,7 @@ impl NBTStorage for Player {
         // Load from total XP
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
         let (level, points) = experience::total_to_level_and_points(total_exp);
-        let progress = experience::progress_in_level(level, points);
+        let progress = experience::progress_in_level(points, level);
         self.experience_level.store(level, Ordering::Relaxed);
         self.experience_progress.store(progress);
         self.experience_points.store(points, Ordering::Relaxed);

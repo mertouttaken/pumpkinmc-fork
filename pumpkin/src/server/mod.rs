@@ -86,7 +86,27 @@ pub struct Server {
     pub(crate) tick_metrics: std::sync::Mutex<ticker::TickMetrics>,
     pub(crate) tick_control: std::sync::Mutex<ticker::TickControl>,
     pub(crate) timings: timings::TimingsProfiler,
+    /// Accounts currently mid-join to prevent concurrent duplicate logins from racing on playerdata or world insertion.
+    pending_logins: std::sync::Mutex<Vec<(uuid::Uuid, String)>>,
     tasks: TaskTracker,
+}
+
+struct PendingLoginGuard<'a> {
+    pending: &'a std::sync::Mutex<Vec<(uuid::Uuid, String)>>,
+    uuid: uuid::Uuid,
+    lower_name: String,
+}
+
+impl Drop for PendingLoginGuard<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = pending
+            .iter()
+            .position(|(u, n)| *u == self.uuid && *n == self.lower_name)
+        {
+            pending.remove(idx);
+        }
+    }
 }
 
 impl Server {
@@ -160,8 +180,10 @@ impl Server {
             server_listing: Mutex::new(CachedStatus::new()),
             server_branding: CachedBranding::new(),
             bossbars: Mutex::new(CustomBossbars::load(&world_path).unwrap_or_else(|err| {
-                log::error!("Cannot load custom bossbars: {err}");
-                CustomBossbars::new()
+                log::error!(
+                    "Cannot load custom bossbars, refusing overwrites until restart: {err}"
+                );
+                CustomBossbars::failed()
             })),
             defaultgamemode: Mutex::new(DefaultGamemode {
                 gamemode: BASIC_CONFIG.default_gamemode,
@@ -178,6 +200,7 @@ impl Server {
             tick_metrics: Default::default(),
             tick_control: Default::default(),
             timings: Default::default(),
+            pending_logins: Default::default(),
             tasks: TaskTracker::new(),
         }
     }
@@ -202,6 +225,31 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn(task)
+    }
+
+    pub(crate) fn is_login_pending(&self, uuid: uuid::Uuid, name: &str) -> bool {
+        let pending = self
+            .pending_logins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending
+            .iter()
+            .any(|(u, n)| *u == uuid || n.eq_ignore_ascii_case(name))
+    }
+
+    async fn has_online_player(&self, uuid: uuid::Uuid, name: &str) -> bool {
+        let worlds = self.worlds.read().await.clone();
+        for world in &worlds {
+            let players = world.players.read().await;
+            if players.contains_key(&uuid)
+                || players
+                    .values()
+                    .any(|p| p.gameprofile.name.eq_ignore_ascii_case(name))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Adds a new player to the server.
@@ -230,10 +278,57 @@ impl Server {
     ///
     /// You still have to spawn the `Player` in a `World` to let them join and make them visible.
     pub async fn add_player(&self, client: Client) -> Option<(Arc<Player>, Arc<World>)> {
+        let Some((uuid, name)) = client
+            .gameprofile
+            .lock()
+            .await
+            .as_ref()
+            .map(|p| (p.id, p.name.clone()))
+        else {
+            client.kick(TextComponent::text("No `GameProfile`")).await;
+            return None;
+        };
+        let lower_name = name.to_ascii_lowercase();
+        let pending_guard = {
+            let mut pending = self
+                .pending_logins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if pending.iter().any(|(u, n)| *u == uuid || n == &lower_name) {
+                None
+            } else {
+                pending.push((uuid, lower_name.clone()));
+                Some(PendingLoginGuard {
+                    pending: &self.pending_logins,
+                    uuid,
+                    lower_name,
+                })
+            }
+        };
+        let Some(_pending_guard) = pending_guard else {
+            client
+                .kick(TextComponent::translate(
+                    "multiplayer.disconnect.duplicate_login",
+                    [],
+                ))
+                .await;
+            return None;
+        };
+
+        if self.has_online_player(uuid, &name).await {
+            client
+                .kick(TextComponent::translate(
+                    "multiplayer.disconnect.duplicate_login",
+                    [],
+                ))
+                .await;
+            return None;
+        }
+
         let gamemode = self.defaultgamemode.lock().await.gamemode;
         // Basically the default world
         // TODO: select default from config
-        let world = &self.worlds.read().await[0];
+        let world = self.worlds.read().await[0].clone();
 
         let mut player = Player::new(client, world.clone(), gamemode).await;
 
@@ -257,18 +352,52 @@ impl Server {
         send_cancellable! {{
             PlayerLoginEvent::new(player.clone(), TextComponent::text("You have been kicked from the server"));
             'after: {
-                world
-                    .add_player(player.gameprofile.id, player.clone())
-                    .await;
-                // TODO: Config if we want increase online
-                if let Some(config) = player.client.config.lock().await.as_ref() {
-                    // TODO: Config so we can also just ignore this hehe
-                    if config.server_listing {
-                        self.server_listing.lock().await.add_player();
+                let worlds = self.worlds.read().await.clone();
+                let mut duplicate = false;
+                for other in &worlds {
+                    if Arc::ptr_eq(other, &world) {
+                        continue;
+                    }
+                    let players = other.players.read().await;
+                    if players.contains_key(&player.gameprofile.id)
+                        || players.values().any(|existing| {
+                            existing
+                                .gameprofile
+                                .name
+                                .eq_ignore_ascii_case(&player.gameprofile.name)
+                        })
+                    {
+                        duplicate = true;
+                        break;
                     }
                 }
+                if duplicate
+                    || !world
+                        .add_player(player.gameprofile.id, player.clone())
+                        .await
+                {
+                    player
+                        .kick(TextComponent::translate(
+                            "multiplayer.disconnect.duplicate_login",
+                            [],
+                        ))
+                        .await;
+                    return None;
+                }
+                // TODO: Config if we want increase online
+                let server_listing = player
+                    .client
+                    .config
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|config| config.server_listing);
+                if server_listing {
+                    // TODO: Config so we can also just ignore this hehe
+                    self.server_listing.lock().await.add_player();
+                }
 
-                Some((player, world.clone()))
+                Some((player, world))
             }
 
             'cancelled: {

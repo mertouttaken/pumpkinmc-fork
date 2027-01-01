@@ -226,8 +226,8 @@ impl World {
         let border = Worldborder::from_level(&level.level_info);
         let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
         let scoreboard = Scoreboard::load(&world_path).unwrap_or_else(|err| {
-            log::error!("Cannot load scoreboard state: {err}");
-            Scoreboard::new()
+            log::error!("Cannot load scoreboard state, refusing overwrites until restart: {err}");
+            Scoreboard::failed()
         });
         let admin =
             crate::net::world_admin::WorldAdminState::load(&world_path).unwrap_or_else(|err| {
@@ -237,12 +237,12 @@ impl World {
                 crate::net::world_admin::WorldAdminState::failed()
             });
         let rules = gamerules::GameRules::load(&world_path).unwrap_or_else(|err| {
-            log::error!("Cannot load gamerules: {err}");
-            gamerules::GameRules::default()
+            log::error!("Cannot load gamerules, refusing overwrites until restart: {err}");
+            gamerules::GameRules::failed()
         });
         let beacons = beacons::BeaconStore::load(&world_path).unwrap_or_else(|err| {
-            log::error!("Cannot load beacons: {err}");
-            beacons::BeaconStore::default()
+            log::error!("Cannot load beacons, refusing overwrites until restart: {err}");
+            beacons::BeaconStore::failed()
         });
         let villager_trades = crate::entity::mob::villager::VillagerManager::load(&world_path)
             .unwrap_or_else(|err| {
@@ -526,6 +526,15 @@ impl World {
         if let Err(err) = gamerules.save(&world_path) {
             complete = false;
             log::error!("Cannot save gamerules: {err}");
+        }
+        if let Err(err) = self
+            .beacons
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .save(&world_path)
+        {
+            complete = false;
+            log::error!("Cannot save beacons: {err}");
         }
         let mut info = self.level.level_info.clone();
         info.day_time = self.level_time.lock().await.time_of_day;
@@ -1683,35 +1692,7 @@ impl World {
             .await;
         }
         // Spawn players for our client.
-        let id = player.gameprofile.id;
-        let existing_players: Vec<_> = self
-            .players
-            .read()
-            .await
-            .iter()
-            .filter(|c| c.0 != &id)
-            .map(|(_, p)| p.clone())
-            .collect();
-        for existing_player in existing_players {
-            let entity = &existing_player.living_entity.entity;
-            let pos = entity.pos.load();
-            let gameprofile = &existing_player.gameprofile;
-            log::debug!("Sending player entities to {}", player.gameprofile.name);
-            player
-                .client
-                .enqueue_packet(&CSpawnEntity::new(
-                    existing_player.entity_id().into(),
-                    gameprofile.id,
-                    i32::from(EntityType::PLAYER.id).into(),
-                    pos,
-                    entity.pitch.load(),
-                    entity.yaw.load(),
-                    entity.head_yaw.load(),
-                    0.into(),
-                    entity.velocity.load(),
-                ))
-                .await;
-        }
+        self.send_existing_players(&player).await;
 
         // Entity meta data
         // Set skin parts
@@ -1734,32 +1715,7 @@ impl World {
         player.send_time(self).await;
 
         // Send initial weather state without holding the weather mutex across chunker::player_join.
-        let weather_snapshot = {
-            let weather = self.weather.lock().await;
-            weather.raining.then(|| {
-                (
-                    weather.rain_level.clamp(0.0, 1.0),
-                    weather.thunder_level.clamp(0.0, 1.0),
-                )
-            })
-        };
-        if let Some((rain_level, thunder_level)) = weather_snapshot {
-            player
-                .client
-                .enqueue_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0))
-                .await;
-            player
-                .client
-                .enqueue_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level))
-                .await;
-            player
-                .client
-                .enqueue_packet(&CGameEvent::new(
-                    GameEvent::ThunderLevelChange,
-                    thunder_level,
-                ))
-                .await;
-        }
+        self.send_weather(&player).await;
 
         // Spawn in initial chunks
         chunker::player_join(&player).await;
@@ -1805,6 +1761,67 @@ impl World {
         player.send_play_ping().await;
     }
 
+    pub(crate) async fn send_existing_players(&self, player: &Arc<Player>) {
+        let id = player.gameprofile.id;
+        let existing_players: Vec<_> = self
+            .players
+            .read()
+            .await
+            .iter()
+            .filter(|(other_id, _)| *other_id != &id)
+            .map(|(_, other)| other.clone())
+            .collect();
+        for existing_player in existing_players {
+            let entity = &existing_player.living_entity.entity;
+            let pos = entity.pos.load();
+            let gameprofile = &existing_player.gameprofile;
+            log::debug!("Sending player entities to {}", player.gameprofile.name);
+            player
+                .client
+                .enqueue_packet(&CSpawnEntity::new(
+                    existing_player.entity_id().into(),
+                    gameprofile.id,
+                    i32::from(EntityType::PLAYER.id).into(),
+                    pos,
+                    entity.pitch.load(),
+                    entity.yaw.load(),
+                    entity.head_yaw.load(),
+                    0.into(),
+                    entity.velocity.load(),
+                ))
+                .await;
+        }
+    }
+
+    pub(crate) async fn send_weather(&self, player: &Player) {
+        let weather_snapshot = {
+            let weather = self.weather.lock().await;
+            weather.raining.then(|| {
+                (
+                    weather.rain_level.clamp(0.0, 1.0),
+                    weather.thunder_level.clamp(0.0, 1.0),
+                )
+            })
+        };
+        if let Some((rain_level, thunder_level)) = weather_snapshot {
+            player
+                .client
+                .enqueue_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0))
+                .await;
+            player
+                .client
+                .enqueue_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level))
+                .await;
+            player
+                .client
+                .enqueue_packet(&CGameEvent::new(
+                    GameEvent::ThunderLevelChange,
+                    thunder_level,
+                ))
+                .await;
+        }
+    }
+
     pub async fn send_world_info(
         &self,
         player: &Arc<Player>,
@@ -1822,7 +1839,7 @@ impl World {
 
         player
             .client
-            .enqueue_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
+            .send_packet_now(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
             .await;
 
         let entity = &player.living_entity.entity;
@@ -2002,7 +2019,8 @@ impl World {
             }
         };
         let last_pos = player.position();
-        let death_dimension = player.world().await.dimension_type.name();
+        let previous_world = player.world().await;
+        let death_dimension = previous_world.dimension_type.name();
         let death_location = BlockPos(Vector3::new(
             last_pos.x.floor() as i32,
             last_pos.y.floor() as i32,
@@ -2011,11 +2029,26 @@ impl World {
 
         let data_kept = u8::from(alive);
 
+        player.set_client_loaded(false);
+        player.reset_watched_chunks(&previous_world).await;
+        {
+            let entities = previous_world.entities.read().await;
+            for entity in entities.values() {
+                entity.get_entity().forget_viewer(player.client.id);
+            }
+        }
+        if !std::ptr::eq(Arc::as_ptr(&previous_world), self) {
+            let entities = self.entities.read().await;
+            for entity in entities.values() {
+                entity.get_entity().forget_viewer(player.client.id);
+            }
+        }
+
         // TODO: switch world in player entity to new world
 
         player
             .client
-            .enqueue_packet(&CRespawn::new(
+            .send_packet_now(&CRespawn::new(
                 (self.dimension_type as u8).into(),
                 self.dimension_type.name(),
                 biome::hash_seed(self.level.seed.0 as i64), // seed
@@ -2049,9 +2082,15 @@ impl World {
             player.living_entity.set_health(20.0).await;
         }
 
-        // TODO: difficulty, exp bar, status effect
-
         self.send_world_info(player, position, yaw, pitch).await;
+        self.send_existing_players(player).await;
+        player.send_mobs(self).await;
+        player.send_time(self).await;
+        self.send_weather(player).await;
+        player.send_inventory().await;
+        player.sync_player_attributes().await;
+        player.last_sent_xp.store(-1, Ordering::Relaxed);
+        player.tick_experience().await;
     }
 
     // NOTE: This function doesn't actually await on anything, it just spawns two tokio tasks
@@ -2312,11 +2351,21 @@ impl World {
     ///
     /// * `uuid`: The unique UUID of the player to add.
     /// * `player`: An `Arc<Player>` reference to the player object.
-    pub async fn add_player(&self, uuid: uuid::Uuid, player: Arc<Player>) {
+    pub async fn add_player(&self, uuid: uuid::Uuid, player: Arc<Player>) -> bool {
         {
             let mut current_players = self.players.write().await;
-            current_players.insert(uuid, player.clone())
-        };
+            if current_players.contains_key(&uuid)
+                || current_players.values().any(|existing| {
+                    existing
+                        .gameprofile
+                        .name
+                        .eq_ignore_ascii_case(&player.gameprofile.name)
+                })
+            {
+                return false;
+            }
+            current_players.insert(uuid, player.clone());
+        }
 
         let current_players = self.players.clone();
         player.clone().spawn_task(async move {
@@ -2342,6 +2391,7 @@ impl World {
                 log::info!("{}", event.join_message.clone().to_pretty_console());
             }
         });
+        true
     }
 
     /// Removes a player from the world and broadcasts a disconnect message if enabled.
