@@ -77,6 +77,7 @@ pub struct MobEntity {
     pub(crate) regional_difficulty: f32,
     pub(crate) special: super::special::Special,
     pub(crate) fuse: std::sync::atomic::AtomicU8,
+    effect_ticks: std::sync::atomic::AtomicU32,
     pub(crate) from_spawner: std::sync::atomic::AtomicBool,
     pub(crate) has_riders: std::sync::atomic::AtomicBool,
     pub shell: super::shulker::Shell,
@@ -256,16 +257,21 @@ impl EntityBase for MobEntity {
         if living.has_effects.load(Relaxed) {
             let mut effects = living.active_effects.lock().await;
             let mut change = 0.;
+            let tick = self.effect_ticks.fetch_add(1, Relaxed).wrapping_add(1);
             effects.retain(|kind, e| {
                 use pumpkin_data::entity::EffectType::*;
+                let clock = if e.duration == -1 {
+                    tick
+                } else {
+                    e.duration as u32
+                };
                 match kind {
                     Poison
-                        if e.duration % (25 >> e.amplifier.min(4)) == 0
-                            && living.health.load() > 1. =>
+                        if clock % (25 >> e.amplifier.min(4)) == 0 && living.health.load() > 1. =>
                     {
                         change -= 1.
                     }
-                    Regeneration if e.duration % (50 >> e.amplifier.min(5)) == 0 => change += 1.,
+                    Regeneration if clock % (50 >> e.amplifier.min(5)) == 0 => change += 1.,
                     _ => {}
                 }
                 if e.duration > 0 {
@@ -540,6 +546,7 @@ pub(super) async fn from_entity_reserving(
         regional_difficulty: special_multiplier,
         special: Default::default(),
         fuse: Default::default(),
+        effect_ticks: std::sync::atomic::AtomicU32::new(0),
         from_spawner: std::sync::atomic::AtomicBool::new(false),
         has_riders: std::sync::atomic::AtomicBool::new(false),
         shell: Default::default(),
