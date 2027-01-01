@@ -111,6 +111,15 @@ pub struct LevelFolder {
 }
 
 impl Level {
+    pub fn root(&self) -> &std::path::Path {
+        &self.level_folder.root_folder
+    }
+    pub fn set_realm(&mut self, seed: u64, end: bool) {
+        self.seed = Seed(seed);
+        self.level_info.world_gen_settings.seed = seed as i64;
+        self.world_gen = Arc::new(crate::generation::Realm { seed, end });
+    }
+
     pub fn locate(&self, name: &str, origin: Vector2<i32>) -> Option<[i32; 3]> {
         self.world_gen.locate(name, origin)
     }

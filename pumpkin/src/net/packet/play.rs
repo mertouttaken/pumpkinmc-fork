@@ -900,14 +900,29 @@ impl Player {
         }
     }
 
-    pub async fn handle_client_status(self: &Arc<Self>, client_status: SClientCommand) {
+    pub async fn handle_client_status(
+        self: &Arc<Self>,
+        server: &Server,
+        client_status: SClientCommand,
+    ) {
         match client_status.action_id.0 {
             0 => {
                 // Perform respawn
                 if self.living_entity.health.load() > 0.0 {
                     return;
                 }
-                self.world().await.respawn_player(self, false).await;
+                let home = server.worlds.read().await[0].clone();
+                let old = self.world().await;
+                if !Arc::ptr_eq(&home, &old) {
+                    self.reset_watched_chunks(&old).await;
+                    old.remove_player(self, false).await;
+                    *self.living_entity.entity.world.write().await = home.clone();
+                    home.players
+                        .write()
+                        .await
+                        .insert(self.gameprofile.id, self.clone());
+                }
+                home.respawn_player(self, false).await;
 
                 // Restore abilities based on gamemode after respawn
                 let mut abilities = self.abilities.lock().await;
@@ -1589,10 +1604,24 @@ impl Player {
             }
             return Ok(());
         }
+        if block.id == Block::END_PORTAL_FRAME.id
+            && let Some(eye) = held_item
+                .as_ref()
+                .filter(|s| s.item.id == Item::ENDER_EYE.id)
+            && matches!(
+                self.gamemode.load(),
+                GameMode::Survival | GameMode::Creative
+            )
+        {
+            if world.insert_eye(location).await {
+                self.consume_one(slot_id, eye, None).await;
+            }
+            return Ok(());
+        }
         if block.id == Block::VAULT.id
             && !sneaking
             && let Some(key) = held_item.as_ref()
-            && key.item.id == Item::TRIAL_KEY.id
+            && (key.item.id == Item::TRIAL_KEY.id || key.item.id == Item::OMINOUS_TRIAL_KEY.id)
         {
             world
                 .unlock_generated_vault(self, location, slot_id, key)
@@ -1684,12 +1713,17 @@ impl Player {
                 GameMode::Survival | GameMode::Creative
             )
             && (stack.item.id == Item::FLINT_AND_STEEL.id
-                || (stack.item.id == Item::FIRE_CHARGE.id && block.id == Block::TNT.id))
+                || (stack.item.id == Item::FIRE_CHARGE.id
+                    && (block.id == Block::TNT.id || block.id == Block::OBSIDIAN.id)))
         {
             if !world.worldborder.lock().await.contains_block(&location) {
                 return Ok(());
             }
-            let used = if block.id == Block::TNT.id {
+            let used = if block.id == Block::OBSIDIAN.id
+                && world.light_portal(location.offset(face.to_offset())).await
+            {
+                true
+            } else if block.id == Block::TNT.id {
                 crate::block::blocks::tnt::TNTBlock::prime(world, &location).await
             } else if matches!(block.name, "campfire" | "soul_campfire")
                 && let Ok(state) = world.get_block_state_id(&location).await
@@ -2435,7 +2469,8 @@ impl Player {
         }
         let open_container = self.open_container.load();
         if let Some(id) = open_container {
-            let mut open_containers = server.open_containers.write().await;
+            let menu_world = self.world().await;
+            let mut open_containers = menu_world.open_containers.write().await;
             if let Some(container) = open_containers.get_mut(&id) {
                 // If the container contains both a location and a type, run the `on_close` `block_manager` handler
                 if let Some(pos) = container.get_location() {

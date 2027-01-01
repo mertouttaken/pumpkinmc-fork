@@ -377,11 +377,17 @@ impl Player {
         let window = self.window_id().await;
         let mut menu = if let Some(id) = self.open_container.load() {
             loop {
-                let Some(storage) = server.try_get_container(self.entity_id(), id).await else {
+                let Some(storage) = self
+                    .world()
+                    .await
+                    .try_get_container(self.entity_id(), id)
+                    .await
+                else {
                     return;
                 };
                 let locked = storage.clone().lock_owned().await;
-                let Ok(views) = server.open_containers.try_read() else {
+                let menu_world = self.world().await;
+                let Ok(views) = menu_world.open_containers.try_read() else {
                     drop(locked);
                     continue;
                 };

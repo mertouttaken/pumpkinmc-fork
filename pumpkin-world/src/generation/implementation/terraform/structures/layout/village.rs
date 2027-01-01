@@ -131,19 +131,23 @@ impl Brush<'_> {
         };
         self.platform(0, 0, 29, 1, road.clone());
         self.platform(0, 0, 1, 26, road.clone());
-        for d in [-1, 1] {
-            self.platform(0, d * 18, 25, 0, road.clone());
+        let plots = super::jigsaw::streets(self.s.seed, count);
+        for side in [-1, 1] {
+            for direction in [-1, 1] {
+                let extent = plots
+                    .iter()
+                    .filter(|p| p.side == side && p.lane > 0 && p.x.signum() == direction)
+                    .map(|p| p.x.abs())
+                    .max()
+                    .unwrap_or(0);
+                if extent > 0 {
+                    let r = (extent + 1) / 2;
+                    self.platform(direction * r, side * 18, r, 0, road.clone());
+                }
+            }
         }
-        for i in 0..count {
-            let side = if i % 2 == 0 { -1 } else { 1 };
-            let lane = if i < 8 { 0 } else { 18 };
-            let x = [-23, -8, 8, 23][(i / 2) % 4] + rng.next_bounded_i32(3) - 1;
-            let z = side
-                * if i < 8 {
-                    9 + rng.next_bounded_i32(3)
-                } else {
-                    25 + rng.next_bounded_i32(2)
-                };
+        for (i, plot) in plots.into_iter().enumerate() {
+            let super::jigsaw::Plot { x, z, side, lane } = plot;
             // Each lot including roof overhang stays inside its own 13-block envelope.
             let lot = lots[i];
             let middle = (lane + z.abs()) / 2;

@@ -29,11 +29,12 @@ Keep the mode and seed stable for that world. Switching modes affects new chunks
 
 ## Selecting features
 
-Add strings to the top-level list to disable individual passes before generating an area. For example, `terraform_disabled_features = ["outpost", "geodes"]`. Available pass names are `landscape`, `caves`, `minerals`, `geodes`, `woodland`, `well`, `camp`, `structures` and `dense_biomes`. The structures switch controls the following fifteen names, which can also be disabled individually.
+Add strings to the top-level list to disable individual passes before generating an area. For example, `terraform_disabled_features = ["outpost", "geodes"]`. Available pass names are `landscape`, `caves`, `minerals`, `geodes`, `woodland`, `well`, `camp`, `structures` and `dense_biomes`. The structures switch controls the following nineteen names, which can also be disabled individually.
 
 | Group | Structure names |
 | --- | --- |
 | Small sites | `dungeon`, `shipwreck`, `igloo`, `swamp_hut`, `ruined_portal` |
+| Additional sites | `mansion`, `jungle_pyramid`, `trail_ruins`, `buried_treasure` |
 | Settlement | `village` |
 | Larger sites | `mineshaft`, `catacombs`, `pyramid`, `outpost`, `monument`, `ruins`, `ancient_city` |
 | Progression | `stronghold`, `trial_chambers` |
@@ -51,10 +52,21 @@ Before the first player connects, a world without level metadata searches its st
 - Village plots are seeded and rotate together. A village has 12–16 lots, a central covered well, a bell and lit paths. Every plan includes a weaponsmith forge, a library, a temple, a pen, a crop field and homes. Other trades vary by seed. The forge includes a grindstone, two furnaces, an anvil and a chest with its own loot pool. A barrel at a fisherman's shop is a job block. Houses use biome-specific beams, walls, doors and roofs for plains, taiga, snowy, savanna and desert styles. The plan is procedural and uses one anchor elevation, so it can cut into slopes. It does not reproduce the Java village template and jigsaw pools.
 - Villager, golem, cat and livestock markers use normal mob admission. Workstations are placed within the job search radius of their villager. Clearance, difficulty and entity limits can affect which inhabitants appear.
 - New structures use oriented chests with seeded local loot. Previously generated barrels retain their original block type and pending loot. A pending marker is consumed when the inventory initializes. Standard containers and spawners use the server's existing persistence. World ticks process up to eight queued chunk entries at a time.
-- Trial rooms activate within 12 blocks of survival or adventure players. Zombies, spiders and skeletons or breezes guard three waves. Living mobs of these kinds within 14 blocks delay progress. Clearing the waves drops a trial key and starts a cooldown of 1,800 queue visits. Each vault stores rewarded player UUIDs. Ominous trials are excluded.
-- Strongholds include a library, cells, a silverfish spawner and portal frames with individual eye rolls. End travel remains outside this work. Mineshafts include chest minecarts and cave spider spawners. Ancient cities use sculk and a reinforced arch.
+- Trial rooms activate within 12 blocks of survival or adventure players. Zombies, spiders and skeletons or breezes guard three waves. Living mobs of these kinds within 14 blocks delay progress. Clearing the waves drops a trial key and starts a cooldown of 1,800 queue visits. Each vault stores rewarded player UUIDs. Bad Omen becomes Trial Omen nearby. Ominous waves attempt four spawns per wave and drop an ominous key. The two vault types use separate markers.
+- Strongholds include a library, cells, a silverfish spawner and portal frames with individual eye rolls. Inserting an eye checks all twelve frame states and orientations before creating the portal. Mineshafts include chest minecarts and cave spider spawners. Ancient cities use sculk and a reinforced arch.
 - Pyramids have a pressure plate above TNT and four buried chests. Igloos can have a basement. Outposts include a cage and tent. Swamp huts use witch and cat markers. Ruined portals vary in damage and size.
-- Shipwrecks have section-specific loot. Map items lack a treasure destination. Ocean ruins vary by temperature. Monuments have gold, wet sponges and three elder guardian markers. Loot pools are local approximations and omit some item metadata.
+- Shipwrecks have section-specific loot. Map chests register a filled chart. A bounded background locate request adds a treasure marker when it finds a suitable beach. Ocean ruins vary by temperature. Monuments have gold, wet sponges and three elder guardian markers. Loot pools are local approximations and omit some item metadata.
+
+## Dimension and structure update
+
+1. Search new terrain for `/locate structure mansion`, `jungle_pyramid`, `buried_treasure` and `trail_ruins`. Manor rooms can contain illagers. Jungle dispensers get arrows and treasure chests include a heart of the sea.
+2. Variant searches filter candidates for `shipwreck_beached`, `ocean_ruin_warm`, `ocean_ruin_cold`, `mineshaft_mesa`, village styles and biome-specific ruined portals. Mesa mine supports use dark oak.
+3. The mansion and buried ruins share seeded room growth. Rooms attach at cardinal sockets and reserve a grid cell. The child keeps its parent direction so doorways can cross chunk boundaries. Village roads grow toward occupied weighted sockets. Each plot reserves its roof envelope and faces a road. Java template pools and general data pack Jigsaw processors are not implemented.
+4. Ignite an empty obsidian frame with flint and steel. Nether travel scales the horizontal coordinates by eight. A player remembers the last counterpart. The return link survives a reconnect. If the search finds no supported landing, a portal can form on a ledge in a verified empty volume. Nether searches include `fortress`, `bastion_remnant`, `nether_fossil` and `ruined_portal_nether`.
+5. With `allow_end` enabled, complete a stronghold portal and enter the End on an obsidian platform. The central island has crystal towers and a dragon marker. Dragon death creates an exit, an egg and a gateway pair. Use `/locate structure end_city` in the End. Some cities include ships with elytra in a chest.
+6. Test both vault types with separate players and check the cooldown after a restart. The encounter uses a simplified wave controller. Ominous projectiles, full equipment distribution and exact reward probabilities remain open.
+
+The server loads the Nether under `world/DIM-1` and the End under `world/DIM1`, relative to the configured level directory. Back up the entire level together. Each dimension has its own storage, entity, map, device and checkpoint files. Player profiles retain their dimension and last portal. The server advertises a shared 24-section chunk height for all dimensions. The terrain functions, portal pairing, End fight, room geometry, loot and spawn rules are approximations. Vanilla seed parity, the dragon resurrection ritual, a full portal index, jungle lever puzzle and exact Java biome noise remain open. Only the server owner performs in-game verification.
 
 ## Owner verification pending
 

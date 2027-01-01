@@ -87,7 +87,7 @@ fn take_one(slot: &mut Option<ItemStack>) {
 impl World {
     pub async fn tick_brewing(&self, server: &Server) {
         let stands: Vec<_> = {
-            let all = server.open_containers.read().await;
+            let all = self.open_containers.read().await;
             all.brewing_stands()
                 .iter()
                 .filter_map(|&key| {
@@ -278,7 +278,7 @@ fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
 }
 
 impl Player {
-    pub(super) async fn remove_visual(&self, kind: E) {
+    pub(crate) async fn remove_visual(&self, kind: E) {
         if kind == E::HealthBoost {
             self.sync_player_attributes().await;
             let cap = self.max_health();

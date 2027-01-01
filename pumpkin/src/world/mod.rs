@@ -83,6 +83,7 @@ pub mod beacons;
 pub mod border;
 pub mod bossbar;
 pub mod custom_bossbar;
+mod portals;
 pub mod scoreboard;
 mod storm;
 mod structures;
@@ -144,7 +145,7 @@ impl PumpkinError for GetBlockError {
 pub struct World {
     structure_queue: std::sync::Mutex<structures::Queue>,
     pub spawners: Mutex<crate::block::spawner::Spawners>,
-    pub maps: Mutex<Vec<crate::entity::maps::Chart>>,
+    pub maps: Arc<Mutex<Vec<crate::entity::maps::Chart>>>,
     pub(crate) devices: crate::block::interactive::Devices,
     pub signs: Mutex<crate::block::fixtures::Signs>,
     pub(crate) container_id: Arc<std::sync::atomic::AtomicU32>,
@@ -226,7 +227,7 @@ impl World {
             .get(&GeneratorSetting::Overworld)
             .unwrap();
         let border = Worldborder::from_level(&level.level_info);
-        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        let world_path = level.root().to_owned();
         let scoreboard = Scoreboard::load(&world_path).unwrap_or_else(|err| {
             log::error!("Cannot load scoreboard state, refusing overwrites until restart: {err}");
             Scoreboard::failed()
@@ -266,9 +267,11 @@ impl World {
         let saved_difficulty_locked = level.level_info.difficulty_locked;
         Self {
             level: Arc::new(level),
-            maps: Mutex::new(crate::entity::maps::load().expect("Cannot restore maps safely")),
+            maps: Arc::new(Mutex::new(
+                crate::entity::maps::load(&world_path).expect("Cannot restore maps safely"),
+            )),
             spawners: Mutex::new(
-                crate::block::spawner::load().expect("Cannot load spawners safely"),
+                crate::block::spawner::load(&world_path).expect("Cannot load spawners safely"),
             ),
             devices: crate::block::interactive::Devices::load(&world_path),
             signs: Default::default(),
@@ -526,7 +529,7 @@ impl World {
             complete = false;
             log::error!("Cannot save signs: {e}");
         }
-        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        let world_path = self.level.root().to_owned();
         if let Err(err) = self.villager_trades.lock().await.flush_gossip() {
             complete = false;
             log::error!("Cannot save villager reputation: {err}");
@@ -806,8 +809,10 @@ impl World {
         }
 
         {
-            let mut weather = self.weather.lock().await;
-            weather.tick_weather(self).await;
+            if matches!(self.dimension_type, DimensionType::Overworld) {
+                let mut weather = self.weather.lock().await;
+                weather.tick_weather(self).await;
+            }
         };
         let mut world_ns = t_world.elapsed();
 
@@ -903,6 +908,7 @@ impl World {
         for player in &ticking_players {
             player.follow_camera().await;
             player.tick(server).await;
+            self.portal_tick(player, server).await;
         }
         server
             .timings
@@ -2406,7 +2412,8 @@ impl World {
                 };
 
                 let position = chunk.read().await.position;
-
+                // Outstanding requests can complete after a dimension transfer.
+                if !Arc::ptr_eq(&player.world().await.level,&level){continue 'main;}
                 #[cfg(debug_assertions)]
                 if position == (0, 0).into() {
                     use pumpkin_protocol::client::play::CChunkData;
@@ -2473,7 +2480,7 @@ impl World {
 
                         'after: {
                             let mut chunk_manager = player.chunk_manager.lock().await;
-                            if player.watched_section.load().is_within_distance(position.x,position.z)&&!chunk_manager.is_chunk_pending(&position){chunk_manager.push_chunk(position,chunk);}
+                            if Arc::ptr_eq(&player.world().await.level,&level)&&player.watched_section.load().is_within_distance(position.x,position.z)&&!chunk_manager.is_chunk_pending(&position){chunk_manager.push_chunk(position,chunk);}
                         }
                     }};
                 }

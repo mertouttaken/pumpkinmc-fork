@@ -14,7 +14,7 @@ Reference [Hex27/TerraformGenerator at f687630a](https://github.com/Hex27/Terraf
 | 8 | Dungeons, shipwrecks, igloos, huts, ruined portals and other small features | structure/small | Implemented in Rust, owner checks pending |
 | 9 | Village roads, houses, workstation placement and inhabitants | structure/village, villagehouse | Implemented in Rust, owner checks pending |
 | 10 | Mineshafts, catacombs, pyramids, outposts, ocean monuments, ruins and ancient cities | structure/* | Implemented in Rust, owner checks pending |
-| 11 | Strongholds, trial chambers and other features requiring gameplay support | structure/stronghold, trialchamber | Portal rooms, three-wave trials, cooldowns and keyed vaults implemented. End travel and ominous trials excluded |
+| 11 | Strongholds, trial chambers and other features requiring gameplay support | structure/stronghold, trialchamber | Portal rooms, three-wave trials, cooldowns and keyed vaults implemented. End travel and basic ominous trials added in the [dimension update](terraform-generation.md#dimension-and-structure-update) |
 | 12 | Per-feature config, locate integration, dense biome palettes and compatibility review | command, main/config, implementation/v1_21_R3 | Implemented in Rust, owner checks pending |
 
 ## Compatibility handoff

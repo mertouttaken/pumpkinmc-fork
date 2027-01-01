@@ -1,5 +1,5 @@
 pub mod superflat;
-mod terraform;
+pub(crate) mod terraform;
 
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 

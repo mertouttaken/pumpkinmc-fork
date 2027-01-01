@@ -100,7 +100,8 @@ impl Player {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         let block = if let Some(id) = self.open_container.load() {
-            server
+            self.world()
+                .await
                 .open_containers
                 .read()
                 .await
@@ -265,11 +266,17 @@ impl Player {
         let (block_name, position, second, mut opened_container) =
             if let Some(id) = self.open_container.load() {
                 loop {
-                    let Some(storage) = server.try_get_container(self.entity_id(), id).await else {
+                    let Some(storage) = self
+                        .world()
+                        .await
+                        .try_get_container(self.entity_id(), id)
+                        .await
+                    else {
                         return Ok(());
                     };
                     let menu = storage.clone().lock_owned().await;
-                    let Ok(views) = server.open_containers.try_read() else {
+                    let menu_world = self.world().await;
+                    let Ok(views) = menu_world.open_containers.try_read() else {
                         drop(menu);
                         continue;
                     };
@@ -1154,7 +1161,8 @@ impl Player {
             return Ok(());
         };
         let (storage, viewers) = {
-            let views = server.open_containers.read().await;
+            let menu_world = self.world().await;
+            let views = menu_world.open_containers.read().await;
             let Some(view) = views.get(&id) else {
                 return Ok(());
             };
@@ -1218,10 +1226,15 @@ impl Player {
 
     pub async fn get_open_container(
         &self,
-        server: &Server,
+        _server: &Server,
     ) -> Option<Arc<tokio::sync::Mutex<Box<dyn Container>>>> {
         match self.open_container.load() {
-            Some(id) => server.try_get_container(self.entity_id(), id).await,
+            Some(id) => {
+                self.world()
+                    .await
+                    .try_get_container(self.entity_id(), id)
+                    .await
+            }
             None => None,
         }
     }

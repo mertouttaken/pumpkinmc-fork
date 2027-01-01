@@ -318,6 +318,7 @@ impl DeviceStore {
 
 #[derive(Default)]
 pub(crate) struct Devices {
+    root: std::path::PathBuf,
     entries: Mutex<DeviceStore>,
     pub(crate) pending: pending::Pending,
     saving: Mutex<()>,
@@ -329,6 +330,7 @@ pub(crate) struct Devices {
 impl Devices {
     pub(crate) fn load(path: &Path) -> Self {
         let mut devices = Self::load_entries(path);
+        devices.root = path.to_owned();
         devices.pending = pending::Pending::load(path);
         devices
     }
@@ -414,7 +416,7 @@ impl Devices {
         slots.into_iter().map(|s| s.and_then(|s| s.get())).collect()
     }
     pub(crate) fn checkpoint(&self) {
-        if let Err(e) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
+        if let Err(e) = self.save(&self.root) {
             log::error!("Cannot save {FILE}: {e}");
         }
     }
@@ -855,7 +857,12 @@ impl Player {
                 );
                 *view.contents().lock().await.all_slots()[0] = Some(book);
                 let id = u64::from(server.new_container_id());
-                server.open_containers.write().await.insert(id, view);
+                self.world()
+                    .await
+                    .open_containers
+                    .write()
+                    .await
+                    .insert(id, view);
                 self.open_container.store(Some(id));
                 self.open_container(server, WindowType::Lectern).await;
                 self.property(0, page as i16).await;
@@ -947,7 +954,9 @@ impl Player {
         let Some(id) = self.open_container.load() else {
             return;
         };
-        let Some(pos) = server
+        let Some(pos) = self
+            .world()
+            .await
             .open_containers
             .read()
             .await
@@ -1013,7 +1022,9 @@ impl Player {
                 super::blocks::close_workstations(&Block::LECTERN, self, pos, server).await;
                 self.return_stack(book.clone()).await;
             } else {
-                let ids = server
+                let ids = self
+                    .world()
+                    .await
                     .get_all_container_ids(pos, Block::LECTERN)
                     .await
                     .unwrap_or_default();

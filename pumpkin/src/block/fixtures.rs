@@ -493,7 +493,7 @@ pub async fn placement(
 
 impl World {
     pub async fn save_signs(&self) -> io::Result<()> {
-        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        let world_path = self.level.root();
         let path = world_path.join("pumpkin-signs.json");
         let signs = self.signs.lock().await;
         if signs.is_empty() && !path.exists() {

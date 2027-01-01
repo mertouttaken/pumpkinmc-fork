@@ -198,7 +198,16 @@ impl Brush<'_> {
             self.facing(sign * (r + 1), 1, 1, Block::STONE_BRICK_STAIRS, 0);
         }
         self.set(-r, h + 1, 0, Block::GOLD_BLOCK);
-        self.set(1, 0, -3, Block::LAVA);
+        match self.s.variant {
+            "ruined_portal_ocean" => self.set(1, 0, -3, Block::MAGMA_BLOCK),
+            "ruined_portal_desert" => self.fill([-3, 0, 3], [3, 0, 4], Block::SANDSTONE),
+            "ruined_portal_jungle" | "ruined_portal_swamp" => {
+                self.fill([-3, 0, 3], [3, 0, 4], Block::MOSSY_COBBLESTONE);
+                self.set(0, 1, 4, Block::JUNGLE_LEAVES);
+            }
+            "ruined_portal_mountain" => self.fill([-3, 0, 3], [3, 0, 4], Block::STONE_BRICKS),
+            _ => self.set(1, 0, -3, Block::LAVA),
+        }
         self.chest(r + 1, 1, 2, 2, "ruined_portal");
     }
     pub(super) fn outpost(&mut self) {

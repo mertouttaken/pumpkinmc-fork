@@ -25,6 +25,16 @@ impl Site {
             markers,
         };
         match self.kind {
+            "mansion" => w.mansion(),
+            "fortress"
+            | "bastion_remnant"
+            | "nether_fossil"
+            | "end_city"
+            | "arena"
+            | "ruined_portal_nether" => w.outer(),
+            "trail_ruins" => w.trail(),
+            "buried_treasure" => w.chest(0, 0, 0, 0, "buried_treasure"),
+            "jungle_pyramid" => w.temple(),
             "village" => w.village(),
             "shipwreck" => w.shipwreck(),
             "monument" => w.monument(),
@@ -189,5 +199,8 @@ impl Brush<'_> {
     }
 }
 mod depths;
+mod heritage;
+mod jigsaw;
 mod ocean;
+mod outer;
 mod surface;

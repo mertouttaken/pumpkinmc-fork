@@ -141,7 +141,8 @@ impl Player {
             return true;
         };
         let (pos, block, entity_uuid) = {
-            let views = server.open_containers.read().await;
+            let menu_world = self.world().await;
+            let views = menu_world.open_containers.read().await;
             let Some(view) = views.get(&key) else {
                 return false;
             };
@@ -339,7 +340,9 @@ impl Player {
         let Some(key) = self.open_container.load() else {
             return Ok(());
         };
-        let pos = server
+        let pos = self
+            .world()
+            .await
             .open_containers
             .read()
             .await
@@ -349,11 +352,17 @@ impl Player {
             return Ok(());
         }
         let mut menu = loop {
-            let Some(storage) = server.try_get_container(self.entity_id(), key).await else {
+            let Some(storage) = self
+                .world()
+                .await
+                .try_get_container(self.entity_id(), key)
+                .await
+            else {
                 return Ok(());
             };
             let locked = storage.clone().lock_owned().await;
-            let Ok(views) = server.open_containers.try_read() else {
+            let menu_world = self.world().await;
+            let Ok(views) = menu_world.open_containers.try_read() else {
                 drop(locked);
                 continue;
             };
@@ -478,7 +487,12 @@ impl Player {
             None,
             None,
         );
-        server.open_containers.write().await.insert(key, view);
+        self.world()
+            .await
+            .open_containers
+            .write()
+            .await
+            .insert(key, view);
         self.open_container.store(Some(key));
         {
             let mut local = self.menus.local.lock().await;
@@ -1215,11 +1229,13 @@ impl Player {
     async fn beacon_level(&self, pos: BlockPos) -> i16 {
         self.world().await.beacon_pyramid_level(pos).await
     }
-    pub(super) async fn show_beacon(&self, server: &Server) {
+    pub(super) async fn show_beacon(&self, _server: &Server) {
         let Some(key) = self.open_container.load() else {
             return;
         };
-        let pos = server
+        let pos = self
+            .world()
+            .await
             .open_containers
             .read()
             .await

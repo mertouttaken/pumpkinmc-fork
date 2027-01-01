@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 mod layout;
+pub(crate) mod realms;
 type Key = (&'static str, i32, i32);
 #[derive(Default)]
 pub(super) struct Cache {
@@ -17,6 +18,7 @@ pub(super) struct Site {
     kind: &'static str,
     style: layout::village::Style,
     warm: bool,
+    variant: &'static str,
     x: i32,
     pub(super) y: i32,
     z: i32,
@@ -27,7 +29,7 @@ pub(super) struct Site {
 // Earlier entries win conflicts within a vertical band. The two local
 // decorators use custom grids because they have no random-spread set.
 type Spec = (&'static str, i32, i32, i32, i32);
-const SETS: [Spec; 15] = [
+const SETS: [Spec; 19] = [
     ("stronghold", 0, 0, 0, 32),
     ("ancient_city", 24, 8, 20083232, 39),
     ("trial_chambers", 34, 12, 94251327, 32),
@@ -42,6 +44,10 @@ const SETS: [Spec; 15] = [
     ("outpost", 32, 8, 165745296, 22),
     ("shipwreck", 24, 4, 165745295, 16),
     ("ruins", 20, 8, 14357621, 16),
+    ("mansion", 80, 20, 10387319, 25),
+    ("jungle_pyramid", 32, 8, 14357619, 9),
+    ("trail_ruins", 34, 8, 83469867, 14),
+    ("buried_treasure", 1, 0, 10387320, 1),
     ("ruined_portal", 40, 15, 34222645, 9),
 ];
 fn band(i: usize) -> u8 {
@@ -62,7 +68,7 @@ fn spread(seed: u64, (kind, size, gap, salt, _): Spec, x: i32, z: i32) -> (i32, 
     let mut rng = LegacyRand::from_seed(mix);
     let mut offset = || {
         let a = rng.next_bounded_i32(size - gap);
-        if kind == "monument" {
+        if matches!(kind, "monument" | "mansion") {
             (a + rng.next_bounded_i32(size - gap)) / 2
         } else {
             a
@@ -109,6 +115,9 @@ impl Terrain {
         let (m, n) = (random_seed.next_i64(), random_seed.next_i64());
         for a in (x - r).div_euclid(size)..=(x + r).div_euclid(size) {
             for b in (z - r).div_euclid(size)..=(z + r).div_euclid(size) {
+                if kind == "buried_treasure" && random(self.seed, spec.3, a, b).next_f64() >= 0.01 {
+                    continue;
+                }
                 let p = if kind == "mineshaft" {
                     let seed = self.seed
                         ^ ((a as i64).wrapping_mul(m) as u64)
@@ -153,6 +162,7 @@ impl Terrain {
                 kind,
                 style: layout::village::Style::Plains,
                 warm: false,
+                variant: "",
                 x: x * 16 + 8,
                 y: 0,
                 z: z * 16 + 8,
@@ -197,7 +207,51 @@ impl Terrain {
             let ocean = name.contains("ocean");
             site.style = layout::village::Style::at(name);
             site.warm = name.contains("warm") || name.contains("lukewarm");
+            site.variant = match kind {
+                "mineshaft" if name.contains("badlands") => "mineshaft_mesa",
+                "shipwreck" if name.contains("beach") => "shipwreck_beached",
+                "ruins" if site.warm => "ocean_ruin_warm",
+                "ruins" => "ocean_ruin_cold",
+                "ruined_portal" if ocean => "ruined_portal_ocean",
+                "ruined_portal" if name.contains("jungle") => "ruined_portal_jungle",
+                "ruined_portal" if name.contains("swamp") => "ruined_portal_swamp",
+                "ruined_portal" if name == "desert" => "ruined_portal_desert",
+                "ruined_portal" if h > 100 => "ruined_portal_mountain",
+                "village" => match name {
+                    "desert" => "village_desert",
+                    "taiga" => "village_taiga",
+                    "snowy_plains" => "village_snowy",
+                    "savanna" => "village_savanna",
+                    _ => "village_plains",
+                },
+                _ => "",
+            };
             site.y = match kind {
+                "mineshaft" if site.variant == "mineshaft_mesa" && h > 62 => h - 7,
+                "buried_treasure" if name.contains("beach") && h > 40 => h - 2,
+                "ruined_portal" if ocean && h > 24 => h,
+                "mansion" if name == "dark_forest" && (63..265).contains(&h) && flat(12) => h,
+                "jungle_pyramid"
+                    if matches!(name, "jungle" | "bamboo_jungle")
+                        && (63..275).contains(&h)
+                        && flat(9) =>
+                {
+                    h
+                }
+                "trail_ruins"
+                    if (63..275).contains(&h)
+                        && matches!(
+                            name,
+                            "taiga"
+                                | "snowy_taiga"
+                                | "old_growth_pine_taiga"
+                                | "old_growth_spruce_taiga"
+                                | "old_growth_birch_forest"
+                                | "jungle"
+                        ) =>
+                {
+                    h - 6
+                }
                 "ancient_city"
                     if c.generated_biomes
                         .iter()
@@ -289,7 +343,18 @@ impl Terrain {
         name: &str,
         o: Vector2<i32>,
     ) -> Option<[i32; 3]> {
+        let requested = name;
         let name = match name {
+            "woodland_mansion" => "mansion",
+            "jungle_temple" => "jungle_pyramid",
+            "mineshaft_mesa" => "mineshaft",
+            "village_desert" | "village_plains" | "village_taiga" | "village_snowy"
+            | "village_savanna" => "village",
+            "ruined_portal_ocean"
+            | "ruined_portal_desert"
+            | "ruined_portal_jungle"
+            | "ruined_portal_swamp"
+            | "ruined_portal_mountain" => "ruined_portal",
             "desert_pyramid" => "pyramid",
             "pillager_outpost" => "outpost",
             "ocean_monument" => "monument",
@@ -308,7 +373,7 @@ impl Terrain {
             o.z.div_euclid(16),
             match name {
                 "stronghold" => 2048,
-                "mineshaft" => 64,
+                "mineshaft" | "buried_treasure" => 64,
                 "outpost" => 384,
                 _ => spec.1 * 4,
             },
@@ -317,8 +382,20 @@ impl Terrain {
             (i64::from(x) * 16 + 8 - i64::from(o.x)).pow(2)
                 + (i64::from(z) * 16 + 8 - i64::from(o.z)).pow(2)
         });
-        keys.into_iter()
-            .take(48)
-            .find_map(|k| self.resolve(g, i, k).map(|s| [s.x, s.y, s.z]))
+        keys.into_iter().take(48).find_map(|k| {
+            self.resolve(g, i, k)
+                .filter(|s| {
+                    !matches!(
+                        requested,
+                        "mineshaft_mesa"
+                            | "ocean_ruin_warm"
+                            | "ocean_ruin_cold"
+                            | "shipwreck_beached"
+                    ) && !requested.starts_with("village_")
+                        && !requested.starts_with("ruined_portal_")
+                        || s.variant == requested
+                })
+                .map(|s| [s.x, s.y, s.z])
+        })
     }
 }

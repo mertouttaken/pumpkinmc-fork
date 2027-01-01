@@ -119,7 +119,7 @@ impl World {
     }
 
     pub fn set_beacon(&self, pos: BlockPos, primary: i32, secondary: Option<i32>) {
-        let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+        let world_path = self.level.root();
         let mut store = self.beacons.write().unwrap_or_else(|e| e.into_inner());
         store
             .entries
@@ -132,7 +132,7 @@ impl World {
     pub fn remove_beacon(&self, pos: &BlockPos) {
         let mut store = self.beacons.write().unwrap_or_else(|e| e.into_inner());
         if store.entries.remove(pos).is_some() {
-            let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+            let world_path = self.level.root();
             if let Err(err) = store.save(&world_path) {
                 log::error!("Failed to save beacon state after removal: {err}");
             }
@@ -349,7 +349,7 @@ impl World {
             for pos in stale {
                 store.entries.remove(&pos);
             }
-            let world_path = pumpkin_config::BASIC_CONFIG.get_world_path();
+            let world_path = self.level.root();
             if let Err(err) = store.save(&world_path) {
                 log::error!("Failed to prune stale beacons: {err}");
             }

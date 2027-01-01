@@ -98,7 +98,7 @@ pub(crate) struct Saved {
 }
 impl World {
     pub async fn save_mobs(&self) -> io::Result<()> {
-        let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+        let path = self.level.root().join(FILE);
         let mobs: Vec<_> = self.entities.read().await.values().cloned().collect();
         let mut records = Vec::new();
         for target in mobs {
@@ -221,7 +221,7 @@ impl World {
         })
     }
     pub async fn load_mobs(self: &Arc<Self>) -> io::Result<()> {
-        let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+        let path = self.level.root().join(FILE);
         let data = match fs::read(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             v => v?,

@@ -24,6 +24,8 @@ fn default_dirty_rows() -> [u64; 128] {
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Chart {
+    #[serde(default)]
+    treasure: Option<(i32, i32)>,
     x: i32,
     z: i32,
     scale: u8,
@@ -41,6 +43,7 @@ fn center(n: i32, scale: u8) -> i32 {
 impl Chart {
     fn new(x: i32, z: i32, scale: u8) -> Self {
         Self {
+            treasure: None,
             x: center(x, scale),
             z: center(z, scale),
             scale,
@@ -69,8 +72,8 @@ fn register(all: &mut Vec<Chart>, chart: Chart, item: &mut ItemStack) {
     all.push(chart);
 }
 const FILE: &str = "pumpkin-maps-v1.json";
-pub fn load() -> io::Result<Vec<Chart>> {
-    let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+pub fn load(root: &std::path::Path) -> io::Result<Vec<Chart>> {
+    let path = root.join(FILE);
     let data = match fs::read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         v => v?,
@@ -82,12 +85,47 @@ pub fn load() -> io::Result<Vec<Chart>> {
     Ok(all)
 }
 impl World {
+    pub(crate) async fn treasure_chart(&self, item: &mut ItemStack, x: i32, z: i32) {
+        let mut chart = Chart::new(x, z, 1);
+        chart.treasure = None;
+        let mut all = self.maps.lock().await;
+        let id = all.len();
+        *item = ItemStack::new(1, Item::FILLED_MAP);
+        register(&mut all, chart, item);
+        drop(all);
+        let level = self.level.clone();
+        let pending = self.maps.clone();
+        tokio::spawn(async move {
+            static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let Ok(_permit) = LIMIT.acquire().await else {
+                return;
+            };
+            let Ok(found) = tokio::task::spawn_blocking(move || {
+                level.locate("buried_treasure", Vector2::new(x, z))
+            })
+            .await
+            else {
+                return;
+            };
+            let mut maps = pending.lock().await;
+            if let Some(chart) = maps.get_mut(id) {
+                if let Some([tx, _, tz]) = found {
+                    *chart = Chart::new(tx, tz, 1);
+                    chart.treasure = Some((tx, tz));
+                    chart.revision = 1;
+                    chart.dirty_row_rev = [1; 128];
+                } else {
+                    chart.treasure = None;
+                }
+            }
+        });
+    }
     pub async fn save_maps(&self) -> io::Result<()> {
         let maps = self.maps.lock().await;
         if maps.is_empty() {
             return Ok(());
         }
-        let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+        let path = self.level.root().join(FILE);
         let bytes = serde_json::to_vec(&*maps)?;
         pumpkin_world::data::write_bytes_atomic(&path, &bytes)
     }
@@ -255,6 +293,15 @@ impl Player {
                 continue;
             }
             let mut decorations = Vec::new();
+            if let Some((x, z)) = chart.treasure {
+                decorations.push(MapDecoration {
+                    kind: VarInt(26),
+                    x: ((x - chart.x) * 2 / stride) as i8,
+                    z: ((z - chart.z) * 2 / stride) as i8,
+                    rotation: 0,
+                    display_name: None,
+                });
+            }
             if px.abs() < 64. && pz.abs() < 64. {
                 decorations.push(MapDecoration {
                     kind: VarInt(0),

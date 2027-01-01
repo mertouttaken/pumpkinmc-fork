@@ -61,6 +61,21 @@ fn loot(m: &StructureMarker) -> Vec<Option<ItemStack>> {
         }
     }
     let (min, extra, pool): (u32, u32, &[(Item, u32, u32, u32)]) = match m.kind.as_str() {
+        "buried_treasure" => (
+            5,
+            5,
+            pool!(IRON_INGOT:20,1,4;GOLD_INGOT:10,1,4;TNT:5,1,2;EMERALD:5,4,8;DIAMOND:5,1,2;COOKED_COD:10,2,4;PRISMARINE_CRYSTALS:5,1,5),
+        ),
+        "mansion" => (
+            3,
+            5,
+            pool!(LEAD:20,1,1;NAME_TAG:20,1,1;GOLDEN_APPLE:15,1,1;ENCHANTED_GOLDEN_APPLE:2,1,1;VEX_ARMOR_TRIM_SMITHING_TEMPLATE:5,1,1;BREAD:20,1,4;IRON_INGOT:10,1,4;DIAMOND_HOE:5,1,1),
+        ),
+        "jungle_pyramid" => (
+            3,
+            4,
+            pool!(IRON_INGOT:10,1,5;GOLD_INGOT:15,2,7;DIAMOND:3,1,3;BAMBOO:15,1,3;BONE:20,4,6;WILD_ARMOR_TRIM_SMITHING_TEMPLATE:3,2,2),
+        ),
         "pyramid" => (
             3,
             5,
@@ -126,6 +141,26 @@ fn loot(m: &StructureMarker) -> Vec<Option<ItemStack>> {
             4,
             pool!(ARROW:10,4,12;BAKED_POTATO:10,2,5;BREAD:8,1,4;MILK_BUCKET:2,1,1;TORCH:8,3,8;HONEY_BOTTLE:4,1,2),
         ),
+        "fortress" => (
+            2,
+            4,
+            pool!(GOLD_INGOT:15,1,3;NETHER_WART:5,3,7;SADDLE:10,1,1;DIAMOND:5,1,3;OBSIDIAN:5,2,4;RIB_ARMOR_TRIM_SMITHING_TEMPLATE:2,1,1),
+        ),
+        "bastion" => (
+            4,
+            5,
+            pool!(GOLD_INGOT:12,2,8;CRYING_OBSIDIAN:10,1,5;ANCIENT_DEBRIS:3,1,2;NETHERITE_UPGRADE_SMITHING_TEMPLATE:5,1,1;PIGLIN_BANNER_PATTERN:2,1,1;GILDED_BLACKSTONE:8,2,5),
+        ),
+        "end_ship" | "end_city" => (
+            3,
+            5,
+            pool!(DIAMOND:5,2,7;GOLD_INGOT:15,2,7;EMERALD:2,2,6;IRON_INGOT:10,4,8;DIAMOND_PICKAXE:3,1,1;DIAMOND_CHESTPLATE:3,1,1;SPIRE_ARMOR_TRIM_SMITHING_TEMPLATE:2,1,1),
+        ),
+        "ominous_vault" => (
+            2,
+            3,
+            pool!(EMERALD:10,4,10;WIND_CHARGE:10,8,12;DIAMOND:7,2,4;HEAVY_CORE:1,1,1;ENCHANTED_GOLDEN_APPLE:2,1,1;FLOW_ARMOR_TRIM_SMITHING_TEMPLATE:2,1,1),
+        ),
         "vault" => (
             2,
             3,
@@ -140,6 +175,8 @@ fn loot(m: &StructureMarker) -> Vec<Option<ItemStack>> {
     let mut slots = vec![None; 27];
     let mut free: Vec<_> = (0..27).collect();
     let guaranteed = match m.kind.as_str() {
+        "buried_treasure" => Some(Item::HEART_OF_THE_SEA),
+        "end_ship" => Some(Item::ELYTRA),
         "igloo" => Some(Item::GOLDEN_APPLE),
         "ship_map" => Some(Item::MAP),
         _ => None,
@@ -183,7 +220,7 @@ impl World {
         if !data
             .get_block(local.into())
             .and_then(pumpkin_world::block::registry::get_block_by_state_id)
-            .is_some_and(|b| matches!(b.name, "barrel" | "chest"))
+            .is_some_and(|b| matches!(b.name, "barrel" | "chest" | "dispenser"))
         {
             return vec![];
         }
@@ -194,7 +231,24 @@ impl World {
             .position(|m| m.x == p.0.x && m.y == p.0.y && m.z == p.0.z)
         {
             data.dirty = true;
-            return loot(&data.generation.markers.swap_remove(i));
+            let marker = data.generation.markers.swap_remove(i);
+            drop(data);
+            if marker.kind == "temple_arrows" {
+                return vec![Some(ItemStack::new(
+                    2 + marker.seed.rem_euclid(6) as u8,
+                    Item::ARROW,
+                ))];
+            }
+            let mut items = loot(&marker);
+            if marker.kind == "ship_map"
+                && let Some(map) = items
+                    .iter_mut()
+                    .flatten()
+                    .find(|s| s.item.id == Item::MAP.id)
+            {
+                self.treasure_chart(map, marker.x, marker.z).await;
+            }
+            return items;
         }
         vec![]
     }
@@ -229,7 +283,7 @@ impl World {
                 .generation
                 .markers
                 .iter()
-                .filter(|m| m.kind != "vault")
+                .filter(|m| !matches!(m.kind.as_str(), "vault" | "ominous_vault"))
                 .cloned()
                 .collect();
             for m in work {
@@ -248,6 +302,23 @@ impl World {
                     .get_block(p.chunk_and_chunk_relative_position().1.into());
                 let mut next = None;
                 match m.kind.as_str() {
+                    "ender_dragon" | "end_crystal" => {
+                        let kind = if m.kind == "ender_dragon" {
+                            EntityType::ENDER_DRAGON
+                        } else {
+                            EntityType::END_CRYSTAL
+                        };
+                        let mob = crate::entity::mob::from_type(kind, point, self).await;
+                        // Crystals have their own persistence rule and reject the living-mob flag.
+                        if kind == EntityType::ENDER_DRAGON {
+                            mob.get_entity()
+                                .persistent
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if !self.spawn_entity(mob).await {
+                            next = Some(m.stage);
+                        }
+                    }
                     "trial" if id == Some(Block::TRIAL_SPAWNER.default_state_id) => {
                         next = self.trial(p, point, &m).await;
                     }
@@ -274,11 +345,12 @@ impl World {
                             next = Some(m.stage);
                         }
                     }
-                    "spawner" | "cave_spider_spawner" | "silverfish_spawner"
+                    "blaze_spawner" | "spawner" | "cave_spider_spawner" | "silverfish_spawner"
                         if id == Some(Block::SPAWNER.default_state_id) =>
                     {
                         let kind = match m.kind.as_str() {
                             "silverfish_spawner" => EntityType::SILVERFISH,
+                            "blaze_spawner" => EntityType::BLAZE,
                             "cave_spider_spawner" => EntityType::CAVE_SPIDER,
                             _ => match m.seed.rem_euclid(4) {
                                 0 | 1 => EntityType::ZOMBIE,
@@ -290,7 +362,8 @@ impl World {
                     }
                     "villager" | "pillager" | "witch" | "guardian" | "cat" | "iron_golem"
                     | "sheep" | "cow" | "elder_guardian" | "drowned" | "zombie_villager"
-                    | "allay" => {
+                    | "allay" | "evoker" | "vindicator" | "wither_skeleton" | "shulker"
+                    | "piglin_brute" | "piglin" => {
                         let kind = match m.kind.as_str() {
                             "villager" => EntityType::VILLAGER,
                             "cat" => EntityType::CAT,
@@ -302,6 +375,12 @@ impl World {
                             "elder_guardian" => EntityType::ELDER_GUARDIAN,
                             "drowned" => EntityType::DROWNED,
                             "allay" => EntityType::ALLAY,
+                            "evoker" => EntityType::EVOKER,
+                            "wither_skeleton" => EntityType::WITHER_SKELETON,
+                            "shulker" => EntityType::SHULKER,
+                            "piglin_brute" => EntityType::PIGLIN_BRUTE,
+                            "piglin" => EntityType::PIGLIN,
+                            "vindicator" => EntityType::VINDICATOR,
                             "zombie_villager" => EntityType::ZOMBIE_VILLAGER,
                             _ => EntityType::WITCH,
                         };
@@ -317,7 +396,7 @@ impl World {
                         // Existing worlds may still have pending barrel markers.
                         if let Some(b) =
                             id.and_then(pumpkin_world::block::registry::get_block_by_state_id)
-                            && matches!(b.name, "barrel" | "chest")
+                            && matches!(b.name, "barrel" | "chest" | "dispenser")
                             && self.ensure_storage(p, &b).await.is_none()
                         {
                             next = Some(m.stage);
@@ -348,7 +427,7 @@ impl World {
                 .generation
                 .markers
                 .iter()
-                .any(|m| m.kind != "vault")
+                .any(|m| !matches!(m.kind.as_str(), "vault" | "ominous_vault"))
             {
                 self.enqueue(key, 20);
             }
@@ -374,7 +453,12 @@ impl World {
         };
         let uuid = player.gameprofile.id.to_string();
         let available = |m: &StructureMarker| {
-            m.kind == "vault"
+            m.kind
+                == if key.item.id == Item::OMINOUS_TRIAL_KEY.id {
+                    "ominous_vault"
+                } else {
+                    "vault"
+                }
                 && (m.x, m.y, m.z) == (p.0.x, p.0.y, p.0.z)
                 && !m.rewarded.contains(&uuid)
         };
@@ -419,14 +503,44 @@ impl World {
         if m.stage > 3 {
             return Some(if m.stage == 4 { 0 } else { m.stage - 1 });
         }
-        if !self.players.read().await.values().any(|player| {
-            matches!(
-                player.gamemode.load(),
-                GameMode::Survival | GameMode::Adventure
-            ) && player.position().squared_distance_to_vec(point) < 144.
-        }) {
+        use pumpkin_data::entity::EffectType::{BadOmen, TrialOmen};
+        let players: Vec<_> = self
+            .players
+            .read()
+            .await
+            .values()
+            .filter(|p| {
+                matches!(p.gamemode.load(), GameMode::Survival | GameMode::Adventure)
+                    && p.position().squared_distance_to_vec(point) < 144.
+            })
+            .cloned()
+            .collect();
+        if players.is_empty() {
             return Some(m.stage);
         }
+        let mut ominous = m.stage < 0;
+        let stage = if ominous { -(m.stage + 1) } else { m.stage };
+        if stage == 0 {
+            for player in players {
+                if player.living_entity.has_effect(TrialOmen).await {
+                    ominous = true;
+                }
+                let bad = player
+                    .living_entity
+                    .active_effects
+                    .lock()
+                    .await
+                    .remove(&BadOmen);
+                if let Some(effect) = bad {
+                    player.remove_visual(BadOmen).await;
+                    player
+                        .receive_effect(TrialOmen, 18000 * (i32::from(effect.amplifier) + 1), 0, 1.)
+                        .await;
+                    ominous = true;
+                }
+            }
+        }
+        let encode = |v: i32| if ominous { -1 - v } else { v };
         if self.entities.read().await.values().any(|mob| {
             let e = mob.get_entity();
             matches!(
@@ -437,24 +551,40 @@ impl World {
                     .get_living_entity()
                     .is_some_and(|v| v.health.load() > 0.)
         }) {
-            return Some(m.stage);
+            return Some(encode(stage));
         }
-        if m.stage == 3 {
-            crate::block::drop_stack(self, &p.up(), ItemStack::new(1, Item::TRIAL_KEY)).await;
+        if stage == 3 {
+            crate::block::drop_stack(
+                self,
+                &p.up(),
+                ItemStack::new(
+                    1,
+                    if ominous {
+                        Item::OMINOUS_TRIAL_KEY
+                    } else {
+                        Item::TRIAL_KEY
+                    },
+                ),
+            )
+            .await;
             return Some(1803);
         }
-        let kind = match m.stage {
+        let kind = match stage {
             0 => EntityType::ZOMBIE,
             1 => EntityType::SPIDER,
             _ if m.seed & 1 == 0 => EntityType::BREEZE,
             _ => EntityType::SKELETON,
         };
         let mut spawned = false;
-        for dx in [-3., 3.] {
+        for &dx in if ominous {
+            &[-3., 3., -1., 1.][..]
+        } else {
+            &[-3., 3.][..]
+        } {
             spawned |= self
                 .spawn_checked_mob(kind, point.add_raw(dx, 0., 2.), MobSource::Structure)
                 .await;
         }
-        Some(m.stage + i32::from(spawned))
+        Some(encode(stage + i32::from(spawned)))
     }
 }

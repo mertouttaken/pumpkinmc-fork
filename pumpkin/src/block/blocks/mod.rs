@@ -39,7 +39,8 @@ pub async fn standard_open_container<C: Container + Default + 'static>(
     // Search and insert under the same lock so two viewers share one inventory,
     // rechecking the live block to avoid leaking a ghost container if broken concurrently.
     {
-        let mut containers = server.open_containers.write().await;
+        let menu_world = player.world().await;
+        let mut containers = menu_world.open_containers.write().await;
         if !world
             .get_block(&location)
             .await
@@ -76,7 +77,8 @@ pub async fn standard_open_container_unique<C: Container + Default + 'static>(
 ) {
     {
         let entity_id = player.entity_id();
-        let mut open_containers = server.open_containers.write().await;
+        let menu_world = player.world().await;
+        let mut open_containers = menu_world.open_containers.write().await;
         let mut id_to_use = -1;
 
         // TODO: we can do better than brute force
@@ -125,12 +127,12 @@ pub async fn close_workstations(
     server: &Server,
 ) {
     let world = breaker.world().await;
-    let ids = server
+    let ids = world
         .get_all_container_ids(location, block.clone())
         .await
         .unwrap_or_default();
     for id in ids.into_iter().map(u64::from) {
-        let viewers = server
+        let viewers = world
             .open_containers
             .read()
             .await

@@ -170,6 +170,9 @@ impl EntityBase for MobEntity {
                     EntityType::ENDER_DRAGON | EntityType::WITHER
                 ) {
                     let world = living.entity.world.read().await.clone();
+                    if living.entity.entity_type == EntityType::ENDER_DRAGON {
+                        world.dragon_exit().await;
+                    }
                     let bar_id = living.entity.entity_uuid;
                     let players: Vec<_> = world.players.read().await.values().cloned().collect();
                     for pl in players {

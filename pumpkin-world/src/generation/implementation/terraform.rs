@@ -5,7 +5,7 @@ mod caves;
 mod geode;
 mod landscape;
 mod minerals;
-mod structures;
+pub(crate) mod structures;
 mod woodland;
 fn enabled(key: &str) -> bool {
     !pumpkin_config::BASIC_CONFIG

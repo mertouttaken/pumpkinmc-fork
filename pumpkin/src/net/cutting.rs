@@ -172,7 +172,12 @@ impl Player {
             _ => return false,
         };
         let id = u64::from(server.new_container_id());
-        server.open_containers.write().await.insert(id, menu);
+        self.world()
+            .await
+            .open_containers
+            .write()
+            .await
+            .insert(id, menu);
         self.open_container.store(Some(id));
         self.open_container(server, kind).await;
         self.property(0, -1).await;

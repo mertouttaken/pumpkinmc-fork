@@ -10,6 +10,7 @@ mod generic_generator;
 pub mod height_limit;
 pub mod height_provider;
 mod implementation;
+pub(crate) use implementation::terraform::structures::realms::Realm;
 pub mod noise;
 pub mod noise_router;
 pub mod ore_sampler;

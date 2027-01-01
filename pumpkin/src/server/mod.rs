@@ -152,12 +152,39 @@ impl Server {
         )));
         world.container_id = Arc::new(AtomicU32::new(container_count));
 
+        let first = Arc::new(world);
+        let mut worlds = vec![first.clone()];
+        for (kind, dimension, folder) in [
+            (Dimension::Nether, DimensionType::TheNether, "DIM-1"),
+            (Dimension::End, DimensionType::TheEnd, "DIM1"),
+        ] {
+            let end = matches!(kind, Dimension::End);
+            if end && !pumpkin_config::advanced_config().performance.allow_end {
+                continue;
+            }
+            let path = world_path.join(folder);
+            let mut level = kind.into_level(world_path.clone());
+            level.set_realm(first.level.seed.0, end);
+            let mut other = World::load(level, dimension, block_registry.clone());
+            *other.signs.get_mut() =
+                crate::block::fixtures::load_signs(&path).expect("Cannot load dimension signs");
+            let restored = furnaces::load(&path).expect("Cannot load dimension inventories");
+            first
+                .container_id
+                .fetch_max(restored.len() as u32, std::sync::atomic::Ordering::Relaxed);
+            other.container_id = first.container_id.clone();
+            other.open_containers = Arc::new(RwLock::new(
+                crate::world::ContainerRegistry::from_map(restored),
+            ));
+            pumpkin_world::data::checkpoint::commit(&path).expect("Cannot checkpoint dimension");
+            worlds.push(Arc::new(other));
+        }
         Self {
             cached_registry: Registry::get_synced(),
-            open_containers: world.open_containers.clone(),
+            open_containers: first.open_containers.clone(),
             drag_handler: DragHandler::new(),
-            container_id: world.container_id.clone(),
-            worlds: RwLock::new(vec![Arc::new(world)]),
+            container_id: first.container_id.clone(),
+            worlds: RwLock::new(worlds),
             checkpoint_gate: RwLock::new(()),
             dimensions: vec![
                 DimensionType::Overworld,
@@ -346,6 +373,26 @@ impl Server {
             return None;
         }
 
+        let world = if player.saved_realm != 0 {
+            let target = self
+                .worlds
+                .read()
+                .await
+                .iter()
+                .find(|w| w.dimension_type as i32 == player.saved_realm)
+                .cloned();
+            if let Some(target) = target {
+                *player.living_entity.entity.world.write().await = target.clone();
+                target
+            } else {
+                player
+                    .has_played_before
+                    .store(false, std::sync::atomic::Ordering::Relaxed);
+                world
+            }
+        } else {
+            world
+        };
         // Wrap in Arc after data is loaded
         let player = Arc::new(player);
 
@@ -421,9 +468,11 @@ impl Server {
         if !self.save_state(true).await {
             return false;
         }
-        if let Err(err) = pumpkin_world::data::checkpoint::finish(&BASIC_CONFIG.get_world_path()) {
-            log::error!("Cannot mark world shutdown clean: {err}");
-            return false;
+        for world in self.worlds.read().await.iter() {
+            if let Err(err) = pumpkin_world::data::checkpoint::finish(world.level.root()) {
+                log::error!("Cannot mark world shutdown clean: {err}");
+                return false;
+            }
         }
         true
     }
@@ -435,14 +484,13 @@ impl Server {
             complete = false;
         }
 
-        if let Err(err) = furnaces::save(
-            &BASIC_CONFIG.get_world_path(),
-            &*self.open_containers.read().await,
-        )
-        .await
-        {
-            complete = false;
-            log::error!("Failed to save furnace inventories: {err}");
+        for world in self.worlds.read().await.iter() {
+            if let Err(err) =
+                furnaces::save(world.level.root(), &*world.open_containers.read().await).await
+            {
+                complete = false;
+                log::error!("Failed to save furnace inventories: {err}");
+            }
         }
         if let Err(err) = self
             .bossbars
@@ -807,5 +855,52 @@ impl Server {
                 self.player_data_storage.retry_later();
             }
         }
+    }
+}
+
+impl World {
+    pub async fn try_get_container(
+        &self,
+        player_id: EntityId,
+        container_id: u64,
+    ) -> Option<Arc<Mutex<Box<dyn Container>>>> {
+        let open_containers = self.open_containers.read().await;
+        open_containers
+            .get(&container_id)?
+            .try_open(player_id)
+            .cloned()
+    }
+
+    /// Returns the first id with a matching location and block type. If this is used with unique
+    /// blocks, the output will return a random result.
+    pub async fn get_container_id(&self, location: BlockPos, block: Block) -> Option<u32> {
+        let open_containers = self.open_containers.read().await;
+        if let Some((id, _)) = open_containers.by_pos_block(location, block.id) {
+            log::debug!("Found container id: {id}");
+            return Some(id as u32);
+        }
+        None
+    }
+
+    pub async fn get_all_container_ids(
+        &self,
+        location: BlockPos,
+        block: Block,
+    ) -> Option<Vec<u32>> {
+        let open_containers = self.open_containers.read().await;
+        let mut matching_container_ids: Vec<u32> = vec![];
+        for &id in open_containers.ids_at(location) {
+            if let Some(container) = open_containers.get(&id)
+                && container.is_location(location)
+                && let Some(container_block) = container.get_block()
+                && (container_block.id == block.id
+                    || (container_block.name.ends_with("anvil") && block.name.ends_with("anvil")))
+            {
+                log::debug!("Found matching container id: {id}");
+                matching_container_ids.push(id as u32);
+            }
+        }
+
+        Some(matching_container_ids)
     }
 }

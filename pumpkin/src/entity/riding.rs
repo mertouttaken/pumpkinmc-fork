@@ -56,7 +56,7 @@ fn cargo(n: &str) -> bool {
 }
 async fn sync_storage_viewers(server: &Server, world: &crate::world::World, storage: &Storage) {
     let viewers: Vec<(u64, i32)> = {
-        let views = server.open_containers.read().await;
+        let views = world.open_containers.read().await;
         views
             .iter()
             .filter(|(_, v)| Arc::ptr_eq(&v.contents(), storage))
@@ -130,7 +130,7 @@ impl Ride {
         let hopper = name == "hopper_minecart";
         let storage = self.menu_for(e, chest);
         let id = u64::from(server.new_container_id());
-        server.open_containers.write().await.insert(
+        p.world().await.open_containers.write().await.insert(
             id,
             OpenContainer::vehicle(p.entity_id(), storage.clone(), e.entity_uuid.into_bytes()),
         );
@@ -335,7 +335,9 @@ impl Player {
                 }
                 if matches!(n, "donkey" | "mule") && k == "chest" && !a.chest {
                     let old = ride.menu(n, false);
-                    if server
+                    if self
+                        .world()
+                        .await
                         .open_containers
                         .read()
                         .await
@@ -378,7 +380,9 @@ impl Player {
                 }
                 if k == "chest" && !a.chest {
                     let old = ride.menu_for(e, false);
-                    if server
+                    if self
+                        .world()
+                        .await
                         .open_containers
                         .read()
                         .await

@@ -125,7 +125,7 @@ impl VillagerManager {
     }
     pub(crate) fn flush_gossip(&mut self) -> std::io::Result<()> {
         if self.gossip_dirty {
-            self.save(&pumpkin_config::BASIC_CONFIG.get_world_path())?;
+            self.save(&self.root)?;
             self.gossip_dirty = false;
         }
         Ok(())

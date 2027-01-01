@@ -141,7 +141,7 @@ impl PumpkinBlock for StorageBlock {
                         WindowType::CartographyTable,
                     )
                 };
-                server.open_containers.write().await.insert(id, view);
+                world.open_containers.write().await.insert(id, view);
                 player.open_container.store(Some(id));
                 return player.open_container(server, kind).await;
             }
@@ -175,7 +175,7 @@ impl PumpkinBlock for StorageBlock {
                         WindowType::Anvil,
                     )
                 };
-                server.open_containers.write().await.insert(id, view);
+                world.open_containers.write().await.insert(id, view);
                 player.open_container.store(Some(id));
                 return player.open_container(server, kind).await;
             }
@@ -200,7 +200,7 @@ impl PumpkinBlock for StorageBlock {
                         WindowType::Enchantment,
                     )
                 };
-                server.open_containers.write().await.insert(id, view);
+                world.open_containers.write().await.insert(id, view);
                 player.open_container.store(Some(id));
                 return player.open_container(server, kind).await;
             }
@@ -226,7 +226,7 @@ impl PumpkinBlock for StorageBlock {
                 pos,
                 block.clone(),
             );
-            server.open_containers.write().await.insert(id, view);
+            world.open_containers.write().await.insert(id, view);
             player.open_container.store(Some(id));
             player.open_container(server, WindowType::Generic9x3).await;
             world.sync_storage_lid(pos, block, None, true).await;

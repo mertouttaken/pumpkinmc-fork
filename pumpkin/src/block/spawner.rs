@@ -28,8 +28,8 @@ pub struct Spawner {
 }
 pub type Spawners = HashMap<BlockPos, Spawner>;
 const FILE: &str = "pumpkin-spawners-v1.json";
-pub fn load() -> io::Result<Spawners> {
-    let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+pub fn load(root: &std::path::Path) -> io::Result<Spawners> {
+    let path = root.join(FILE);
     let data = match fs::read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Spawners::new()),
         v => v?,
@@ -651,7 +651,7 @@ impl World {
         self.broadcast_packet_all(&packet).await;
     }
     pub async fn save_spawners(&self) -> io::Result<()> {
-        let path = pumpkin_config::BASIC_CONFIG.get_world_path().join(FILE);
+        let path = self.level.root().join(FILE);
         let all = self.spawners.lock().await;
         if all.is_empty() && !path.exists() {
             return Ok(());
@@ -1298,7 +1298,37 @@ impl World {
                     continue;
                 }
                 let biome = self.biome_name_at(spawn_cell).await;
-                let species = if passive {
+                let outside = !matches!(
+                    self.dimension_type,
+                    pumpkin_registry::DimensionType::Overworld
+                );
+                let species = if outside {
+                    if passive {
+                        continue;
+                    }
+                    match self.dimension_type {
+                        pumpkin_registry::DimensionType::TheEnd
+                            if block.id == pumpkin_data::block::Block::END_STONE.id =>
+                        {
+                            Some("enderman")
+                        }
+                        pumpkin_registry::DimensionType::TheNether if y < 126 => match biome
+                            .trim_start_matches("minecraft:")
+                        {
+                            "warped_forest" => Some("enderman"),
+                            "crimson_forest" => pick_weighted(&[("piglin", 6), ("hoglin", 4)]),
+                            "basalt_deltas" => Some("magma_cube"),
+                            "soul_sand_valley" => pick_weighted(&[("skeleton", 5), ("ghast", 1)]),
+                            _ => pick_weighted(&[
+                                ("zombified_piglin", 10),
+                                ("piglin", 3),
+                                ("ghast", 1),
+                                ("magma_cube", 2),
+                            ]),
+                        },
+                        _ => None,
+                    }
+                } else if passive {
                     pick_passive_species(biome, block.name)
                 } else {
                     let brightness = match moon {
@@ -1314,7 +1344,10 @@ impl World {
                 let Some(species) = species else {
                     continue;
                 };
-                let light_ok = if passive {
+                let light_ok = if outside {
+                    !crate::block::blocks::frosted_ice::block_light_at_least(self, spawn_cell, 12)
+                        .await
+                } else if passive {
                     crate::block::blocks::frosted_ice::light_at_least(self, spawn_cell, 9).await
                 } else if species == "slime" {
                     !crate::block::blocks::frosted_ice::sky_light_at_least(self, spawn_cell, 8)

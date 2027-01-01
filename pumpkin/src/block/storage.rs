@@ -315,9 +315,13 @@ impl World {
             return Some(id);
         }
         if matches!(b.name, "dispenser" | "dropper") {
+            let mut items = initial();
+            if items.is_empty() && b.name == "dispenser" {
+                items = self.take_structure_loot(pos).await;
+            }
             all.insert(
                 id,
-                OpenContainer::restored(filled::<Dispenser>(initial()), pos, b.clone()),
+                OpenContainer::restored(filled::<Dispenser>(items), pos, b.clone()),
             );
             return Some(id);
         }

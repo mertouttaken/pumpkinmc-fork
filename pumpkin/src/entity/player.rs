@@ -270,6 +270,9 @@ pub struct Player {
     pub experience_pick_up_delay: AtomicU32,
     pub chunk_manager: Mutex<ChunkManager>,
     pub has_played_before: AtomicBool,
+    pub(crate) saved_realm: i32,
+    pub(crate) portal_ticks: AtomicI32,
+    pub(crate) last_portal: AtomicCell<Option<BlockPos>>,
     pub survival: super::survival::SurvivalState,
 }
 
@@ -382,6 +385,9 @@ impl Player {
             last_sent_food: AtomicU32::new(0),
             last_food_saturation: AtomicBool::new(true),
             has_played_before: AtomicBool::new(false),
+            saved_realm: 0,
+            portal_ticks: AtomicI32::new(0),
+            last_portal: AtomicCell::new(None),
         }
     }
 
@@ -2321,6 +2327,12 @@ impl NBTStorage for Player {
         self.inventory.lock().await.write_nbt(nbt).await;
         self.save_recipe_book(nbt).await;
         self.progression.lock().await.save_nbt(nbt);
+        if let Some(p) = self.last_portal.load() {
+            nbt.put_int("PumpkinPortalX", p.0.x);
+            nbt.put_int("PumpkinPortalY", p.0.y);
+            nbt.put_int("PumpkinPortalZ", p.0.z);
+        }
+        nbt.put_int("PumpkinRealm", self.world().await.dimension_type as i32);
         nbt.put_int("XpSeed", self.enchant_seed.load(Ordering::Relaxed));
 
         self.abilities.lock().await.write_nbt(nbt).await;
@@ -2355,6 +2367,18 @@ impl NBTStorage for Player {
     }
 
     async fn read_nbt(&mut self, nbt: &mut NbtCompound) {
+        if let (Some(x), Some(y), Some(z)) = (
+            nbt.get_int("PumpkinPortalX"),
+            nbt.get_int("PumpkinPortalY"),
+            nbt.get_int("PumpkinPortalZ"),
+        ) && (-29999984..29999984).contains(&x)
+            && (-29999984..29999984).contains(&z)
+            && (-64..320).contains(&y)
+        {
+            self.last_portal.store(Some(BlockPos::new(x, y, z)));
+            self.portal_ticks.store(-20, Ordering::Relaxed);
+        }
+        self.saved_realm = nbt.get_int("PumpkinRealm").unwrap_or(0);
         self.living_entity.read_nbt(nbt).await;
         if let (Some(x), Some(y), Some(z)) = (
             nbt.get_int("SpawnX"),
@@ -2889,7 +2913,7 @@ impl Player {
                 self.handle_client_information(msg).await;
             }
             SClientCommand::PACKET_ID => {
-                self.handle_client_status(SClientCommand::read(payload)?)
+                self.handle_client_status(server, SClientCommand::read(payload)?)
                     .await;
             }
             pumpkin_protocol::server::play::SVehicleMove::PACKET_ID => {

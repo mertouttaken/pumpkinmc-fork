@@ -163,12 +163,13 @@ fn roll_from(stack: &ItemStack, cost: i32, seed: u64, pool: &str) -> Vec<(u8, u8
 }
 
 impl Player {
-    pub async fn enchant_menu(&self, server: &Server, action: Option<(i32, i32)>) {
+    pub async fn enchant_menu(&self, _server: &Server, action: Option<(i32, i32)>) {
         let Some(id) = self.open_container.load() else {
             return;
         };
         let (pos, view) = {
-            let views = server.open_containers.read().await;
+            let menu_world = self.world().await;
+            let views = menu_world.open_containers.read().await;
             let Some(v) = views.get(&id) else {
                 return;
             };

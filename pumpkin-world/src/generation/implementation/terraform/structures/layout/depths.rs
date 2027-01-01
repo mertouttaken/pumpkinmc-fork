@@ -36,12 +36,38 @@ impl Brush<'_> {
                     continue;
                 }
                 self.clear([x, 1, z], [x, 3, z]);
-                self.set(x, 0, z, Block::OAK_PLANKS);
+                self.set(
+                    x,
+                    0,
+                    z,
+                    if self.s.variant == "mineshaft_mesa" {
+                        Block::DARK_OAK_PLANKS
+                    } else {
+                        Block::OAK_PLANKS
+                    },
+                );
                 if frame {
                     if a != 0 {
-                        self.fill([x, 1, z], [x, 2, z], Block::OAK_FENCE);
+                        self.fill(
+                            [x, 1, z],
+                            [x, 2, z],
+                            if self.s.variant == "mineshaft_mesa" {
+                                Block::DARK_OAK_FENCE
+                            } else {
+                                Block::OAK_FENCE
+                            },
+                        );
                     }
-                    self.set(x, 3, z, Block::OAK_PLANKS);
+                    self.set(
+                        x,
+                        3,
+                        z,
+                        if self.s.variant == "mineshaft_mesa" {
+                            Block::DARK_OAK_PLANKS
+                        } else {
+                            Block::OAK_PLANKS
+                        },
+                    );
                 } else if a != 0 && self.variant(x, z, 7) == 0 {
                     self.set(x, 3, z, Block::COBWEB);
                 }
@@ -128,7 +154,15 @@ impl Brush<'_> {
                             self.fill([x + a, 1, side * 3], [x + a, 4, side * 3], Block::BOOKSHELF);
                         }
                     }
-                    self.fill([x - 4, 5, -4], [x + 4, 5, 4], Block::OAK_PLANKS);
+                    self.fill(
+                        [x - 4, 5, -4],
+                        [x + 4, 5, 4],
+                        if self.s.variant == "mineshaft_mesa" {
+                            Block::DARK_OAK_PLANKS
+                        } else {
+                            Block::OAK_PLANKS
+                        },
+                    );
                     self.clear([x - 2, 5, -2], [x + 2, 5, 2]);
                     for d in [-4, 4] {
                         self.fill([x - 4, 6, d], [x + 4, 8, d], Block::BOOKSHELF);
@@ -242,6 +276,15 @@ impl Brush<'_> {
                     if z > 0 {
                         self.facing(x + 3, 1, z + 2, Block::VAULT, 3);
                         self.mark(x + 3, 1, z + 2, "vault");
+                        let b = Block::VAULT;
+                        self.id(
+                            x + 3,
+                            2,
+                            z - 2,
+                            b.with_property_values(b.default_state_id, &[("ominous", "true")])
+                                .unwrap_or(b.default_state_id),
+                        );
+                        self.mark(x + 3, 2, z - 2, "ominous_vault");
                     }
                     for a in -2i32..=2 {
                         self.fill(

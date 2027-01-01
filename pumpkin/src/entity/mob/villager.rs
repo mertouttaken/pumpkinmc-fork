@@ -204,6 +204,7 @@ pub struct VillagerRecord {
 
 #[derive(Default)]
 pub struct VillagerManager {
+    root: std::path::PathBuf,
     load_failed: bool,
     pub villagers: HashMap<Uuid, VillagerRecord>,
     pub last_restock_window: i64,
@@ -233,6 +234,7 @@ impl VillagerManager {
             Ok(data) => data,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
+                    root: world_path.to_owned(),
                     last_restock_window: -1,
                     ..Self::default()
                 });
@@ -242,6 +244,7 @@ impl VillagerManager {
         let villagers: HashMap<Uuid, VillagerRecord> = serde_json::from_str(&raw)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         Ok(Self {
+            root: world_path.to_owned(),
             villagers,
             last_restock_window: -1,
             load_failed: false,
@@ -307,7 +310,7 @@ impl VillagerManager {
         rec.cured_by = Some(player);
         rec.gossip.entry(player).or_default().positive = 25;
         self.villagers.insert(uuid, rec);
-        if let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
+        if let Err(err) = self.save(&self.root) {
             self.villagers.remove(&uuid);
             log::error!("Failed to save cured villager: {err}");
             return false;
@@ -438,7 +441,7 @@ impl VillagerManager {
         let score = rec.trading.entry(player).or_default();
         *score = score.saturating_add(2).min(25);
         let out = Self::snapshot(rec, uuid, player);
-        if let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path()) {
+        if let Err(err) = self.save(&self.root) {
             self.villagers.insert(uuid, before);
             log::error!("Failed to save villager state: {err}");
             return None;
@@ -509,7 +512,7 @@ impl VillagerManager {
             }
         }
         if !rollback.is_empty()
-            && let Err(err) = self.save(&pumpkin_config::BASIC_CONFIG.get_world_path())
+            && let Err(err) = self.save(&self.root)
         {
             self.villagers.extend(rollback);
             self.last_restock_window = previous;
