@@ -411,7 +411,8 @@ impl World {
             let mut schedule = self.rule_state.next.lock().await;
             if let Some(raid) = schedule.raid.as_mut() {
                 raid.close().await;
-                if raid.wave == 0 || rules.disable_raids || peaceful {
+                if (raid.wave == 0 && raid.resume_omen.is_none()) || rules.disable_raids || peaceful
+                {
                     schedule.raid = None;
                     schedule.omen_owner = None;
                     self.rule_state
@@ -431,8 +432,38 @@ impl World {
         let day = self.level_time.lock().await.time_of_day;
         let night = (13000..23000).contains(&day.rem_euclid(24000));
         let mut schedule = self.rule_state.next.lock().await;
-        if let Some(mut raid) = schedule.raid.take() {
-            let cancelled = rules.disable_raids
+        let waiting_for_owner = schedule
+            .raid
+            .as_ref()
+            .is_some_and(|r| r.resume_omen.is_some() && tick < r.deadline)
+            && !rules.disable_raids
+            && !peaceful
+            && !eligible
+                .iter()
+                .any(|p| Some(p.gameprofile.id) == schedule.omen_owner);
+        if waiting_for_owner {
+            // Leave the pending encounter in place while unrelated spawns continue.
+        } else if let Some(mut raid) = schedule.raid.take() {
+            if !rules.disable_raids
+                && !peaceful
+                && let Some(left) = raid.resume_omen
+            {
+                if let Some(owner) = eligible
+                    .iter()
+                    .find(|p| Some(p.gameprofile.id) == schedule.omen_owner)
+                {
+                    raid.resume_omen = None;
+                    raid.when = tick + left;
+                    raid.deadline = raid.when + 48000;
+                    if left > 0 {
+                        owner
+                            .receive_effect(EffectType::RaidOmen, left as i32, raid.amplifier, 1.)
+                            .await;
+                    }
+                }
+            }
+            let cancelled = raid.resume_omen.is_some()
+                || rules.disable_raids
                 || peaceful
                 || if tick < raid.when && raid.wave == 0 {
                     match eligible
@@ -593,7 +624,8 @@ use super::bossbar::{Bossbar, BossbarColor};
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
-enum RaidMember {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) enum RaidMember {
     Alive,
     Dead(Option<Uuid>),
 }
@@ -611,6 +643,8 @@ struct Raid {
     total_health: f32,
     heroes: HashSet<Uuid>,
     retries: u8,
+    victory: bool,
+    resume_omen: Option<i64>,
 }
 
 impl Raid {
@@ -630,6 +664,8 @@ impl Raid {
             total_health: 0.,
             heroes: HashSet::new(),
             retries: 0,
+            victory: false,
+            resume_omen: None,
         }
     }
 
@@ -778,6 +814,7 @@ impl World {
             raid.heroes.extend(credited);
             if raid.wave >= waves + usize::from(raid.amplifier > 0) {
                 raid.finished = Some(tick + 600);
+                raid.victory = true;
                 for p in players {
                     if raid.heroes.contains(&p.gameprofile.id) {
                         p.grant_advancement("minecraft:adventure/hero_of_the_village", "event")
@@ -834,5 +871,115 @@ impl World {
         )
         .await;
         true
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct RaidSave {
+    center: [i32; 3],
+    wave: usize,
+    amplifier: u8,
+    next_in: i64,
+    expires_in: i64,
+    finished_in: Option<i64>,
+    victory: bool,
+    owner: Option<Uuid>,
+    total_health: f32,
+    retries: u8,
+    heroes: HashSet<Uuid>,
+    pub(crate) members: HashMap<Uuid, RaidMember>,
+}
+
+impl World {
+    pub(crate) async fn snapshot_raid(&self) -> Option<RaidSave> {
+        let schedule = self.rule_state.next.lock().await;
+        let raid = schedule.raid.as_ref()?;
+        let tick = self.level_time.lock().await.world_age;
+        let pos = raid.center.0;
+        let mut members = self
+            .rule_state
+            .kills
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        members.retain(|id, _| raid.members.contains(id));
+        if raid.finished.is_some() {
+            members.clear();
+        }
+        Some(RaidSave {
+            center: [pos.x, pos.y, pos.z],
+            wave: raid.wave,
+            amplifier: raid.amplifier,
+            next_in: raid
+                .resume_omen
+                .unwrap_or_else(|| raid.when.saturating_sub(tick).clamp(0, 600)),
+            expires_in: raid.deadline.saturating_sub(tick).clamp(0, 48600),
+            finished_in: raid.finished.map(|t| t.saturating_sub(tick).clamp(0, 600)),
+            victory: raid.victory,
+            owner: schedule.omen_owner,
+            total_health: raid.total_health,
+            retries: raid.retries,
+            heroes: raid.heroes.clone(),
+            members,
+        })
+    }
+
+    pub(crate) async fn restore_raid(&self, saved: RaidSave) -> std::io::Result<()> {
+        let [x, y, z] = saved.center;
+        if self.dimension_type.name().path != "overworld"
+            || !self.valid_height(y)
+            || x.unsigned_abs() > 30_000_000
+            || z.unsigned_abs() > 30_000_000
+            || saved.wave > 8
+            || saved.amplifier > 4
+            || saved.retries >= 5
+            || saved.members.len() > 64
+            || saved.heroes.len() > 512
+            || saved.total_health < 0.
+            || !saved.total_health.is_finite()
+            || !(0..=600).contains(&saved.next_in)
+            || !(0..=48600).contains(&saved.expires_in)
+            || saved.finished_in.is_some_and(|n| !(0..=600).contains(&n))
+            || (saved.wave == 0 && (saved.owner.is_none() || !saved.members.is_empty()))
+            || (saved.victory && saved.finished_in.is_none())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Invalid raid snapshot",
+            ));
+        }
+        let tick = self.level_time.lock().await.world_age;
+        let mut raid = Raid::new(BlockPos::new(x, y, z), tick, saved.amplifier);
+        raid.wave = saved.wave;
+        raid.when = tick + saved.next_in;
+        raid.deadline = tick + saved.expires_in;
+        raid.finished = saved.finished_in.map(|left| tick + left);
+        raid.victory = saved.victory;
+        raid.total_health = saved.total_health;
+        raid.heroes = saved.heroes;
+        raid.retries = saved.retries;
+        raid.members = saved.members.keys().copied().collect();
+        if saved.wave == 0 {
+            raid.resume_omen = Some(saved.next_in);
+        }
+        if raid.finished.is_some() {
+            raid.bar.title = TextComponent::translate(
+                if saved.victory {
+                    "event.minecraft.raid.victory.full"
+                } else {
+                    "event.minecraft.raid.defeat.full"
+                },
+                [],
+            );
+        }
+        let mut schedule = self.rule_state.next.lock().await;
+        schedule.omen_owner = saved.owner;
+        schedule.raid = Some(raid);
+        *self
+            .rule_state
+            .kills
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = saved.members;
+        Ok(())
     }
 }

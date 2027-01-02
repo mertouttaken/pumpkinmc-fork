@@ -465,6 +465,9 @@ impl Player {
         {
             return false;
         }
+        if crossbow {
+            self.advancement_event("shot_crossbow", "crossbow").await;
+        }
         e.play_sound(if trident {
             Sound::ItemTridentThrow
         } else if crossbow {
@@ -866,6 +869,16 @@ impl EntityBase for Shot {
                             l.player_hit_ticks.store(100, Relaxed);
                             let looting = if let Some(owner) = w.get_player_by_id(self.owner).await
                             {
+                                if self.entity.entity_type == EntityType::TRIDENT {
+                                    owner
+                                        .advancement_event("player_hurt_entity", "trident")
+                                        .await;
+                                } else if matches!(
+                                    self.entity.entity_type.resource_name,
+                                    "arrow" | "spectral_arrow"
+                                ) {
+                                    owner.advancement_event("player_hurt_entity", "arrow").await;
+                                }
                                 l.villager_hurt_by(owner.gameprofile.id).await;
                                 owner.held_looting().await
                             } else {

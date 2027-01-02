@@ -188,6 +188,8 @@ impl PumpkinServer {
                 .expect("Cannot safely restore animals and vehicles");
         }
 
+        // Initialize archive and criterion indexes before accepting logins.
+        let _ = crate::net::progression::has_catalog();
         // Setup the TCP server socket.
         let listener = tokio::net::TcpListener::bind(BASIC_CONFIG.server_address)
             .await

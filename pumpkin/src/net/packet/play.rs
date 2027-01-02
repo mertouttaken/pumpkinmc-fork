@@ -2881,6 +2881,7 @@ impl Player {
                     world.update_neighbors(&final_block_pos, None).await;
                 }
             }
+            self.advancement_event("placed_block", block.name).await;
             self.send_sign_packet(block, final_block_pos).await;
         }
         Ok(())

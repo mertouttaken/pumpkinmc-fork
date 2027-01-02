@@ -285,12 +285,38 @@ impl Player {
     }
     pub(crate) async fn mark_recipe_seen(&self, id: i32) -> bool {
         BOOK.contains_key(&id)
+            && !self.recipe_locked(id).await
             && !self.menus.hidden.lock().await.contains(&id)
             && self.menus.seen.lock().await.insert(id)
     }
     pub(crate) async fn send_recipe_settings(&self) {
         let books = *self.recipe_settings.lock().await;
         self.client.enqueue_packet(&CBookSettings { books }).await;
+    }
+    pub(super) async fn send_new_recipes(&self, ids: &[i32]) {
+        let mut entries = Vec::new();
+        let mut count = 0;
+        {
+            let hidden = self.menus.hidden.lock().await;
+            let seen = self.menus.seen.lock().await;
+            for &id in ids {
+                if !hidden.contains(&id)
+                    && let Some(recipe) = BOOK.get(&id)
+                {
+                    recipe.entry(id, seen.contains(&id), &mut entries);
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 {
+            self.client
+                .enqueue_packet(&CRecipes {
+                    count: VarInt(count),
+                    entries: &entries,
+                    replace: false,
+                })
+                .await;
+        }
     }
     pub(crate) async fn send_recipe_book(&self) {
         let mut sets = Vec::new();
@@ -316,13 +342,14 @@ impl Player {
             })
             .await;
         self.send_recipe_settings().await;
+        let locked = self.locked_recipes().await;
         let mut entries = Vec::new();
         let mut count = 0;
         {
             let hidden = self.menus.hidden.lock().await;
             let seen = self.menus.seen.lock().await;
             for (&id, recipe) in BOOK.iter() {
-                if !hidden.contains(&id) {
+                if !hidden.contains(&id) && !locked.contains(&id) {
                     recipe.entry(id, seen.contains(&id), &mut entries);
                     count += 1;
                 }
@@ -342,7 +369,13 @@ impl Player {
             return false;
         };
         if visible {
-            if !self.menus.hidden.lock().await.remove(&id) {
+            let was_locked = self.recipe_locked(id).await;
+            let was_hidden = self.menus.hidden.lock().await.remove(&id);
+            if was_locked {
+                self.unlock_recipe_criterion(id).await;
+                return !self.recipe_locked(id).await;
+            }
+            if !was_hidden {
                 return false;
             }
             let mut entries = Vec::new();
@@ -371,7 +404,7 @@ impl Player {
         let Some(recipe) = BOOK.get(&id) else {
             return;
         };
-        if self.menus.hidden.lock().await.contains(&id) {
+        if self.recipe_locked(id).await || self.menus.hidden.lock().await.contains(&id) {
             return;
         }
         let window = self.window_id().await;

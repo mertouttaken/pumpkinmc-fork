@@ -684,6 +684,60 @@ impl Player {
             self.gamemode.load(),
             GameMode::Survival | GameMode::Creative
         ) {
+            if b.name.ends_with("_sign")
+                && let Some(stack) = held
+                && matches!(stack.item.registry_key, "glow_ink_sac" | "ink_sac")
+            {
+                let Ok(state) = w.get_block_state(&pos).await else {
+                    return true;
+                };
+                let facing = prop(b, state.id, "facing");
+                let (dx, dz) = if facing.is_empty() {
+                    let angle = prop(b, state.id, "rotation").parse::<f64>().unwrap_or(0.)
+                        * std::f64::consts::TAU
+                        / 16.;
+                    (-angle.sin(), angle.cos())
+                } else {
+                    let offset = dir(facing).to_offset();
+                    (f64::from(offset.x), f64::from(offset.z))
+                };
+                let eye = self.position();
+                let front = (eye.x - f64::from(pos.0.x) - 0.5) * dx
+                    + (eye.z - f64::from(pos.0.z) - 0.5) * dz
+                    >= 0.;
+                let glow = u8::from(stack.item.registry_key == "glow_ink_sac");
+                let Some(paid) = self.debit_one(slot, stack, None).await else {
+                    return true;
+                };
+                let packet = {
+                    let mut signs = w.signs.lock().await;
+                    signs.get_mut(&pos).and_then(|board| {
+                        let side = if front {
+                            &mut board.front_text
+                        } else {
+                            &mut board.back_text
+                        };
+                        if side.has_glowing_text == glow {
+                            return None;
+                        }
+                        side.has_glowing_text = glow;
+                        Some(board.packet())
+                    })
+                };
+                if let Some(packet) = packet {
+                    w.broadcast_packet_all(&packet).await;
+                    if let Err(err) = w.save_signs().await {
+                        log::error!("Cannot save sign glow: {err}");
+                    }
+                    if glow == 1 {
+                        self.grant_action("minecraft:husbandry/make_a_sign_glow")
+                            .await;
+                    }
+                } else if paid {
+                    self.refund_placement(slot, stack).await;
+                }
+                return true;
+            }
             if b.id == Block::RESPAWN_ANCHOR.id {
                 let Ok(id) = w.get_block_state_id(&pos).await else {
                     return true;
@@ -699,11 +753,14 @@ impl Player {
                     if next != id
                         && let Some(paid) = self.debit_one(slot, stack, None).await
                     {
-                        if !w
-                            .replace_block_state(&pos, id, next, BlockFlags::NOTIFY_ALL)
+                        if w.replace_block_state(&pos, id, next, BlockFlags::NOTIFY_ALL)
                             .await
-                            && paid
                         {
+                            if charges == 3 {
+                                self.grant_action("minecraft:nether/charge_respawn_anchor")
+                                    .await;
+                            }
+                        } else if paid {
                             self.refund_placement(slot, stack).await;
                         }
                     }
@@ -864,6 +921,7 @@ impl Player {
                 }
                 self.sleep_time.store(0, Relaxed);
                 self.sleeping.store(Some(head));
+                self.advancement_event("slept_in_bed", "").await;
                 let e = &self.living_entity.entity;
                 e.send_meta_data(&[Metadata::new(
                     14,

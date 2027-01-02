@@ -29,8 +29,15 @@ pub const STAT_CUSTOM: i32 = 8;
 pub const CUSTOM_STAT_PLAY_TIME: i32 = 1;
 pub const CUSTOM_STAT_DEATHS: i32 = 28;
 
+#[path = "advancement_catalog.rs"]
+mod catalog;
+use catalog::CATALOG;
 const ROOT_ADVANCEMENT_ID: &str = "minecraft:story/root";
 const ROOT_CRITERION: &str = "crafting_table";
+
+pub(crate) fn has_catalog() -> bool {
+    CATALOG.is_some()
+}
 
 fn now_millis() -> i64 {
     SystemTime::now()
@@ -270,6 +277,9 @@ impl PlayerProgression {
                 }
             }
         }
+        if let Some(cat) = CATALOG.as_ref() {
+            cat.migrate(self);
+        }
         self.selected_tab = nbt
             .get_string("PumpkinAdvancementTab")
             .map(ToString::to_string);
@@ -324,7 +334,9 @@ impl Player {
     pub async fn send_advancements(&self, reset: bool) {
         let (added, progress, selected_tab) = {
             let guard = self.progression.lock().await;
-            let mut added = default_advancements();
+            let mut added = CATALOG
+                .as_ref()
+                .map_or_else(default_advancements, |c| c.holders());
             added.extend(guard.custom_advancements.iter().cloned());
             let progress: Vec<(String, Vec<(String, Option<i64>)>)> = guard
                 .progress
@@ -359,7 +371,9 @@ impl Player {
     pub(crate) async fn inventory_advancements(&self) {
         let dimension = self.world().await.dimension_type.name().path.to_string();
         let mut unlocked = Vec::new();
-        {
+        if let Some(cat) = CATALOG.as_ref() {
+            self.catalog_tick(cat).await;
+        } else {
             let Ok(inv) = self.inventory.try_lock() else {
                 return;
             };
@@ -429,6 +443,12 @@ impl Player {
         }
     }
     pub async fn grant_advancement(&self, id: &str, criterion: &str) {
+        if let Some(cat) = CATALOG.as_ref()
+            && let Some(entry) = catalog::explicit(id, criterion)
+        {
+            self.apply_criteria(cat, vec![&entry]).await;
+            return;
+        }
         let ts = now_millis();
         {
             let mut guard = self.progression.lock().await;

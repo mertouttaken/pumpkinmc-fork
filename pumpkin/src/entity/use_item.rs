@@ -373,6 +373,7 @@ impl Player {
             _ => None,
         };
         if self.consume_one(eat.slot, &eat.stack, remainder).await {
+            self.advancement_event("consume_item", name).await;
             self.increment_stat(
                 crate::net::progression::STAT_USED,
                 i32::from(eat.stack.item.id),

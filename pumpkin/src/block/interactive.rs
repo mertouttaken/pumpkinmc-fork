@@ -827,12 +827,15 @@ impl Player {
                     && self.gamemode.load() != GameMode::Creative
                 {
                     self.update_single_slot(&mut inv, slot, compass).await;
+                    drop(inv);
                 } else {
                     drop(inv);
-                    if self.consume_one(slot, stack, None).await {
-                        self.return_stack(compass).await;
+                    if !self.consume_one(slot, stack, None).await {
+                        return true;
                     }
+                    self.return_stack(compass).await;
                 }
+                self.grant_action("minecraft:nether/use_lodestone").await;
                 return true;
             }
             if super::structures::copper_use(self, w, b, pos, stack, slot).await {
@@ -1094,6 +1097,10 @@ impl Player {
             below = below.down();
             if let Ok((block, s)) = w.get_block_and_block_state(&below).await {
                 if block.name.ends_with("campfire") && prop(&block, s.id, "lit") == "true" {
+                    if !shears {
+                        self.grant_action("minecraft:husbandry/safely_harvest_honey")
+                            .await;
+                    }
                     return true;
                 }
                 if s.is_solid {

@@ -5,7 +5,10 @@ use super::{
     player::Player,
     riding::vehicle,
 };
-use crate::world::World;
+use crate::world::{
+    World,
+    rule_ticks::{RaidMember, RaidSave},
+};
 use pumpkin_data::{entity::EntityType, item::Item};
 use pumpkin_protocol::{
     client::play::{CSetEntityMetadata, CSetEquipment, EquipmentSlot, MetaDataType, Metadata},
@@ -87,6 +90,8 @@ pub(crate) struct Saved {
     #[serde(default)]
     hive_cooldown: u16,
     love: u32,
+    #[serde(default)]
+    breeder: Option<Uuid>,
     temper: u8,
     #[serde(default)]
     saddle: bool,
@@ -96,9 +101,48 @@ pub(crate) struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tnt_fuse: Option<u32>,
 }
+
+#[derive(Deserialize)]
+struct RaidFile {
+    mobs: Vec<Saved>,
+    raid_v1: RaidSave,
+}
+
+fn validate_raid_mobs(raid: &RaidSave, records: &[Saved]) -> io::Result<()> {
+    let mut remaining = raid
+        .members
+        .values()
+        .filter(|state| matches!(state, RaidMember::Alive))
+        .count();
+    for record in records {
+        let id = Uuid::parse_str(&record.id).map_err(|_| ErrorKind::InvalidData)?;
+        if let Some(member) = raid.members.get(&id) {
+            if !matches!(member, RaidMember::Alive)
+                || !matches!(
+                    record.kind.as_str(),
+                    "pillager" | "vindicator" | "witch" | "evoker" | "ravager"
+                )
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "Raid member conflicts with entity record",
+                ));
+            }
+            remaining = remaining.checked_sub(1).ok_or(ErrorKind::InvalidData)?;
+        }
+    }
+    if remaining != 0 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "Raid snapshot missing a living member",
+        ));
+    }
+    Ok(())
+}
 impl World {
     pub async fn save_mobs(&self) -> io::Result<()> {
         let path = self.level.root().join(FILE);
+        let raid = self.snapshot_raid().await;
         let mobs: Vec<_> = self.entities.read().await.values().cloned().collect();
         let mut records = Vec::new();
         for target in mobs {
@@ -107,7 +151,10 @@ impl World {
             };
             let e = target.get_entity();
             let kind = e.entity_type.resource_name;
-            if e.item_traits.get().is_none()
+            if !raid
+                .as_ref()
+                .is_some_and(|r| r.members.contains_key(&e.entity_uuid))
+                && e.item_traits.get().is_none()
                 && !e.has_custom_name()
                 && !e.persistent.load(std::sync::atomic::Ordering::Relaxed)
                 && !matches!(
@@ -196,6 +243,7 @@ impl World {
                 flower: a.flower,
                 hive_cooldown: a.hive_cooldown,
                 love: a.love,
+                breeder: a.breeder,
                 temper: a.temper,
                 saddle: a.saddle,
                 gear: a.gear.each_ref().map(|s| s.as_ref().map(Stack::save)),
@@ -211,6 +259,23 @@ impl World {
             .get()
             .map(Vec::as_slice)
             .unwrap_or_default();
+        if let Some(raid_v1) = raid {
+            validate_raid_mobs(&raid_v1, &records)?;
+            // Store the wave and its entity set in the same atomic checkpoint entry.
+            #[derive(Serialize)]
+            struct ActiveSave<'a> {
+                mobs: Vec<&'a Saved>,
+                raid_v1: RaidSave,
+            }
+            let save = ActiveSave {
+                mobs: records.iter().chain(dormant).collect(),
+                raid_v1,
+            };
+            return pumpkin_world::data::write_atomic(&path, |file| {
+                serde_json::to_writer(file, &save)?;
+                Ok(())
+            });
+        }
         if records.is_empty() && dormant.is_empty() && !path.exists() {
             return Ok(());
         }
@@ -226,7 +291,13 @@ impl World {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             v => v?,
         };
-        let records: Vec<Saved> = serde_json::from_slice(&data)?;
+        let (records, raid) = if data.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+            let RaidFile { mobs, raid_v1 } = serde_json::from_slice(&data)?;
+            validate_raid_mobs(&raid_v1, &mobs)?;
+            (mobs, Some(raid_v1))
+        } else {
+            (serde_json::from_slice::<Vec<Saved>>(&data)?, None)
+        };
         let mut seen = HashSet::new();
         let mut dormant = Vec::new();
         for s in records {
@@ -249,7 +320,8 @@ impl World {
                             && !super::animals::animal_kind(n)
                             && !matches!(n, "villager" | "tadpole")
                 })
-                || (s.item_traits.is_none()
+                || (!raid.as_ref().is_some_and(|r| r.members.contains_key(&id))
+                    && s.item_traits.is_none()
                     && s.custom_name.is_none()
                     && !s.persistent
                     && !matches!(
@@ -351,6 +423,7 @@ impl World {
                 flower: s.flower,
                 hive_cooldown: s.hive_cooldown,
                 love: s.love,
+                breeder: s.breeder,
                 temper: s.temper,
                 saddle: s.saddle,
                 ..Default::default()
@@ -389,6 +462,9 @@ impl World {
             seen.len() - dormant.len(),
             dormant.len()
         );
+        if let Some(raid) = raid {
+            self.restore_raid(raid).await?;
+        }
         let _ = self.dormant_carts.set(dormant);
         Ok(())
     }

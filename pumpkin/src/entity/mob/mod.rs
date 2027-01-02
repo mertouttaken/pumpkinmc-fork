@@ -256,13 +256,22 @@ impl EntityBase for MobEntity {
                         .get_player_by_id(id)
                         .await
                 {
-                    player
-                        .grant_advancement("minecraft:adventure/root", "event")
-                        .await;
-                    if crate::block::spawner::hostile(living.entity.entity_type.resource_name) {
+                    if crate::net::progression::has_catalog() {
                         player
-                            .grant_advancement("minecraft:adventure/kill_a_mob", "event")
+                            .advancement_event(
+                                "player_killed_entity",
+                                living.entity.entity_type.resource_name,
+                            )
                             .await;
+                    } else {
+                        player
+                            .grant_advancement("minecraft:adventure/root", "event")
+                            .await;
+                        if crate::block::spawner::hostile(living.entity.entity_type.resource_name) {
+                            player
+                                .grant_advancement("minecraft:adventure/kill_a_mob", "event")
+                                .await;
+                        }
                     }
                     world.record_raider_death(
                         living.entity.entity_uuid,

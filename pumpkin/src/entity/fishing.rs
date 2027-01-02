@@ -152,7 +152,10 @@ impl Player {
                             "jungle" | "sparse_jungle" | "bamboo_jungle"
                         )
                     });
-                self.return_stack(catch(luck, open, jungle)).await;
+                let caught = catch(luck, open, jungle);
+                self.advancement_event("fishing_rod_hooked", caught.item.registry_key)
+                    .await;
+                self.return_stack(caught).await;
                 let amount = rand::thread_rng().gen_range(1..=6);
                 ExperienceOrbEntity::spawn(&world, self.position(), amount).await;
                 self.wear(slot, rod).await;

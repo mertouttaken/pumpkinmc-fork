@@ -88,6 +88,7 @@ rustc-hash = "2.1.1"
 
 # Task handling
 tokio-util = { version = "0.7.14", features = ["rt"] }
+zip = { version = "2.4.2", default-features = false, features = ["deflate-flate2","flate2"] }
 
 [build-dependencies]
 git-version = "0.3"

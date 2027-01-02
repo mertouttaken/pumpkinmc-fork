@@ -792,6 +792,9 @@ impl Player {
                 .await;
             }
             if mace_smash {
+                if damage >= 100.0 {
+                    self.grant_action("minecraft:adventure/overoverkill").await;
+                }
                 self.living_entity.fall_distance.store(0.0);
                 let smash_sound = if mace_fall > 5.0 {
                     Sound::ItemMaceSmashGroundHeavy
@@ -2700,6 +2703,9 @@ impl Player {
             }
             let health = self.living_entity.health.load();
             if health <= 0.0 {
+                if combat {
+                    self.advancement_event("entity_killed_player", "").await;
+                }
                 self.handle_killed().await;
             }
         }

@@ -13,7 +13,7 @@ pub use entity_registry::EntityRegistry;
 pub mod explosion;
 pub mod gamerules;
 mod lighting;
-mod rule_ticks;
+pub(crate) mod rule_ticks;
 pub mod time;
 
 use crate::{

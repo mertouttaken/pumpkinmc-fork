@@ -496,6 +496,7 @@ impl World {
         else {
             return;
         };
+        let entry = player.last_portal.load();
         let pos = if nether {
             let scale = |v: i32| {
                 if matches!(target, D::TheNether) {
@@ -553,6 +554,18 @@ impl World {
         } else {
             None
         };
-        player.teleport_world(w, pos, None, None).await;
+        player.teleport_world(w.clone(), pos, None, None).await;
+        if nether
+            && matches!(target, D::Overworld)
+            && let Some(start) = entry
+            && Arc::ptr_eq(&player.world().await, &w)
+        {
+            let end = player.position();
+            let dx = end.x - (f64::from(start.0.x) + 0.5);
+            let dz = end.z - (f64::from(start.0.z) + 0.5);
+            if dx * dx + dz * dz >= 7000. * 7000. {
+                player.grant_action("minecraft:nether/fast_travel").await;
+            }
+        }
     }
 }

@@ -488,6 +488,7 @@ impl Player {
                 WindowType::Smithing | WindowType::CartographyTable
             ) {
                 if packet.slot as usize == size - 1 {
+                    let mut trim = None;
                     if matches!(click.click_type, ClickType::MouseClick(_)) {
                         let mut cursor = self.carried_item.lock().await;
                         if cursor.is_none() {
@@ -509,6 +510,18 @@ impl Player {
                                     return Ok(());
                                 }
 
+                                if size == 4
+                                    && let Some(template) = slots[0].as_ref()
+                                    && template
+                                        .item
+                                        .registry_key
+                                        .ends_with("_armor_trim_smithing_template")
+                                {
+                                    trim = Some(format!(
+                                        "{}_smithing_trim",
+                                        template.item.registry_key
+                                    ));
+                                }
                                 *cursor = Some(out);
                                 for stack in slots[..size - 1].iter_mut() {
                                     if let Some(s) = stack.as_mut() {
@@ -520,6 +533,9 @@ impl Player {
                                 }
                             }
                         }
+                    }
+                    if let Some(recipe) = trim {
+                        self.advancement_event("recipe_crafted", &recipe).await;
                     }
                     crate::net::workstations::refresh(&mut **menu);
                     self.set_container_content(Some(menu)).await;
@@ -647,6 +663,23 @@ impl Player {
         let mut update_whole_container = matches!(click.click_type, ClickType::ShiftClick);
 
         let click_slot = click.slot;
+        let brewing_take = opened_container.as_ref().and_then(|menu| {
+            if *menu.window_type() != WindowType::BrewingStand
+                || !(0..3).contains(&packet.slot)
+                || !matches!(
+                    click.click_type,
+                    ClickType::ShiftClick | ClickType::MouseClick(_)
+                )
+            {
+                return None;
+            }
+            let item = menu.all_slots_ref()[packet.slot as usize]?;
+            matches!(
+                item.item.registry_key,
+                "potion" | "splash_potion" | "lingering_potion"
+            )
+            .then_some(item.clone())
+        });
         let skip_sync = matches!(
             click.click_type,
             ClickType::MouseDrag {
@@ -661,6 +694,12 @@ impl Player {
             false,
         )
         .await?;
+        if let Some(before) = brewing_take
+            && let Some(menu) = opened_container.as_ref()
+            && menu.all_slots_ref()[packet.slot as usize].is_none_or(|after| after != &before)
+        {
+            self.advancement_event("brewed_potion", "").await;
+        }
         if let Some(menu) = opened_container.as_deref_mut()
             && matches!(
                 menu.window_type(),

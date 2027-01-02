@@ -1057,6 +1057,8 @@ impl Player {
             .await
             .send_entity_status(&self.living_entity.entity, EntityStatus::UseTotemOfUndying)
             .await;
+        self.advancement_event("used_totem", "totem_of_undying")
+            .await;
         true
     }
 

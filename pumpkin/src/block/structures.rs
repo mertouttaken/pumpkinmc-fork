@@ -505,16 +505,21 @@ pub(super) async fn copper_use(
     };
     let item = stack.item.registry_key;
     if item == "honeycomb" && !wax {
-        if player.consume_one(slot, stack, None).await
-            && !transform(w, pos, b, kind, age, true).await
-            && player.gamemode.load() != GameMode::Creative
-        {
+        if !player.consume_one(slot, stack, None).await {
+            return true;
+        }
+        if transform(w, pos, b, kind, age, true).await {
+            player.grant_action("minecraft:husbandry/wax_on").await;
+        } else if player.gamemode.load() != GameMode::Creative {
             let mut refund = stack.clone();
             refund.item_count = 1;
             player.return_stack(refund).await;
         }
     } else if item.ends_with("_axe") && (wax || age > 0) {
         if transform(w, pos, b, kind, if wax { age } else { age - 1 }, false).await {
+            if wax {
+                player.grant_action("minecraft:husbandry/wax_off").await;
+            }
             player.wear(slot, stack).await;
         }
     } else {

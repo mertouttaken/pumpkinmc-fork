@@ -954,6 +954,11 @@ async fn assemble(
     for (pos, _, _) in plan {
         w.update_neighbors(&pos, None).await;
     }
+    for player in w.nearby_player_list(base.to_f64(), 5.).await {
+        player
+            .advancement_event("summoned_entity", kind.resource_name)
+            .await;
+    }
     Some(true)
 }
 

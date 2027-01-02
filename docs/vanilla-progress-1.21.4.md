@@ -53,7 +53,7 @@ These entries describe a partial implementation. All phase gates still require t
 | V21 | Effect flags survive movement updates and are sent to late viewers | Per-species metadata, passenger and removal ordering, tracker churn |
 | V22 | Spawner counts use intersecting live entity bounds. Spawn checks use dimension limits. Added patrol, trader, Warden and insomnia scheduling | Natural pack distribution, local caps, special spawn timing and reinforcements |
 | V23 | New target acquisition accounts for sneaking and invisibility with armor. Retaliation and Warden detection take separate paths | Individual senses, memory, navigation and species exceptions |
-| V24 | Three or four villagers need a visible threat for a golem attempt. Calm clusters require five. Raid Omen can start tracked waves with a health bar, victory effects and per-player trade discounts | Sleep history, per-villager eligibility, cooldowns, POI lifecycle, trades and raids |
+| V24 | Three or four villagers need a visible threat for a golem attempt. Calm clusters require five. [Raid snapshots](raid-advancements-1.21.4.md) retain wave state, member identities and kill credit across saves | Sleep history, per-villager eligibility, cooldowns, POI lifecycle, trades and raids |
 | V25 | Relative movement uses quantized endpoints. Oversized deltas use position sync | Vehicle, elytra, swimming, collision and correction traces |
 | V26 | Invisibility and glowing flags track effect changes and expiration separately from fire and posture | Full effect stacking, combat sequences, exhaustion and damage attribution |
 | V27 | Pearl owner death and decorated pot hits consult game rules. Frame and vehicle drops respect entity drops | Impact ordering, disconnected owners, all components and deferred use actions |
@@ -66,7 +66,7 @@ These entries describe a partial implementation. All phase gates still require t
 | V34 | Position synchronization fallback and packet source index | Validate fields, legal states, ordering and side effects for every packet |
 | V35 | Existing player appearance and handedness are sent to joining viewers. Debug state updates across dimensions | Team visibility, signed chat, filtering, scoreboard and TAB behavior |
 | V36 | Console edits, edit volume checks, restricted command blocks and bounded chains | Execute chains, result storage, selectors, macros, scheduling and permission checks |
-| V37 | Sixteen story entries, three adventure entries and counters for item actions and credited mob kills | Other interaction paths, triggers, criteria, rewards, maps, books and history |
+| V37 | [Local Java advancement catalog](raid-advancements-1.21.4.md), criterion groups, recipe unlocks, XP and item counters | Other interaction paths, triggers, criteria, rewards, maps, books and history |
 | V38 | One typed declaration covers all 52 catalog rule names and defaults plus the existing pvp extension. Dimensions share the Overworld rules | Compare rule behavior, startup and operator controls |
 | V39 | Comparison scenarios include shared inventory recovery and the 22 game rule follow-ups | Run on separate fresh and imported copies with owner approval. Preserve original saves |
 | V40 | Report reconciles catalog rows, scenario IDs, evidence state, source revision and release hash | Independent review, reproducibility, verified gameplay evidence and resolution of every discrepancy |

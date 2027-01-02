@@ -1219,6 +1219,8 @@ impl Player {
             .await;
         }
         if kind == W::Merchant {
+            self.advancement_event("villager_trade", &self.position().y.to_string())
+                .await;
             use rand::Rng;
             let amount = rand::thread_rng().gen_range(1..=6);
             crate::entity::experience_orb::ExperienceOrbEntity::spawn(
@@ -1300,6 +1302,8 @@ impl Player {
         *menu.all_slots()[0] = None;
         let world = self.world().await;
         world.set_beacon(pos, id, secondary);
+        self.advancement_event("construct_beacon", &level.to_string())
+            .await;
         let duration = 180 + i32::from(level) * 40;
         self.receive_effect(kind, duration, u8::from(secondary == Some(id)), 1.)
             .await;

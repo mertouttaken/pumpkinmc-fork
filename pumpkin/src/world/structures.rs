@@ -523,6 +523,13 @@ impl World {
             }
         };
         if let Some(m) = reward {
+            player
+                .grant_action(if m.kind == "ominous_vault" {
+                    "minecraft:adventure/revaulting"
+                } else {
+                    "minecraft:adventure/under_lock_and_key"
+                })
+                .await;
             for item in loot(&m).into_iter().flatten() {
                 player.return_stack(item).await;
             }

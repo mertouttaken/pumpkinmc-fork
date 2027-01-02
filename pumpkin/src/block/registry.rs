@@ -133,7 +133,7 @@ impl BlockRegistry {
     ) -> BlockActionResult {
         if block.id == Block::JUKEBOX.id {
             return super::blocks::jukebox::JukeboxBlock
-                .use_stack(block, location, stack, world)
+                .use_stack(block, location, stack, world, player)
                 .await;
         }
         let pumpkin_block = self.get_pumpkin_block(block);

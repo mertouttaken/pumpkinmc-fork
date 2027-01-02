@@ -39,6 +39,7 @@ pub struct Animal {
     pub age: i32,
     pub rotation: i32,
     pub love: u32,
+    pub(crate) breeder: Option<uuid::Uuid>,
     pub gear: [Option<ItemStack>; 6],
     pub(crate) natural_wear: [u32; 4],
     pub(crate) natural_broken: u8,
@@ -211,6 +212,7 @@ impl Player {
                 && self.consume_one(slot, stack, None).await
             {
                 animal.love = 600;
+                animal.breeder = Some(self.gameprofile.id);
                 drop(animal);
                 world
                     .send_entity_status(e, EntityStatus::AddVillagerHeartParticles)
@@ -420,6 +422,7 @@ impl Player {
                 filled = stack;
                 entities.remove(&e.entity_uuid);
             }
+            let bucket_name = filled.item.registry_key;
             let mut overflow = None;
             if !creative {
                 in_hand.item_count -= 1;
@@ -439,6 +442,7 @@ impl Player {
                 }
             }
             drop(inv);
+            self.advancement_event("filled_bucket", bucket_name).await;
             if let Some(extra) = overflow {
                 self.return_stack(extra).await;
             }
@@ -663,6 +667,7 @@ impl Player {
                 if success {
                     animal.owner = Some(owner);
                     animal.sit = true;
+                    self.advancement_event("tame_animal", name).await;
                     e.send_meta_data(&[Metadata::new(17, MetaDataType::Byte, 5i8)])
                         .await;
                     e.send_meta_data(&[Metadata::new(
@@ -733,6 +738,7 @@ impl Player {
                     return;
                 }
                 animal.love = 600;
+                animal.breeder = Some(self.gameprofile.id);
                 world
                     .send_entity_status(e, EntityStatus::AddVillagerHeartParticles)
                     .await;
@@ -886,6 +892,12 @@ impl MobEntity {
                     }
                     if !world.spawn_entity(child.clone()).await {
                         return;
+                    }
+                    let breeder = a.breeder.take().or(b.breeder.take());
+                    if let Some(id) = breeder
+                        && let Some(player) = world.get_player_by_uuid(id).await
+                    {
+                        player.advancement_event("bred_animals", name).await;
                     }
                     child
                         .get_entity()

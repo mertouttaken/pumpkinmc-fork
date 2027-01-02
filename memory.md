@@ -49,7 +49,7 @@ Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, 
 | `pumpkin-interactive-v1.json` | Interactive devices: hives/bees (full occupant NBT), campfires, conduits, lecterns, decorated pots, brushable blocks, copied block components | Synced atomic write & checkpointed; player-leave checkpoints offloaded via `spawn_blocking`. |
 | `pumpkin-pending-outputs-v1.json` | Deferred crafter outputs and dispenser/dropper refunds rejected by item limits | Synced atomic write & checkpointed; fail-closed on unreadable records; retries up to 16 records per 20 ticks in loaded chunks. |
 | `pumpkin-signs.json` | Sign text | World sidecar, checkpointed. |
-| `pumpkin-mobs-v1.json` | Supported animals, armor stands, vehicles, `from_spawner` origin and validated spawn-egg/bucket `item_traits` | Synced atomic write & checkpointed. |
+| `pumpkin-mobs-v1.json` | Supported mobs, stands, vehicles, breeder credit and [active raid snapshots](docs/raid-advancements-1.21.4.md) | Synced atomic write & checkpointed. |
 | `pumpkin-maps-v1.json` | Map scale, lock state, approximate loaded-chunk colors | World sidecar, checkpointed. |
 | `pumpkin-spawners-v1.json` | `BaseSpawner` state (Java 1.21.4 defaults, initial delay 20 ticks) | Synced atomic write & checkpointed. |
 | `pumpkin-scoreboard-v1.json` | Scoreboard objectives, display slots, scores, teams | Synced atomic write & checkpointed; replayed on join. |

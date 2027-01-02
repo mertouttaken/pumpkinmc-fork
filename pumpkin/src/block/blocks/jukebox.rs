@@ -21,6 +21,7 @@ impl JukeboxBlock {
         location: BlockPos,
         stack: &pumpkin_world::item::ItemStack,
         world: &Arc<World>,
+        player: &Player,
     ) -> BlockActionResult {
         if self.has_record(block, location, world).await {
             self.stop_music(block, location, world).await;
@@ -33,6 +34,17 @@ impl JukeboxBlock {
 
         self.set_record(true, block, location, world).await;
         world.play_record(jukebox_song as i32, location).await;
+        let (chunk, _) = location.chunk_and_chunk_relative_position();
+        if world
+            .section_biome_id(chunk, (location.0.y.div_euclid(16) + 4) as usize, location)
+            .await
+            .and_then(|id| pumpkin_registry::SYNCED_REGISTRIES.biome_name(id))
+            .is_some_and(|n| n.trim_start_matches("minecraft:") == "meadow")
+        {
+            player
+                .grant_action("minecraft:adventure/play_jukebox_in_meadows")
+                .await;
+        }
 
         BlockActionResult::Consume
     }
@@ -111,6 +123,7 @@ impl PumpkinBlock for JukeboxBlock {
             location,
             &pumpkin_world::item::ItemStack::new(1, item.clone()),
             world,
+            _player,
         )
         .await
     }
