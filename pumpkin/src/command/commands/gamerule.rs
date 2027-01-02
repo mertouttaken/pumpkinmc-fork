@@ -181,6 +181,12 @@ impl CommandExecutor for SetIntRuleExecutor {
             }
             rules.get(self.0).map(|v| v.to_string()).unwrap_or_default()
         };
+        if self.0 == "spawnChunkRadius" {
+            let worlds = server.worlds.read().await.clone();
+            for level in worlds {
+                level.refresh_spawn_chunks().await;
+            }
+        }
         sender
             .send_message(TextComponent::translate(
                 "commands.gamerule.set",

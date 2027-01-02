@@ -750,7 +750,13 @@ impl Goal for TargetGoal {
             };
             // Enderman neutrality: stays passive until stared at in the eyes or provoked by damage.
             if name == "enderman" && !tracking {
-                let hurt = provoked_by(&p);
+                let hurt = provoked_by(&p)
+                    || (mob.living_entity.player_hit_ticks.load(Relaxed) > 0
+                        && world
+                            .gamerules
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .universal_anger);
                 if !hurt {
                     let stared = player_staring_at_enderman(&p, eye).await
                         && visible(

@@ -107,6 +107,7 @@ impl Player {
                 // We should set the position now to what we requested in the teleport packet.
                 // This may fix issues when the client sends the position while being teleported.
                 self.living_entity.set_pos(*position);
+                self.movement_base.store(None);
 
                 *awaiting_teleport = None;
             } else {
@@ -195,6 +196,31 @@ impl Player {
         }
     }
 
+    async fn movement_too_fast(&self, to: Vector3<f64>) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let e = &self.living_entity.entity;
+        let tick = self.tick_counter.load(Relaxed);
+        let origin = match self.movement_base.load() {
+            Some((t, p)) if t == tick => p,
+            _ => {
+                let p = e.pos.load();
+                self.movement_base.store(Some((tick, p)));
+                p
+            }
+        };
+        let gliding = e.fall_flying.load(Relaxed);
+        let threshold = if gliding { 300. } else { 100. };
+        let v = e.velocity.load();
+        if origin.squared_distance_to_vec(to) - (v.x * v.x + v.y * v.y + v.z * v.z) <= threshold
+            || self.riding.load(Relaxed) >= 0
+        {
+            return false;
+        }
+        let world = self.world().await;
+        let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
+        !(rules.disable_player_movement_check || (gliding && rules.disable_elytra_movement_check))
+    }
+
     pub async fn handle_position(self: &Arc<Self>, packet: SPlayerPosition) {
         if !self.has_client_loaded() || self.awaiting_teleport.lock().await.is_some() {
             return;
@@ -215,6 +241,10 @@ impl Player {
             Self::clamp_horizontal(position.z),
         );
 
+        if self.movement_too_fast(position).await {
+            self.force_tp(self.living_entity.entity.pos.load()).await;
+            return;
+        }
         send_cancellable! {{
             PlayerMoveEvent {
                 player: self.clone(),
@@ -285,6 +315,10 @@ impl Player {
             Self::clamp_horizontal(position.z),
         );
 
+        if self.movement_too_fast(position).await {
+            self.force_tp(self.living_entity.entity.pos.load()).await;
+            return;
+        }
         send_cancellable! {{
             PlayerMoveEvent::new(
                 self.clone(),
@@ -903,7 +937,18 @@ impl Player {
                 if self.living_entity.health.load() > 0.0 {
                     return;
                 }
-                let home = server.worlds.read().await[0].clone();
+                let worlds = server.worlds.read().await.clone();
+                let mut home = worlds[0].clone();
+                let mut anchor = None;
+                if self.anchor_spawn.load(std::sync::atomic::Ordering::Relaxed)
+                    && let Some(nether) = worlds
+                        .iter()
+                        .find(|w| w.dimension_type.name().path == "the_nether")
+                    && let Some(landing) = self.consume_anchor_spawn(nether).await
+                {
+                    home = nether.clone();
+                    anchor = Some(landing);
+                }
                 let old = self.world().await;
                 if !Arc::ptr_eq(&home, &old) {
                     self.reset_watched_chunks(&old).await;
@@ -914,7 +959,7 @@ impl Player {
                         .await
                         .insert(self.gameprofile.id, self.clone());
                 }
-                home.respawn_player(self, false).await;
+                home.respawn_at(self, false, anchor, &old).await;
 
                 // Restore abilities based on gamemode after respawn
                 let mut abilities = self.abilities.lock().await;
@@ -1629,11 +1674,10 @@ impl Player {
             && let Some(kind) = entity_from_egg(s.item.id)
         {
             // Spawners store only a species. Do not strip custom entity data.
-            if kind.resource_name == "phantom"
-                || s.patch
-                    .added
-                    .iter()
-                    .any(|(key, _)| matches!(key, 5 | 47..=49 | 62))
+            if s.patch
+                .added
+                .iter()
+                .any(|(key, _)| matches!(key, 5 | 47..=49 | 62))
             {
                 return Ok(());
             }

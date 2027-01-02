@@ -51,9 +51,9 @@ These entries describe a partial implementation. All phase gates still require t
 | Phase | Changes | Open work |
 | --- | --- | --- |
 | V21 | Effect flags survive movement updates and are sent to late viewers | Per-species metadata, passenger and removal ordering, tracker churn |
-| V22 | Spawner counts use intersecting live entity bounds. Spawn checks use dimension limits | Natural pack distribution, local caps, special spawns and reinforcements |
+| V22 | Spawner counts use intersecting live entity bounds. Spawn checks use dimension limits. Added patrol, trader, Warden and insomnia scheduling | Natural pack distribution, local caps, special spawn timing and reinforcements |
 | V23 | New target acquisition accounts for sneaking and invisibility with armor. Retaliation and Warden detection take separate paths | Individual senses, memory, navigation and species exceptions |
-| V24 | Three or four villagers need a visible threat for a golem attempt. Calm clusters require five | Sleep history, per-villager eligibility, cooldowns, POI lifecycle, trades and raids |
+| V24 | Three or four villagers need a visible threat for a golem attempt. Calm clusters require five. Raid Omen can start a wave sequence | Sleep history, per-villager eligibility, cooldowns, POI lifecycle, trades and raids |
 | V25 | Relative movement uses quantized endpoints. Oversized deltas use position sync | Vehicle, elytra, swimming, collision and correction traces |
 | V26 | Invisibility and glowing flags track effect changes and expiration separately from fire and posture | Full effect stacking, combat sequences, exhaustion and damage attribution |
 | V27 | Pearl owner death and decorated pot hits consult game rules. Frame and vehicle drops respect entity drops | Impact ordering, disconnected owners, all components and deferred use actions |
@@ -65,39 +65,16 @@ These entries describe a partial implementation. All phase gates still require t
 | V33 | Client settings use checked view distance conversion. Login uses current debug, recipe and respawn preferences | Pack negotiation, reconnect, transfer and authentication comparisons |
 | V34 | Position synchronization fallback and packet source index | Validate fields, legal states, ordering and side effects for every packet |
 | V35 | Existing player appearance and handedness are sent to joining viewers. Debug state updates across dimensions | Team visibility, signed chat, filtering, scoreboard and TAB behavior |
-| V36 | Console edits, edit volume checks and localized no-change feedback | Execute chains, result storage, selectors, macros, scheduling and permission checks |
-| V37 | Counters for pickup, held drops, consumption, durability break, craft output and credited mob kills | Other interaction paths, triggers, criteria, rewards, maps, books and history |
-| V38 | One typed declaration covers all 52 catalog rule names and defaults plus the existing pvp extension. Dimensions share the Overworld rules | Connect remaining settings to behavior, compare startup and operator controls |
-| V39 | Twenty new comparison scenarios in the ledger, including shared inventory recovery | Run on separate fresh and imported copies with owner approval. Preserve original saves |
+| V36 | Console edits, edit volume checks, restricted command blocks and bounded chains | Execute chains, result storage, selectors, macros, scheduling and permission checks |
+| V37 | Five story inventory milestones and counters for item actions and credited mob kills | Other interaction paths, triggers, criteria, rewards, maps, books and history |
+| V38 | One typed declaration covers all 52 catalog rule names and defaults plus the existing pvp extension. Dimensions share the Overworld rules | Compare rule behavior, startup and operator controls |
+| V39 | Comparison scenarios include shared inventory recovery and the 22 game rule follow-ups | Run on separate fresh and imported copies with owner approval. Preserve original saves |
 | V40 | Report reconciles catalog rows, scenario IDs, evidence state, source revision and release hash | Independent review, reproducibility, verified gameplay evidence and resolution of every discrepancy |
 
 ### Operator notes
 
 - The Overworld rule file is authoritative on startup. After saving, dimension rule files can reflect those shared values. Back up earlier per-dimension overrides before running this revision.
-- The game rule scan compares names and defaults against the fork catalog. It found no direct Rust field reference outside the rule module for the following keys. Treat each as unresolved. A reference alone also cannot establish correct behavior.
-
-- `announceAdvancements`
-- `blockExplosionDropDecay`
-- `commandBlockOutput`
-- `disableElytraMovementCheck`
-- `disablePlayerMovementCheck`
-- `disableRaids`
-- `doInsomnia`
-- `doPatrolSpawning`
-- `doTraderSpawning`
-- `doVinesSpread`
-- `doWardenSpawning`
-- `forgiveDeadPlayers`
-- `globalSoundEvents`
-- `logAdminCommands`
-- `maxCommandChainLength`
-- `maxCommandForkCount`
-- `maxEntityCramming`
-- `sendCommandFeedback`
-- `spawnChunkRadius`
-- `spawnRadius`
-- `spectatorsGenerateChunks`
-- `universalAnger`
+- The [22-rule follow-up](game-rules-1.21.4.md) covers the previously unreferenced settings. All 52 catalog names and defaults match. The static report lists candidate source locations per rule. Only the comparison scenarios can establish observable behavior, and those remain open.
 
 ### Release review
 
@@ -107,7 +84,7 @@ From the source root, regenerate the inventory above and supply a binary built f
 python tools/parity_report.py --inventory ../build/parity-1.21.4.csv --binary target/release/pumpkin.exe --jar "$env:APPDATA\.minecraft\versions\1.21.4\1.21.4.jar" > ../build/coverage-1.21.4.json
 ```
 
-Use repeated `--evidence <file.csv>` arguments for additional inventory case evidence with the same columns as the ledger. Edit existing summary cases in the ledger directly. Duplicate case IDs are rejected. Only a clean matching revision with the required owner fields can retain an accepted state. The script cannot authenticate an observation or prove that the provided binary came from that checkout.
+Use repeated `--evidence <file.csv>` arguments for external observations. Copy the relevant ledger rows into a file outside the checkout and add a `release_sha256` column containing the binary hash from the report. Keep the same scenario, catalog, reference and phase. Each open, unobserved summary case accepts one external result. Inventory cases use the generated IDs and the same evidence schema. Duplicate results and unknown IDs are rejected. Changing the release hash or revision makes prior approvals stale. Only a clean matching revision with the required owner fields can retain an accepted state. The script cannot authenticate an observation or prove that the provided binary came from that checkout.
 
 The packet index lists source candidates for the 234 entries in the fork catalog. A candidate can be a direct packet ID, a constructor, an alias or a helper call. Confirm the call path manually. The scanner cannot verify semantics, compile-time paths, registry order or wire formats. No case receives a pass from a static scan.
 

@@ -238,12 +238,11 @@ impl World {
                 || s.custom_name.as_ref().is_some_and(|name| !name.valid())
                 || ((s.custom_name.is_some() || s.persistent)
                     && (kind.max_health.is_none()
-                        || matches!(n, "player" | "phantom" | "end_crystal")
+                        || matches!(n, "player" | "end_crystal")
                         || vehicle(n)
                         || super::animals::frame(n)))
                 || s.item_traits.as_ref().is_some_and(|data| {
                     !data.valid(n)
-                        || n == "phantom"
                         || Item::from_registry_key(&format!("{n}_spawn_egg")).is_none()
                             && !mob::spawn_data::aquatic(n)
                         || s.age != 0

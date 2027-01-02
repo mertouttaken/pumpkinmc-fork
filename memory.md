@@ -57,7 +57,7 @@ Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, 
 | `pumpkin-admin-v1.json` | World admin blocks, command minecarts, chunk biomes and `namespace:path` NBT `command_storage` (with one-time `<world>/data/command_storage_<ns>.dat` import) | Synced atomic write & checkpointed; fail-closed on unreadable records. |
 | `pumpkin-beacons-v1.json` | [Beacon positions and primary and optional secondary effects](pumpkin/src/world/beacons.rs) | Synced atomic write when configured beacons change or are removed. |
 | `pumpkin-villagers-v1.json` | [Profession, XP, demand, per-offer use counts, fallback farmer stock and personal cure/trading discounts](pumpkin/src/entity/mob/villager.rs) by villager UUID | Synced atomic write on trade updates/restocks; fail-closed on unreadable records. Active raids are excluded. |
-| `pumpkin-gamerules-v1.json` | [22 boolean and 5 integer rules](pumpkin/src/world/gamerules.rs), including `mobExplosionDropDecay` and `tntExplosionDropDecay` | Synced atomic write & checkpointed. |
+| `pumpkin-gamerules-v1.json` | [52 catalog rules and the pvp extension](pumpkin/src/world/gamerules.rs), including `mobExplosionDropDecay` and `tntExplosionDropDecay` | Synced atomic write & checkpointed. |
 
 ## Current architecture & key invariants
 
@@ -88,11 +88,9 @@ Include `.pumpkin-checkpoints-v1/`, all world-folder `pumpkin-*.json` sidecars, 
 - **OP level 2 commands & editors:** `/timings`, `/enchant`, `/spawnpoint`, `/setworldspawn`, `/fill`, `/spawner give <player> <mob> <count>` (uses item name component to preserve mob on placement), `/scoreboard`, `/team`, `/difficulty`, `/gamerule`, `/title <targets> times <fadeIn> <stay> <fadeOut>`, difficulty updates/locks, NBT tag queries, debug samples, Creative Ctrl+Middle-Click Pick Block NBT copying/placement and admin block editors (also enforce Creative + worldborder/Y checks). Console `say` logs console-originated text.
 - **Concurrency & panic hardening:** Release `World::players`, `Server::worlds`, `command_dispatcher` (clone `CommandTree` in `run_prepared`/`suggest`) and RCON `checkpoint_gate` locks before awaiting packet delivery, command execution or socket I/O. Maintain panic/DoS guards across `Player::tick`, loot tables, `World` neighbor/block/explosion/tick paths, redstone/block chunk boundaries, `net/query.rs`, `Anvil` `Compression::Custom`, `PluginManager`, `entity/tracker.rs`, `net/packet/play.rs`, `Entity::read_nbt`, and double-encryption upgrades.
 
-## Out of scope (do not implement)
+## Current scope
 
-- **Advancements** (protocol hooks exist for root/NBT sync, but full vanilla advancement catalog is explicitly out of scope).
-- **Nether & End dimensions / portals**, **world & structure generation**, **Phase 6 Trial Chambers**, **Village Raids / Raid Omen** and **Phantom mobs / insomnia spawning**.
-- **Excluded or removed commands:** `/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`, `/item`, `/loot`, `/recipe`, `/spreadplayers`, `/tag`, `/trigger`, `/attribute`, `/ride`, `/tick` and `/random`. See the [default command registry](pumpkin/src/command/commands/mod.rs) and [vanilla scope](docs/missing-vanilla-1.21.4.md).
+The [V01-V40 roadmap](docs/vanilla-parity-1.21.4.md) supersedes the former Skyblock exclusions. Check the [game rule notes](docs/game-rules-1.21.4.md) for partial implementations and comparison work.
 
 ## Open work & unverified items
 

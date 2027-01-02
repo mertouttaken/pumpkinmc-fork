@@ -13,6 +13,7 @@ pub use entity_registry::EntityRegistry;
 pub mod explosion;
 pub mod gamerules;
 mod lighting;
+mod rule_ticks;
 pub mod time;
 
 use crate::{
@@ -169,6 +170,7 @@ pub struct World {
     pub(crate) custom_spawn: crossbeam::atomic::AtomicCell<Option<(BlockPos, f32)>>,
     pub difficulty_locked: std::sync::atomic::AtomicBool,
     /// Per-world game rules persisted to `pumpkin-gamerules-v1.json`.
+    rule_state: rule_ticks::RuleState,
     pub gamerules: Arc<std::sync::RwLock<gamerules::GameRules>>,
     /// Analog output strength (`0..=15`) cached per redstone comparator position.
     pub comparator_outputs: std::sync::RwLock<HashMap<BlockPos, u8>>,
@@ -289,6 +291,7 @@ impl World {
             difficulty: std::sync::atomic::AtomicU8::new(saved_difficulty),
             custom_spawn: crossbeam::atomic::AtomicCell::new(custom_spawn),
             difficulty_locked: std::sync::atomic::AtomicBool::new(saved_difficulty_locked),
+            rule_state: Default::default(),
             gamerules: Arc::new(std::sync::RwLock::new(rules)),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
             beacons: std::sync::RwLock::new(beacons),
@@ -902,6 +905,7 @@ impl World {
             self.records.lock().await.retain(|_, until| *until > tick);
         }
         self.tick_storm(&ticking_players).await;
+        Box::pin(self.tick_rule_events(server, tick, &ticking_players)).await;
         let phys = &pumpkin_config::advanced_config().world_physics;
         if phys.beacon_aoe_enabled && tick % i64::from(phys.beacon_pulse_interval_ticks) == 0 {
             self.tick_beacons(&ticking_players).await;
@@ -926,6 +930,8 @@ impl World {
 
         let active_players: Vec<_> = self.players.read().await.values().cloned().collect();
         let entities_to_tick: Vec<_> = self.entities.read().await.values().cloned().collect();
+        self.tick_cramming(tick, &active_players, &entities_to_tick)
+            .await;
         let tracking_interval = i64::from(
             pumpkin_config::advanced_config()
                 .entity_tracking_range
@@ -1250,6 +1256,12 @@ impl World {
 
         let targets = self.block_registry.random_tick_targets();
         let mut to_tick = Vec::new();
+        let mut vines = Vec::new();
+        let spread = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_vines_spread;
         // Fast local xorshift64 seeded once per tick avoids thousands of thread_rng TLS lookups.
         let mut rng_state = rand::random::<u64>() | 1;
         let mut next_block_idx = || -> usize {
@@ -1280,6 +1292,16 @@ impl World {
                         if state_id == 0 {
                             continue;
                         }
+                        if spread && rule_ticks::rand_vine_candidate(state_id) {
+                            vines.push((
+                                BlockPos::new(
+                                    chunk_pos.x * 16 + (idx & 15) as i32,
+                                    base_y + ((idx >> 8) & 15) as i32,
+                                    chunk_pos.z * 16 + ((idx >> 4) & 15) as i32,
+                                ),
+                                state_id,
+                            ));
+                        }
                         if let Some(&Some(target)) = targets.get(usize::from(state_id)) {
                             let x = (idx & 0xF) as i32;
                             let z = ((idx >> 4) & 0xF) as i32;
@@ -1298,6 +1320,9 @@ impl World {
             }
         }
 
+        for (pos, id) in vines {
+            self.spread_vine(pos, id).await;
+        }
         for (pos, target) in to_tick {
             if !crate::entity::ai::path::loaded_state(self, pos)
                 .await
@@ -1591,6 +1616,29 @@ impl World {
     pub(crate) async fn safe_world_spawn(&self) -> Option<Vector3<f64>> {
         let anchor = self.world_spawn_position().await;
         let origin = BlockPos::floored(anchor.x, anchor.y, anchor.z);
+        let radius = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawn_radius
+            .clamp(0, 1000);
+        if radius > 0 && self.dimension_type.name().path == "overworld" {
+            let width = radius * 2 + 1;
+            let area = width * width;
+            let start = (rand::random::<u32>() % area as u32) as i32;
+            // A power-of-two step visits distinct columns in an odd-sized square.
+            let stride = (area as u32 / 3).next_power_of_two() as i32;
+            for attempt in 0..area.min(32) {
+                let index = (start + attempt * stride) % area;
+                let x = origin.0.x + index % width - radius;
+                let z = origin.0.z + index / width - radius;
+                let y = self.get_top_block(Vector2::new(x, z)).await + 1;
+                let candidate = BlockPos::new(x, y, z);
+                if self.safe_spawn_at(candidate).await {
+                    return Some(candidate.to_f64());
+                }
+            }
+        }
         if self.safe_spawn_at(origin).await {
             return Some(origin.to_f64());
         }
@@ -2238,7 +2286,9 @@ impl World {
         // Cover must be sampled before the explosion removes any blocks.
         explosion.damage_entities(self, mob_source, charged).await;
         if break_blocks {
-            explosion.explode(server, self, mob_source).await;
+            explosion
+                .explode(server, self, mob_source, entity_id == -1 && !mob_source)
+                .await;
         }
         let particle = if power < 2.0 {
             Particle::Explosion
@@ -2290,7 +2340,23 @@ impl World {
     }
 
     pub async fn respawn_player(&self, player: &Arc<Player>, alive: bool) {
-        let (position, yaw) = match player.personal_spawn(self).await {
+        let old = player.world().await;
+        self.respawn_at(player, alive, None, &old).await;
+    }
+
+    pub(crate) async fn respawn_at(
+        &self,
+        player: &Arc<Player>,
+        alive: bool,
+        anchor: Option<(Vector3<f64>, f32)>,
+        death_world: &World,
+    ) {
+        let chosen = if anchor.is_some() {
+            anchor
+        } else {
+            player.personal_spawn(self).await
+        };
+        let (position, yaw) = match chosen {
             Some(pair) => pair,
             None => {
                 let Some(position) = self.safe_world_spawn().await else {
@@ -2306,7 +2372,7 @@ impl World {
         };
         let last_pos = player.position();
         let previous_world = player.world().await;
-        let death_dimension = previous_world.dimension_type.name();
+        let death_dimension = death_world.dimension_type.name();
         let death_location = BlockPos(Vector3::new(
             last_pos.x.floor() as i32,
             last_pos.y.floor() as i32,
@@ -2436,6 +2502,15 @@ impl World {
 
         // Sort such that the first chunks are closest to the center.
         let mut chunks = chunks;
+        if player.gamemode.load() == pumpkin_util::GameMode::Spectator
+            && !self
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .spectators_generate_chunks
+        {
+            chunks.retain(|key| self.level.try_get_chunk(*key).is_some());
+        }
         chunks.sort_unstable_by_key(|pos| {
             let rel_x = pos.x - center_chunk.x;
             let rel_z = pos.z - center_chunk.z;
@@ -2870,11 +2945,9 @@ impl World {
     }
     pub(crate) async fn insert_entity(&self, entity: Arc<dyn EntityBase>, restoring: bool) -> bool {
         let base = entity.get_entity();
-        // Retain the protocol registry ID but reject all Phantom spawn sources.
-        if base.entity_type.resource_name == "phantom"
-            || !pumpkin_config::advanced_config()
-                .minecarts
-                .enabled(base.entity_type.resource_name)
+        if !pumpkin_config::advanced_config()
+            .minecarts
+            .enabled(base.entity_type.resource_name)
         {
             return false;
         }

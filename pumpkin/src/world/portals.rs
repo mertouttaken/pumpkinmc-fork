@@ -195,6 +195,7 @@ impl World {
                         .await;
                 }
             }
+            self.rule_sound(1038, a).await;
             break;
         }
         true
@@ -323,6 +324,7 @@ impl World {
         }
     }
     pub(crate) async fn dragon_exit(self: &Arc<Self>) {
+        self.rule_sound(1028, BlockPos::new(0, 65, 0)).await;
         if !matches!(self.dimension_type, D::TheEnd) {
             return;
         }

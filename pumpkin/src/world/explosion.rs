@@ -284,13 +284,21 @@ impl Explosion {
         set.into_iter().filter(|p| !protected.contains(p)).collect()
     }
 
-    pub async fn explode(&self, server: &Server, world: &Arc<World>, mob_source: bool) {
+    pub async fn explode(
+        &self,
+        server: &Server,
+        world: &Arc<World>,
+        mob_source: bool,
+        block_source: bool,
+    ) {
         let blocks = self.get_blocks_to_destroy(world).await;
         let (drops, decay) = {
             let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
             (
                 rules.do_tile_drops,
-                if mob_source {
+                if block_source {
+                    rules.block_explosion_drop_decay
+                } else if mob_source {
                     rules.mob_explosion_drop_decay
                 } else {
                     rules.tnt_explosion_drop_decay

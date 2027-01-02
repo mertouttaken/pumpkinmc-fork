@@ -39,7 +39,7 @@ fn now_millis() -> i64 {
 }
 
 fn default_advancements() -> Vec<AdvancementHolder> {
-    vec![AdvancementHolder {
+    let mut result = vec![AdvancementHolder {
         id: ROOT_ADVANCEMENT_ID.to_string(),
         parent_id: None,
         display: Some(AdvancementDisplay {
@@ -57,7 +57,40 @@ fn default_advancements() -> Vec<AdvancementHolder> {
         }),
         requirements: vec![vec![ROOT_CRITERION.to_string()]],
         sends_telemetry_event: false,
-    }]
+    }];
+    for (key, parent, icon, x, y) in story_tasks() {
+        result.push(AdvancementHolder {
+            id: format!("minecraft:story/{key}"),
+            parent_id: Some(format!("minecraft:story/{parent}")),
+            display: Some(AdvancementDisplay {
+                title: TextComponent::translate(format!("advancements.story.{key}.title"), []),
+                description: TextComponent::translate(
+                    format!("advancements.story.{key}.description"),
+                    [],
+                ),
+                icon_item_id: i32::from(icon.id),
+                frame_type: VarInt(0),
+                background_texture: None,
+                show_toast: true,
+                hidden: false,
+                x,
+                y,
+            }),
+            requirements: vec![vec!["inventory".to_owned()]],
+            sends_telemetry_event: false,
+        });
+    }
+    result
+}
+
+fn story_tasks() -> [(&'static str, &'static str, Item, f32, f32); 5] {
+    [
+        ("mine_stone", "root", Item::COBBLESTONE, 1., 0.),
+        ("upgrade_tools", "mine_stone", Item::STONE_PICKAXE, 2., 0.),
+        ("smelt_iron", "upgrade_tools", Item::IRON_INGOT, 3., 0.),
+        ("iron_tools", "smelt_iron", Item::IRON_PICKAXE, 4., 0.),
+        ("mine_diamond", "iron_tools", Item::DIAMOND, 5., 0.),
+    ]
 }
 
 #[derive(Default)]
@@ -252,15 +285,72 @@ impl Player {
         }
     }
 
+    pub(crate) async fn inventory_advancements(&self) {
+        let tasks = story_tasks();
+        let present = {
+            let Ok(inv) = self.inventory.try_lock() else {
+                return;
+            };
+            let slots = inv.item_slots();
+            tasks.map(|(key, _, item, _, _)| {
+                (
+                    key,
+                    slots.iter().flatten().any(|s| {
+                        s.item.id == item.id
+                            || (key == "mine_stone"
+                                && matches!(
+                                    s.item.registry_key,
+                                    "blackstone" | "cobbled_deepslate"
+                                ))
+                    }),
+                )
+            })
+        };
+        for (key, has) in present {
+            if has {
+                self.grant_advancement(&format!("minecraft:story/{key}"), "inventory")
+                    .await;
+            }
+        }
+    }
     pub async fn grant_advancement(&self, id: &str, criterion: &str) {
         let ts = now_millis();
         {
             let mut guard = self.progression.lock().await;
-            guard
-                .progress
-                .entry(id.to_string())
-                .or_default()
-                .insert(criterion.to_string(), ts);
+            let entry = guard.progress.entry(id.to_owned()).or_default();
+            if entry.contains_key(criterion) {
+                return;
+            }
+            entry.insert(criterion.to_owned(), ts);
+        }
+        if let Some(key) = id.strip_prefix("minecraft:story/")
+            && story_tasks().iter().any(|row| row.0 == key)
+        {
+            let world = self.world().await;
+            if world
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .announce_advancements
+            {
+                let msg = TextComponent::translate(
+                    "chat.type.advancement.task",
+                    [
+                        TextComponent::text(self.gameprofile.name.clone()),
+                        TextComponent::translate(format!("advancements.story.{key}.title"), []),
+                    ],
+                );
+                let online = world
+                    .players
+                    .read()
+                    .await
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for viewer in online {
+                    viewer.send_system_message(&msg).await;
+                }
+            }
         }
         let progress = [(id.to_string(), vec![(criterion.to_string(), Some(ts))])];
         self.client

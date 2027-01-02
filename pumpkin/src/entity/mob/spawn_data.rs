@@ -489,8 +489,7 @@ pub(crate) async fn from_item(
 ) -> Option<Arc<dyn EntityBase>> {
     let n = kind.resource_name;
     let suffix = if bucket { "_bucket" } else { "_spawn_egg" };
-    if n == "phantom"
-        || (bucket && !aquatic(n))
+    if (bucket && !aquatic(n))
         || stack.item.registry_key.strip_suffix(suffix) != Some(n)
         || stack
             .patch

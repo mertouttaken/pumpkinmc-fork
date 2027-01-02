@@ -598,7 +598,44 @@ impl Player {
             self.client.send_packet_now(&packet).await;
         }
     }
+    pub(crate) async fn consume_anchor_spawn(&self, w: &Arc<World>) -> Option<(Vector3<f64>, f32)> {
+        let (at, _) = self.respawn.load()?;
+        if !self.anchor_spawn.load(Relaxed) || w.dimension_type.name().path != "the_nether" {
+            return None;
+        }
+        let (block, current) = w.get_block_and_block_state(&at).await.ok()?;
+        if block.id != Block::RESPAWN_ANCHOR.id {
+            return None;
+        }
+        let charges = prop(&block, current.id, "charges")
+            .parse::<u8>()
+            .ok()?
+            .checked_sub(1)?;
+        for dy in [0, -1, 1] {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let pos = BlockPos::new(at.0.x + dx, at.0.y + dy, at.0.z + dz);
+                    if w.valid_height(pos.0.y + 1) && w.safe_spawn_at(pos).await {
+                        let next = state(&block, current.id, &[("charges", &charges.to_string())]);
+                        if next == current.id
+                            || !w
+                                .replace_block_state(&at, current.id, next, BlockFlags::NOTIFY_ALL)
+                                .await
+                        {
+                            return None;
+                        }
+                        return Some((pos.to_f64().add_raw(0.5, 0., 0.5), w.spawn_yaw()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub async fn personal_spawn(&self, w: &World) -> Option<(Vector3<f64>, f32)> {
+        if self.anchor_spawn.load(Relaxed) {
+            return None;
+        }
         let (head, yaw) = self.respawn.load()?;
         if let Some(yaw) = yaw {
             return w.safe_spawn_at(head).await.then(|| (head.to_f64(), yaw));
@@ -647,6 +684,52 @@ impl Player {
             self.gamemode.load(),
             GameMode::Survival | GameMode::Creative
         ) {
+            if b.id == Block::RESPAWN_ANCHOR.id {
+                let Ok(id) = w.get_block_state_id(&pos).await else {
+                    return true;
+                };
+                let Ok(charges) = prop(b, id, "charges").parse::<u8>() else {
+                    return true;
+                };
+                if let Some(stack) = held
+                    && stack.item.id == Item::GLOWSTONE.id
+                    && charges < 4
+                {
+                    let next = state(b, id, &[("charges", &(charges + 1).to_string())]);
+                    if next != id
+                        && let Some(paid) = self.debit_one(slot, stack, None).await
+                    {
+                        if !w
+                            .replace_block_state(&pos, id, next, BlockFlags::NOTIFY_ALL)
+                            .await
+                            && paid
+                        {
+                            self.refund_placement(slot, stack).await;
+                        }
+                    }
+                } else if charges > 0 {
+                    if w.dimension_type.name().path == "the_nether" {
+                        self.respawn.store(Some((pos, None)));
+                        self.anchor_spawn.store(true, Relaxed);
+                        self.send_system_message(&TextComponent::translate(
+                            "block.minecraft.set_spawn",
+                            [],
+                        ))
+                        .await;
+                    } else if w
+                        .replace_block_state(
+                            &pos,
+                            id,
+                            Block::AIR.default_state_id,
+                            BlockFlags::NOTIFY_ALL,
+                        )
+                        .await
+                    {
+                        Box::pin(w.explode(server, pos.to_f64().add_raw(0.5, 0.5, 0.5), 5.)).await;
+                    }
+                }
+                return true;
+            }
             if b.name == "daylight_detector" {
                 super::blocks::redstone::daylight_detector::toggle_inverted(w, b, pos).await;
                 return true;
@@ -740,6 +823,22 @@ impl Player {
                 if !w.get_block(&head).await.is_ok_and(|other| other.id == b.id) {
                     return true;
                 }
+                if w.dimension_type.name().path != "overworld" {
+                    if let Ok(old) = w.get_block_state_id(&head).await
+                        && Block::from_state_id(old).is_some_and(|block| block.id == b.id)
+                        && w.replace_block_state(
+                            &head,
+                            old,
+                            Block::AIR.default_state_id,
+                            BlockFlags::NOTIFY_ALL,
+                        )
+                        .await
+                    {
+                        Box::pin(w.explode(server, head.to_f64().add_raw(0.5, 0.5, 0.5), 5.)).await;
+                    }
+                    return true;
+                }
+                self.anchor_spawn.store(false, Relaxed);
                 if self.respawn.swap(Some((head, None))) != Some((head, None)) {
                     self.send_system_message_raw(
                         &TextComponent::translate("block.minecraft.set_spawn", []),

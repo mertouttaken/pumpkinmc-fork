@@ -21,6 +21,7 @@ pub mod tree;
 pub enum CommandSender {
     Rcon(Arc<tokio::sync::Mutex<Vec<String>>>),
     Console,
+    Block(Arc<World>, Vector3<f64>),
     Player(Arc<Player>),
 }
 
@@ -31,6 +32,7 @@ impl fmt::Display for CommandSender {
             "{}",
             match self {
                 Self::Console => "Server",
+                Self::Block(..) => "@",
                 Self::Rcon(_) => "Rcon",
                 Self::Player(p) => &p.gameprofile.name,
             }
@@ -42,7 +44,37 @@ impl CommandSender {
     pub async fn send_message(&self, text: TextComponent) {
         match self {
             Self::Console => log::info!("{}", text.to_pretty_console()),
-            Self::Player(c) => c.send_system_message(&text).await,
+            Self::Player(c) => {
+                let world = c.world().await;
+                if world
+                    .gamerules
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send_command_feedback
+                {
+                    c.send_system_message(&text).await;
+                }
+            }
+            Self::Block(world, _) => {
+                if world
+                    .gamerules
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .command_block_output
+                {
+                    let recipients = world
+                        .players
+                        .read()
+                        .await
+                        .values()
+                        .filter(|p| p.permission_lvl.load() >= PermissionLvl::Two)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    for p in recipients {
+                        p.send_system_message(&text).await;
+                    }
+                }
+            }
             Self::Rcon(s) => s.lock().await.push(text.to_pretty_console()),
         }
     }
@@ -69,6 +101,7 @@ impl CommandSender {
     pub fn permission_lvl(&self) -> PermissionLvl {
         match self {
             Self::Console | Self::Rcon(_) => PermissionLvl::Four,
+            Self::Block(..) => PermissionLvl::Two,
             Self::Player(p) => p.permission_lvl.load(),
         }
     }
@@ -77,6 +110,7 @@ impl CommandSender {
     pub fn has_permission_lvl(&self, lvl: PermissionLvl) -> bool {
         match self {
             Self::Console | Self::Rcon(_) => true,
+            Self::Block(..) => PermissionLvl::Two.ge(&lvl),
             Self::Player(p) => p.permission_lvl.load().ge(&lvl),
         }
     }
@@ -85,6 +119,7 @@ impl CommandSender {
     pub fn position(&self) -> Option<Vector3<f64>> {
         match self {
             Self::Console | Self::Rcon(..) => None,
+            Self::Block(_, pos) => Some(*pos),
             Self::Player(p) => Some(p.living_entity.entity.pos.load()),
         }
     }
@@ -94,6 +129,7 @@ impl CommandSender {
         match self {
             // TODO: maybe return first world when console
             Self::Console | Self::Rcon(..) => None,
+            Self::Block(w, _) => Some(w.clone()),
             Self::Player(p) => Some(p.living_entity.entity.world.read().await.clone()),
         }
     }

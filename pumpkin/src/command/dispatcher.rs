@@ -94,7 +94,15 @@ impl CommandDispatcher {
                 if event.cancelled {
                     return None;
                 }
-                if pumpkin_config::advanced_config().commands.log_console {
+                if pumpkin_config::advanced_config().commands.log_console
+                    && player
+                        .world()
+                        .await
+                        .gamerules
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .log_admin_commands
+                {
                     log::info!(
                         "Player ({}): executed command /{}",
                         player.gameprofile.name,
@@ -103,6 +111,7 @@ impl CommandDispatcher {
                 }
                 Some(PreparedCommand(event.command))
             }
+            CommandSender::Block(..) => Some(PreparedCommand(command)),
             CommandSender::Console | CommandSender::Rcon(_) => {
                 let mut event = ServerCommandEvent::new(command);
                 if matches!(sender, CommandSender::Rcon(_)) {
@@ -123,6 +132,61 @@ impl CommandDispatcher {
         if let Some(prepared) = Self::prepare(sender, cmd.to_owned()).await {
             self.execute_prepared(sender, server, prepared).await;
         }
+    }
+
+    pub(crate) async fn run_block(
+        world: std::sync::Arc<crate::world::World>,
+        pos: pumpkin_util::math::position::BlockPos,
+        server: &Server,
+        raw: &str,
+    ) -> bool {
+        let mut sender = CommandSender::Block(world.clone(), pos.to_f64().add_raw(0.5, 0.5, 0.5));
+        let cmd = raw.trim().trim_start_matches('/');
+        let mut commands = Vec::new();
+        if let Some(rest) = cmd.strip_prefix("execute as @a run ") {
+            let players = server.get_all_players().await;
+            let max = world
+                .gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .max_command_fork_count
+                .max(0) as usize;
+            if players.len() > max {
+                return false;
+            }
+            // Keep the block's permission level and origin for every branch.
+            for player in players {
+                let mut words: Vec<_> = rest.split_whitespace().collect();
+                if words.iter().any(|word| *word == "@s") {
+                    for word in &mut words {
+                        if *word == "@s" {
+                            *word = &player.gameprofile.name;
+                        }
+                    }
+                    commands.push(words.join(" "));
+                } else {
+                    commands.push(rest.to_owned());
+                }
+            }
+        } else {
+            commands.push(cmd.to_owned());
+        }
+        let mut success = false;
+        for line in &commands {
+            let resolved = {
+                server
+                    .command_dispatcher
+                    .read()
+                    .await
+                    .resolve_tree(&sender, line)
+            };
+            if let Ok((tree, args)) = resolved {
+                success |= Self::execute_tree(&tree, &mut sender, server, &args)
+                    .await
+                    .is_ok();
+            }
+        }
+        success
     }
 
     pub(crate) async fn run_prepared(

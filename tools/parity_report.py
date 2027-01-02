@@ -45,18 +45,23 @@ def rules():
     table = source / "world/gamerules.rs"
     definitions = {key: (field, value) for key, field, value in re.findall(
         r'"(\w+)"\s*=>\s*(\w+)\s*=\s*(\w+),', table.read_text(encoding="utf8"))}
-    fields = set()
-    for path in source.rglob("*.rs"):
-        if path != table:
-            fields.update(re.findall(r"\.(\w+)\b", path.read_text(encoding="utf8")))
+    fields = {field: [] for field, _ in definitions.values()}
+    for path in sorted(source.rglob("*.rs")):
+        if path == table:
+            continue
+        for line_no, line in enumerate(path.read_text(encoding="utf8").splitlines(), 1):
+            for field in re.findall(r"\.(\w+)\b", line.partition("//")[0]):
+                if field in fields:
+                    fields[field].append(f"{path.relative_to(ROOT).as_posix()}:{line_no}")
     return {
+        "candidate_sites": {key: fields[field] for key, (field, _) in definitions.items()},
         "catalog_size": len(defaults),
         "missing": sorted(defaults.keys() - definitions.keys()),
         "additional": sorted(definitions.keys() - defaults.keys()),
         "different_default": sorted(key for key in defaults.keys() & definitions.keys()
                                     if defaults[key] != definitions[key][1]),
         "no_direct_field_reference": sorted(key for key in defaults.keys() & definitions.keys()
-                                            if definitions[key][0] not in fields),
+                                            if not fields[definitions[key][0]]),
     }
 
 
@@ -110,7 +115,8 @@ def report(args):
     for row in rows(args.inventory):
         phase = row["owner"]
         prefix = row["scenario_prefix"]
-        if phase not in PHASES or not prefix.startswith(phase + "/"):
+        identity = "/".join(row[k] for k in ("owner", "pack", "group", "key"))
+        if phase not in PHASES or prefix != identity:
             raise ValueError(f"Unknown phase for {prefix}")
         totals[row["pack"], row["group"], row["catalog_status"]] += 1
         for suffix in ("positive", "boundary", "negative"):
@@ -128,11 +134,22 @@ def report(args):
         drafts.add(key)
     missing = len(required) - len(drafts)
     del drafts
+    binary = digest(args.binary)
     ledger = {}
-    for path in [ROOT / "docs/vanilla-evidence-1.21.4.csv", *args.evidence]:
+    overrides = set()
+    for external, path in enumerate([ROOT / "docs/vanilla-evidence-1.21.4.csv", *args.evidence]):
         for row in rows(path):
             key, phase = row["case_id"], row["phase"]
-            if key in ledger or phase not in PHASES or not key.startswith((phase + "-", phase + "/")):
+            if external and key not in required:
+                raise ValueError(f"Unknown external case {key}")
+            if key in ledger:
+                base = ledger[key]
+                if (not external or key in overrides or base["status"] != "open"
+                        or any(base[k] != row[k] for k in ("phase", "catalog", "scenario", "reference"))
+                        or any(base[k].strip() for k in ("observed", "evidence", "discrepancy"))):
+                    raise ValueError(f"Duplicate or changed scenario {key}")
+                overrides.add(key)
+            if phase not in PHASES or not key.startswith((phase + "-", phase + "/")):
                 raise ValueError(f"Invalid or duplicate ledger key {key}")
             if "/" in key and key not in required:
                 raise ValueError(f"Unmapped inventory case {key}")
@@ -145,7 +162,8 @@ def report(args):
         if state not in STATES:
             raise ValueError(f"Unknown state for {key}")
         if state in {"accepted", "owner-verified"}:
-            if dirty or row["fork_commit"] != head or row["reference"] != "1.21.4":
+            if (dirty or row["fork_commit"] != head or row["reference"] != "1.21.4"
+                    or row.get("release_sha256", "").strip().lower() != binary):
                 state = "stale"
             elif row["discrepancy"].strip() or not all(row[k].strip() for k in REQUIRED):
                 state = "blocked"
@@ -167,7 +185,7 @@ def report(args):
     if any(not bucket or any(s != "accepted" for s in bucket) for bucket in counts.values()):
         obstacles.append("Incomplete phase evidence")
     return {
-        "revision": head, "source_dirty": dirty, "release_sha256": digest(args.binary),
+        "revision": head, "source_dirty": dirty, "release_sha256": binary,
         "reference_sha256": ref, "inventory_sha256": digest(args.inventory),
         "inventory_rows": sum(totals.values()), "missing_drafts": missing,
         "ledger_rows": len(ledger), "required_case_count": len(required),

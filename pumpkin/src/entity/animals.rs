@@ -163,7 +163,7 @@ impl Player {
             if e.entity_type.max_health.is_some()
                 && !super::riding::vehicle(kind)
                 && !frame(kind)
-                && !matches!(kind, "end_crystal" | "ender_dragon" | "phantom")
+                && !matches!(kind, "end_crystal" | "ender_dragon")
                 && let Some(new_name) = stack
                     .patch
                     .added

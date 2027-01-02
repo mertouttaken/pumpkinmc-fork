@@ -15,6 +15,7 @@ use super::{
 };
 
 mod drops;
+mod phantom;
 mod tadpole;
 pub(super) use tadpole::TADPOLE_TICKS;
 pub(crate) mod spawn_data;
@@ -342,6 +343,10 @@ impl EntityBase for MobEntity {
                     .move_body(&living.entity, 0.08, false)
                     .await;
             }
+            return;
+        }
+        if living.entity.entity_type == EntityType::PHANTOM {
+            self.phantom_tick().await;
             return;
         }
         if living.entity.entity_type == EntityType::SHULKER {

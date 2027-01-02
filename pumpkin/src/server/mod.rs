@@ -233,15 +233,15 @@ impl Server {
         }
     }
 
-    const SPAWN_CHUNK_RADIUS: i32 = 1;
-
     #[must_use]
     pub fn spawn_chunks(x0: i32, z0: i32) -> Box<[Vector2<i32>]> {
-        (-Self::SPAWN_CHUNK_RADIUS..=Self::SPAWN_CHUNK_RADIUS)
-            .flat_map(|x| {
-                (-Self::SPAWN_CHUNK_RADIUS..=Self::SPAWN_CHUNK_RADIUS)
-                    .map(move |z| Vector2::new(x + x0, z + z0))
-            })
+        Self::spawn_chunks_with_radius(x0, z0, 2)
+    }
+
+    pub(crate) fn spawn_chunks_with_radius(x0: i32, z0: i32, radius: i32) -> Box<[Vector2<i32>]> {
+        let r = radius.clamp(0, 32) - 1;
+        (-r..=r)
+            .flat_map(|x| (-r..=r).map(move |z| Vector2::new(x + x0, z + z0)))
             .collect()
     }
 

@@ -1405,7 +1405,6 @@ async fn special(
     if let Some(mob_name) = name
         .strip_suffix("_spawn_egg")
         .or((name == "armor_stand").then_some(name))
-        && mob_name != "phantom"
         && bs.collision_shapes.is_empty()
     {
         let kind = EntityType::from_name(mob_name)?;

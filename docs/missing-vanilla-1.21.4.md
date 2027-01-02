@@ -1,6 +1,6 @@
 # Missing Vanilla Gameplay Features (Minecraft 1.21.4)
 
-This working backlog covers missing and partial Minecraft Java Edition **1.21.4** (protocol 769) features. The source review at `62bb9b5aa` provides the baseline. Gameplay verification is separate. The following areas are excluded.
+This working backlog covers missing and partial Minecraft Java Edition **1.21.4** (protocol 769) features. The source review at `62bb9b5aa` provides the baseline. Gameplay verification is separate. The exclusions below apply only to the historical baseline. The [V01-V40 roadmap](vanilla-parity-1.21.4.md) supersedes them.
 - Nether & End dimensions / portals
 - World & structure generation
 - Persistence of dropped item entities across restarts. Existing player inventories, containers and pending device outputs keep their current save rules.

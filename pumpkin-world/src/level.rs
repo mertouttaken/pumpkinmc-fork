@@ -552,6 +552,11 @@ impl Level {
 
     /// Initializes the spawn chunks to these chunks
     pub async fn read_spawn_chunks(self: &Arc<Self>, chunks: &[Vector2<i32>]) {
+        let keep: std::collections::HashSet<_> = chunks.iter().copied().collect();
+        self.spawn_chunks.retain(|pos, _| keep.contains(pos));
+        if chunks.is_empty() {
+            return;
+        }
         let (send, mut recv) = mpsc::unbounded_channel();
 
         let fetcher = self.fetch_chunks(chunks, send);

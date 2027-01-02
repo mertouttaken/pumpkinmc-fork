@@ -101,7 +101,7 @@ fn hostile(name: &str) -> bool {
     TargetGoal::range_for(name).is_some()
         || matches!(
             name,
-            "shulker" | "piglin" | "zombified_piglin" | "breeze" | "illusioner"
+            "phantom" | "shulker" | "piglin" | "zombified_piglin" | "breeze" | "illusioner"
         )
 }
 
@@ -499,9 +499,7 @@ impl World {
         point: Vector3<f64>,
         source: MobSource,
     ) -> bool {
-        if kind.resource_name == "phantom"
-            || (hostile(kind.resource_name) && self.current_difficulty() == Difficulty::Peaceful)
-        {
+        if hostile(kind.resource_name) && self.current_difficulty() == Difficulty::Peaceful {
             return false;
         }
         if matches!(source, MobSource::Natural { limit: 0, .. }) {
@@ -1396,9 +1394,8 @@ impl World {
 }
 
 pub(crate) fn mob_kind(name: &str) -> Option<EntityType> {
-    EntityType::from_name(name).filter(|e| {
-        e.max_health.is_some() && !matches!(e.resource_name, "player" | "armor_stand" | "phantom")
-    })
+    EntityType::from_name(name)
+        .filter(|e| e.max_health.is_some() && !matches!(e.resource_name, "player" | "armor_stand"))
 }
 pub(crate) fn placed_kind(stack: &pumpkin_world::item::ItemStack) -> Option<EntityType> {
     if stack.item.id != pumpkin_data::item::Item::SPAWNER.id {

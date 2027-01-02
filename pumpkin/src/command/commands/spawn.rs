@@ -111,6 +111,7 @@ impl CommandExecutor for Spawn {
                     .cloned()
                     .ok_or_else(|| Issue("World unavailable".into()))?;
                 world.custom_spawn.store(Some((pos, yaw)));
+                world.refresh_spawn_chunks().await;
                 world
                     .broadcast_packet_all(&CSpawnPosition {
                         location: pos,
@@ -129,6 +130,9 @@ impl CommandExecutor for Spawn {
                     return Err(Issue("No player selected".into()));
                 }
                 for player in &targets {
+                    player
+                        .anchor_spawn
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                     player.respawn.store(Some((pos, Some(yaw))));
                 }
                 format!("{} player(s)", targets.len())

@@ -136,6 +136,8 @@ pub struct BasicConfiguration {
     /// Use the stock density surface with the structure and decoration passes.
     /// Removes custom relief, camps and catacombs without rewriting existing settings.
     pub vanilla_terrain_profile: bool,
+    #[serde(default)]
+    pub enable_command_block: bool,
     /// Ordered directory packs under world/datapacks for supported generation overrides.
     pub generation_packs: Vec<String>,
     /// Individual Terraform passes or structures to skip in newly generated chunks.
@@ -187,6 +189,7 @@ impl Default for BasicConfiguration {
             seed: "".to_string(),
             terraform_generation: false,
             vanilla_terrain_profile: false,
+            enable_command_block: false,
             generation_packs: Vec::new(),
             terraform_disabled_features: Vec::new(),
             terraform_catacombs: false,

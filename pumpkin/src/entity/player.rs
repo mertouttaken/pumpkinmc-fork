@@ -229,6 +229,11 @@ pub struct Player {
     pub controls: AtomicI32,
     pub menus: crate::net::menus::MenuState,
     pub recipe_settings: Mutex<[(bool, bool); 4]>,
+    pub(crate) anchor_spawn: AtomicBool,
+    pub(crate) rest_ticks: AtomicU32,
+    pub(crate) warning: AtomicCell<(u8, i64)>,
+    pub(crate) on_shrieker: AtomicBool,
+    pub(crate) movement_base: AtomicCell<Option<(i32, Vector3<f64>)>>,
     pub tick_counter: AtomicI32,
     pub packet_sequence: AtomicI32,
     /// A yaw denotes a forced command spawn. Beds must be revalidated on respawn.
@@ -335,6 +340,11 @@ impl Player {
             controls: AtomicI32::new(0),
             menus: Default::default(),
             recipe_settings: Default::default(),
+            anchor_spawn: AtomicBool::new(false),
+            rest_ticks: AtomicU32::new(0),
+            warning: AtomicCell::new((0, -200)),
+            on_shrieker: AtomicBool::new(false),
+            movement_base: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
             packet_sequence: AtomicI32::new(-1),
             start_mining_time: AtomicI32::new(0),
@@ -951,7 +961,19 @@ impl Player {
                 .await;
         }
 
+        if self.sleeping.load().is_some() {
+            self.rest_ticks.store(0, Ordering::Relaxed);
+        } else {
+            let _ = self
+                .rest_ticks
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    Some(n.saturating_add(1))
+                });
+        }
         let tick = self.tick_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        if tick % 20 == 0 && self.has_client_loaded() {
+            self.inventory_advancements().await;
+        }
         if tick % 20 == 0 {
             // Do not retry a ground drop or change another open menu's state ID.
             if self.open_container.load().is_none()
@@ -1614,6 +1636,27 @@ impl Player {
     }
 
     async fn handle_killed(&self) {
+        self.rest_ticks.store(0, Ordering::Relaxed);
+        let realm = self.world().await;
+        if realm
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .forgive_dead_players
+        {
+            for other in realm.entities.read().await.values() {
+                if let Some(living) = other.get_living_entity()
+                    && living.last_player_hit.load() == Some(self.entity_id())
+                    && matches!(
+                        living.entity.entity_type.resource_name,
+                        "enderman" | "bee" | "wolf" | "iron_golem" | "zombified_piglin" | "piglin"
+                    )
+                {
+                    living.player_hit_ticks.store(0, Ordering::Relaxed);
+                    living.last_player_hit.store(None);
+                }
+            }
+        }
         self.increment_stat(
             crate::net::progression::STAT_CUSTOM,
             crate::net::progression::CUSTOM_STAT_DEATHS,
@@ -2326,6 +2369,10 @@ impl NBTStorage for Player {
     async fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.living_entity.write_nbt(nbt).await;
         if let Some((pos, yaw)) = self.respawn.load() {
+            nbt.put_bool(
+                "PumpkinAnchorSpawn",
+                self.anchor_spawn.load(Ordering::Relaxed),
+            );
             nbt.put_bool("SpawnForced", yaw.is_some());
             nbt.put_float("SpawnAngle", yaw.unwrap_or_default());
             nbt.put_int("SpawnX", pos.0.x);
@@ -2335,6 +2382,10 @@ impl NBTStorage for Player {
         self.inventory.lock().await.write_nbt(nbt).await;
         self.save_recipe_book(nbt).await;
         self.progression.lock().await.save_nbt(nbt);
+        nbt.put_int(
+            "PumpkinTimeSinceRest",
+            self.rest_ticks.load(Ordering::Relaxed).min(i32::MAX as u32) as i32,
+        );
         if let Some(p) = self.last_portal.load() {
             nbt.put_int("PumpkinPortalX", p.0.x);
             nbt.put_int("PumpkinPortalY", p.0.y);
@@ -2398,11 +2449,19 @@ impl NBTStorage for Player {
                     .filter(|v| v.is_finite())
                     .unwrap_or_default()
             });
+            self.anchor_spawn.store(
+                yaw.is_none() && nbt.get_bool("PumpkinAnchorSpawn").unwrap_or(false),
+                Ordering::Relaxed,
+            );
             self.respawn.store(Some((BlockPos::new(x, y, z), yaw)));
         }
         self.inventory.lock().await.read_nbt(nbt).await;
         self.load_recipe_book(nbt).await;
         self.progression.lock().await.load_nbt(nbt);
+        self.rest_ticks.store(
+            nbt.get_int("PumpkinTimeSinceRest").unwrap_or(0).max(0) as u32,
+            Ordering::Relaxed,
+        );
         if let Some(seed) = nbt.get_int("XpSeed") {
             self.enchant_seed.store(seed, Ordering::Relaxed);
         }

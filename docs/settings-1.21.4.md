@@ -87,8 +87,8 @@ Villager stock is shared between viewers. Turning off `mob_ai.villager_professio
 
 3D A* pathfinding, flying/aquatic 3D movement, boss AI and villager professions are configured under `[mob_ai]` above. Phases 1–5 and 7–14 (including Guardian/Elder Guardian, End Crystal, Allay, Sniffer, Piglin bartering, Charged Creeper heads, Skyblock engine polish and Phase 14 stabilization) are tracked in [missing-vanilla-1.21.4.md](missing-vanilla-1.21.4.md).
 
-## Out of Scope (Intentionally Excluded)
+## Command blocks and shared rules
 
-- **Advancements** (full vanilla advancement catalog), **Phase 6 Trial Chambers**, **Village Raids / Raid Omen** and **Phantom mobs / insomnia spawning** are out of scope for this fork.
-- **Nether & End dimensions / portals** and **world & structure generation** are out of scope.
-- The [vanilla backlog](missing-vanilla-1.21.4.md) excludes `/execute`, `/clone`, `/data`, `/locate`, `/restart`, `/pumpkin`, `/transfer`, `/me`, `/msg`, `/worldborder`, `/item`, `/loot`, `/recipe`, `/spreadplayers`, `/tag`, `/trigger`, `/attribute`, `/ride`, `/tick` and `/random`.
+Command block execution defaults to off. Set `enable_command_block = true` in the basic configuration to opt in after reviewing commands in the world. The command block sender has restricted permissions. Only a subset of execute syntax is supported.
+
+See the [game rule notes](game-rules-1.21.4.md) for the new gameplay hooks and their limitations. The [V01-V40 roadmap](vanilla-parity-1.21.4.md) supersedes the earlier exclusions.
