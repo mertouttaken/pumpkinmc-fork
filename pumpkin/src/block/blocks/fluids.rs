@@ -247,30 +247,34 @@ async fn tick_fluid(world: &Arc<World>, kind: FluidKind, pos: BlockPos) {
             .await
             .is_ok_and(|b| b.id == kind.block().id);
 
-        let new_level =
-            if phys.infinite_water_sources && kind == FluidKind::Water && source_neighbors >= 2 {
-                // Infinite water source when supported by a solid block or another water source.
-                let supported = world
-                    .get_block_and_block_state(&pos.down())
-                    .await
-                    .is_ok_and(|(b, s)| {
-                        s.is_solid
-                            || (b.id == Block::WATER.id && FluidKind::Water.level(s.id) == Some(0))
-                    });
-                if supported {
-                    Some(0u8)
-                } else if same_above {
-                    Some(8u8)
-                } else {
-                    let candidate = best_horizontal.saturating_add(step);
-                    (candidate <= 7).then_some(candidate)
-                }
+        let new_level = if source_neighbors >= 2 && {
+            let rules = world.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            match kind {
+                FluidKind::Water => phys.infinite_water_sources && rules.water_source_conversion,
+                FluidKind::Lava => rules.lava_source_conversion,
+            }
+        } {
+            // Source conversion requires solid support or a source of the same fluid.
+            let supported = world
+                .get_block_and_block_state(&pos.down())
+                .await
+                .is_ok_and(|(b, s)| {
+                    s.is_solid || (b.id == kind.block().id && kind.level(s.id) == Some(0))
+                });
+            if supported {
+                Some(0u8)
             } else if same_above {
                 Some(8u8)
             } else {
                 let candidate = best_horizontal.saturating_add(step);
                 (candidate <= 7).then_some(candidate)
-            };
+            }
+        } else if same_above {
+            Some(8u8)
+        } else {
+            let candidate = best_horizontal.saturating_add(step);
+            (candidate <= 7).then_some(candidate)
+        };
 
         match new_level {
             None => {

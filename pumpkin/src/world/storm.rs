@@ -15,10 +15,30 @@ impl World {
         if self.dimension_type.name().path != "overworld" || players.is_empty() {
             return;
         }
-        let storm = {
+        let (rain, storm) = {
             let weather = self.weather.lock().await;
-            weather.raining && weather.thundering
+            (weather.raining, weather.raining && weather.thundering)
         };
+        let layers = self
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .snow_accumulation_height
+            .clamp(0, 8);
+        if rain && layers > 0 {
+            let samples: Vec<_> = self
+                .level
+                .loaded_chunks
+                .iter()
+                .filter(|chunk| {
+                    rand::random::<u8>() % 16 == 0 && self.level.is_chunk_watched(chunk.key())
+                })
+                .map(|c| *c.key())
+                .collect();
+            for chunk in samples {
+                self.snow_column(chunk, layers).await;
+            }
+        }
         if storm {
             let strikes = self
                 .level
@@ -43,6 +63,80 @@ impl World {
                 }
                 shots::strike(self, target.up().to_f64(), true).await;
             }
+        }
+    }
+
+    async fn snow_column(self: &Arc<Self>, chunk: Vector2<i32>, cap: i32) {
+        let x = chunk.x * 16 + i32::from(rand::random::<u8>() & 15);
+        let z = chunk.z * 16 + i32::from(rand::random::<u8>() & 15);
+        let Some(y) = self.loaded_top_block(Vector2::new(x, z)).await else {
+            return;
+        };
+        if !self.valid_height(y) {
+            return;
+        }
+        let top = BlockPos::new(x, y, z);
+        let Some(id) = crate::entity::ai::path::loaded_state(self, top).await else {
+            return;
+        };
+        let Some(block) = Block::from_state_id(id) else {
+            return;
+        };
+        let (at, old, next) = if block.id == Block::SNOW.id {
+            let Ok(n) = prop(&block, id, "layers").parse::<i32>() else {
+                return;
+            };
+            if n >= cap {
+                return;
+            }
+            (
+                top,
+                id,
+                state(&block, id, &[("layers", &(n + 1).to_string())]),
+            )
+        } else {
+            if !self.valid_height(y + 1)
+                || matches!(
+                    block.name,
+                    "ice" | "packed_ice" | "barrier" | "honey_block" | "soul_sand"
+                )
+            {
+                return;
+            }
+            let Ok(surface) = self.get_state_by_id(id) else {
+                return;
+            };
+            if !surface.is_solid && !block.name.ends_with("_leaves") {
+                return;
+            }
+            let Some(air) = crate::entity::ai::path::loaded_state(self, top.up()).await else {
+                return;
+            };
+            if !self.get_state_by_id(air).is_ok_and(|s| s.air) {
+                return;
+            }
+            (top.up(), air, Block::SNOW.default_state_id)
+        };
+        let Some(biome) = self
+            .section_biome_id(chunk, ((at.0.y + 64) / 16) as usize, at)
+            .await
+        else {
+            return;
+        };
+        if pumpkin_registry::SYNCED_REGISTRIES.biome_snows(biome) != Some(true)
+            || crate::block::blocks::frosted_ice::block_light_at_least(self, at, 10).await
+        {
+            return;
+        }
+        if self
+            .replace_block_state(&at, old, next, BlockFlags::NOTIFY_ALL)
+            .await
+            && at != top
+            && prop(&block, id, "snowy") == "false"
+        {
+            let snowy = state(&block, id, &[("snowy", "true")]);
+            self.replace_block_state(&top, id, snowy, BlockFlags::NOTIFY_ALL)
+                .await;
         }
     }
 

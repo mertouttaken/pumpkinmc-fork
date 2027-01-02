@@ -132,6 +132,69 @@ impl Player {
         self.set_client_loaded(true);
     }
 
+    // Use the difference of quantized endpoints. Truncating each step separately
+    // accumulates drift, and casting a large delta to i16 clips it to eight blocks.
+    async fn send_movement(
+        &self,
+        from: Vector3<f64>,
+        to: Vector3<f64>,
+        rotate: bool,
+        ground: bool,
+    ) {
+        fn delta(start: f64, end: f64) -> Option<i16> {
+            let a = (start * 4096.).round() as i64;
+            let b = (end * 4096.).round() as i64;
+            i16::try_from(b.checked_sub(a)?).ok()
+        }
+        let e = &self.living_entity.entity;
+        let world = self.world().await;
+        let except = [self.gameprofile.id];
+        let yaw = (e.yaw.load() * 256.0 / 360.0).rem_euclid(256.0) as u8;
+        let pitch = (e.pitch.load() * 256.0 / 360.0).rem_euclid(256.0) as u8;
+        if let (Some(x), Some(y), Some(z)) = (
+            delta(from.x, to.x),
+            delta(from.y, to.y),
+            delta(from.z, to.z),
+        ) {
+            let offset = Vector3::new(x, y, z);
+            if rotate {
+                world
+                    .broadcast_packet_except(
+                        &except,
+                        &CUpdateEntityPosRot::new(e.entity_id.into(), offset, yaw, pitch, ground),
+                    )
+                    .await;
+            } else {
+                world
+                    .broadcast_packet_except(
+                        &except,
+                        &CUpdateEntityPos::new(e.entity_id.into(), offset, ground),
+                    )
+                    .await;
+            }
+        } else {
+            let velocity = e.velocity.load();
+            world
+                .broadcast_packet_except(
+                    &except,
+                    &pumpkin_protocol::client::play::tracking::CPositionSync {
+                        id: e.entity_id.into(),
+                        position: [to.x, to.y, to.z],
+                        motion: [velocity.x, velocity.y, velocity.z],
+                        yaw: e.yaw.load(),
+                        pitch: e.pitch.load(),
+                        ground,
+                    },
+                )
+                .await;
+        }
+        if rotate {
+            world
+                .broadcast_packet_except(&except, &CHeadRot::new(e.entity_id.into(), yaw))
+                .await;
+        }
+    }
+
     pub async fn handle_position(self: &Arc<Self>, packet: SPlayerPosition) {
         if !self.has_client_loaded() || self.awaiting_teleport.lock().await.is_some() {
             return;
@@ -176,39 +239,10 @@ impl Player {
 
                 entity
                     .on_ground
-                    .store(packet.flags.grounded(), std::sync::atomic::Ordering::Relaxed);self.living_entity.entity.horizontal_collision.store(packet.flags.horizontal_collision(),std::sync::atomic::Ordering::Relaxed);
+                    .store(packet.flags.grounded(), std::sync::atomic::Ordering::Relaxed);
+                entity.horizontal_collision.store(packet.flags.horizontal_collision(), std::sync::atomic::Ordering::Relaxed);
 
-                let entity_id = entity.entity_id;
-                let Vector3 { x, y, z } = position;
-                let world = &entity.world.read().await.clone();
-
-                // let delta = Vector3::new(x - lastx, y - lasty, z - lastz);
-                // let velocity = self.velocity;
-
-                // // The player is falling down fast; we should account for that.
-                // let max_speed = if self.fall_flying { 300.0 } else { 100.0 };
-
-                // Teleport when more than 8 blocks (i guess 8 blocks)
-                // TODO: REPLACE * 2.0 by movement packets. See Vanilla for details.
-                // if delta.length_squared() - velocity.length_squared() > max_speed * 2.0 {
-                //     self.teleport(x, y, z, self.entity.yaw, self.entity.pitch);
-                //     return;
-                // }
-                // Send the new position to all other players.
-                world
-                    .broadcast_packet_except(
-                        &[self.gameprofile.id],
-                        &CUpdateEntityPos::new(
-                            entity_id.into(),
-                            Vector3::new(
-                                x.mul_add(4096.0, -(last_pos.x * 4096.0)) as i16,
-                                y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
-                                z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
-                            ),
-                            packet.flags.grounded(),
-                        ),
-                    )
-                    .await;
+                self.send_movement(last_pos, position, false, packet.flags.grounded()).await;
                 self.update_fall_distance(height_difference, packet.flags.grounded()).await;
                 chunker::update_position(self).await;
                 self.progress_motion(Vector3::new(
@@ -273,54 +307,12 @@ impl Player {
                 }
                 entity
                     .on_ground
-                    .store(packet.flags.grounded(), std::sync::atomic::Ordering::Relaxed);self.living_entity.entity.horizontal_collision.store(packet.flags.horizontal_collision(),std::sync::atomic::Ordering::Relaxed);
+                    .store(packet.flags.grounded(), std::sync::atomic::Ordering::Relaxed);
+                entity.horizontal_collision.store(packet.flags.horizontal_collision(), std::sync::atomic::Ordering::Relaxed);
 
                 entity.set_rotation(wrap_degrees(packet.yaw) % 360.0, wrap_degrees(packet.pitch));
 
-                let entity_id = entity.entity_id;
-                let Vector3 { x, y, z } = position;
-
-                let yaw = (entity.yaw.load() * 256.0 / 360.0).rem_euclid(256.0);
-                let pitch = (entity.pitch.load() * 256.0 / 360.0).rem_euclid(256.0);
-                // let head_yaw = (entity.head_yaw * 256.0 / 360.0).floor();
-                let world = &entity.world.read().await.clone();
-
-                // let delta = Vector3::new(x - lastx, y - lasty, z - lastz);
-                // let velocity = self.velocity;
-
-                // // The player is falling down fast; we should account for that.
-                // let max_speed = if self.fall_flying { 300.0 } else { 100.0 };
-
-                // // Teleport when more than 8 blocks (i guess 8 blocks)
-                // // TODO: REPLACE * 2.0 by movement packets. see vanilla for details
-                // if delta.length_squared() - velocity.length_squared() > max_speed * 2.0 {
-                //     self.teleport(x, y, z, yaw, pitch);
-                //     return;
-                // }
-                // Send the new position to all other players.
-
-                world
-                    .broadcast_packet_except(
-                        &[self.gameprofile.id],
-                        &CUpdateEntityPosRot::new(
-                            entity_id.into(),
-                            Vector3::new(
-                                x.mul_add(4096.0, -(last_pos.x * 4096.0)) as i16,
-                                y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
-                                z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
-                            ),
-                            yaw as u8,
-                            pitch as u8,
-                            packet.flags.grounded(),
-                        ),
-                    )
-                    .await;
-                world
-                    .broadcast_packet_except(
-                        &[self.gameprofile.id],
-                        &CHeadRot::new(entity_id.into(), yaw as u8),
-                    )
-                    .await;
+                self.send_movement(last_pos, position, true, packet.flags.grounded()).await;
                 self.update_fall_distance(height_difference, packet.flags.grounded()).await;
                 chunker::update_position(self).await;
                 self.progress_motion(Vector3::new(
@@ -835,13 +827,16 @@ impl Player {
                     .await;
                 return;
             }
-            if client_information.view_distance <= 0 {
+            let Some(view_distance) = u8::try_from(client_information.view_distance)
+                .ok()
+                .and_then(NonZeroU8::new)
+            else {
                 self.kick(TextComponent::text(
                     "Cannot have zero or negative view distance!",
                 ))
                 .await;
                 return;
-            }
+            };
 
             let (update_settings, update_watched) = {
                 let mut config = self.config.lock().await;
@@ -867,10 +862,7 @@ impl Player {
 
                 *config = PlayerConfig {
                     locale: client_information.locale,
-                    // A negative view distance would be impossible and makes no sense, right? Mojang: Let's make it signed :D
-                    view_distance: unsafe {
-                        NonZeroU8::new_unchecked(client_information.view_distance as u8)
-                    },
+                    view_distance,
                     chat_mode,
                     chat_colors: client_information.chat_colors,
                     skin_parts: client_information.skin_parts,

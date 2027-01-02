@@ -19,105 +19,126 @@ impl std::fmt::Display for GameRuleValue {
     }
 }
 
-pub const BOOL_RULES: &[&str] = &[
-    "announceAdvancements",
-    "doDaylightCycle",
-    "doFireTick",
-    "doImmediateRespawn",
-    "doLimitedCrafting",
-    "doMobLoot",
-    "doMobSpawning",
-    "doTileDrops",
-    "doWeatherCycle",
-    "drowningDamage",
-    "fallDamage",
-    "fireDamage",
-    "freezeDamage",
-    "keepInventory",
-    "mobExplosionDropDecay",
-    "tntExplosionDropDecay",
-    "mobGriefing",
-    "naturalRegeneration",
-    "pvp",
-    "reducedDebugInfo",
-    "sendCommandFeedback",
-    "showDeathMessages",
-];
+// Keep the command tree, stored values and defaults in a single declaration.
+// pvp is a fork extension retained for existing worlds.
+macro_rules! define_rules {
+    (bool { $($key:literal => $field:ident = $default:literal,)* }
+     int { $($name:literal => $number:ident = $value:literal,)* }) => {
+        pub const BOOL_RULES: &[&str] = &[$($key,)*];
+        pub const INT_RULES: &[&str] = &[$($name,)*];
 
-pub const INT_RULES: &[&str] = &[
-    "maxCommandChainLength",
-    "maxEntityCramming",
-    "playersSleepingPercentage",
-    "randomTickSpeed",
-    "spawnRadius",
-];
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+        #[serde(default)]
+        pub struct GameRules {
+            $(pub $field: bool,)*
+            $(pub $number: i32,)*
+            #[serde(skip)]
+            failed: bool,
+        }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct GameRules {
-    pub announce_advancements: bool,
-    pub do_daylight_cycle: bool,
-    pub do_fire_tick: bool,
-    pub do_immediate_respawn: bool,
-    pub do_limited_crafting: bool,
-    pub do_mob_loot: bool,
-    pub do_mob_spawning: bool,
-    pub do_tile_drops: bool,
-    pub do_weather_cycle: bool,
-    pub drowning_damage: bool,
-    pub fall_damage: bool,
-    pub fire_damage: bool,
-    pub freeze_damage: bool,
-    pub keep_inventory: bool,
-    pub mob_explosion_drop_decay: bool,
-    pub tnt_explosion_drop_decay: bool,
-    pub mob_griefing: bool,
-    pub natural_regeneration: bool,
-    pub pvp: bool,
-    pub reduced_debug_info: bool,
-    pub send_command_feedback: bool,
-    pub show_death_messages: bool,
-    pub max_command_chain_length: i32,
-    pub max_entity_cramming: i32,
-    pub players_sleeping_percentage: i32,
-    pub random_tick_speed: i32,
-    pub spawn_radius: i32,
-    #[serde(skip)]
-    failed: bool,
+        impl Default for GameRules {
+            fn default() -> Self {
+                Self { $($field: $default,)* $($number: $value,)* failed: false }
+            }
+        }
+
+        impl GameRules {
+            pub fn get(&self, name: &str) -> Option<GameRuleValue> {
+                match name {
+                    $($key => Some(GameRuleValue::Bool(self.$field)),)*
+                    $($name => Some(GameRuleValue::Int(self.$number)),)*
+                    _ => None,
+                }
+            }
+
+            pub fn set_bool(&mut self, name: &str, value: bool) -> bool {
+                match name {
+                    $($key => self.$field = value,)*
+                    _ => return false,
+                }
+                true
+            }
+
+            pub fn set_int(&mut self, name: &str, value: i32) -> bool {
+                if !(0..=max_value(name)).contains(&value) { return false; }
+                match name {
+                    $($name => self.$number = value,)*
+                    _ => return false,
+                }
+                true
+            }
+        }
+    };
 }
 
-impl Default for GameRules {
-    fn default() -> Self {
-        Self {
-            announce_advancements: true,
-            do_daylight_cycle: true,
-            do_fire_tick: true,
-            do_immediate_respawn: false,
-            do_limited_crafting: false,
-            do_mob_loot: true,
-            do_mob_spawning: true,
-            do_tile_drops: true,
-            do_weather_cycle: true,
-            drowning_damage: true,
-            fall_damage: true,
-            fire_damage: true,
-            freeze_damage: true,
-            keep_inventory: false,
-            mob_explosion_drop_decay: true,
-            tnt_explosion_drop_decay: false,
-            mob_griefing: true,
-            natural_regeneration: true,
-            pvp: true,
-            reduced_debug_info: false,
-            send_command_feedback: true,
-            show_death_messages: true,
-            max_command_chain_length: 65_536,
-            max_entity_cramming: 24,
-            players_sleeping_percentage: 100,
-            random_tick_speed: 3,
-            spawn_radius: 10,
-            failed: false,
-        }
+pub(crate) fn max_value(name: &str) -> i32 {
+    match name {
+        "spawnChunkRadius" => 32,
+        // Keep the fork's existing workload bounds.
+        "maxCommandChainLength" => 1_000_000,
+        "maxEntityCramming" | "playersSleepingPercentage" | "spawnRadius" => 1_000,
+        "randomTickSpeed" => 4_096,
+        _ => i32::MAX,
+    }
+}
+
+define_rules! {
+    bool {
+        "announceAdvancements" => announce_advancements = true,
+        "blockExplosionDropDecay" => block_explosion_drop_decay = true,
+        "commandBlockOutput" => command_block_output = true,
+        "disableElytraMovementCheck" => disable_elytra_movement_check = false,
+        "disablePlayerMovementCheck" => disable_player_movement_check = false,
+        "disableRaids" => disable_raids = false,
+        "doDaylightCycle" => do_daylight_cycle = true,
+        "doEntityDrops" => do_entity_drops = true,
+        "doFireTick" => do_fire_tick = true,
+        "doImmediateRespawn" => do_immediate_respawn = false,
+        "doInsomnia" => do_insomnia = true,
+        "doLimitedCrafting" => do_limited_crafting = false,
+        "doMobLoot" => do_mob_loot = true,
+        "doMobSpawning" => do_mob_spawning = true,
+        "doPatrolSpawning" => do_patrol_spawning = true,
+        "doTileDrops" => do_tile_drops = true,
+        "doTraderSpawning" => do_trader_spawning = true,
+        "doVinesSpread" => do_vines_spread = true,
+        "doWardenSpawning" => do_warden_spawning = true,
+        "doWeatherCycle" => do_weather_cycle = true,
+        "drowningDamage" => drowning_damage = true,
+        "enderPearlsVanishOnDeath" => ender_pearls_vanish_on_death = true,
+        "fallDamage" => fall_damage = true,
+        "fireDamage" => fire_damage = true,
+        "forgiveDeadPlayers" => forgive_dead_players = true,
+        "freezeDamage" => freeze_damage = true,
+        "globalSoundEvents" => global_sound_events = true,
+        "keepInventory" => keep_inventory = false,
+        "lavaSourceConversion" => lava_source_conversion = false,
+        "logAdminCommands" => log_admin_commands = true,
+        "mobExplosionDropDecay" => mob_explosion_drop_decay = true,
+        "mobGriefing" => mob_griefing = true,
+        "naturalRegeneration" => natural_regeneration = true,
+        "projectilesCanBreakBlocks" => projectiles_can_break_blocks = true,
+        "reducedDebugInfo" => reduced_debug_info = false,
+        "sendCommandFeedback" => send_command_feedback = true,
+        "showDeathMessages" => show_death_messages = true,
+        "spectatorsGenerateChunks" => spectators_generate_chunks = true,
+        "tntExplosionDropDecay" => tnt_explosion_drop_decay = false,
+        "universalAnger" => universal_anger = false,
+        "waterSourceConversion" => water_source_conversion = true,
+        "pvp" => pvp = true,
+    }
+    int {
+        "commandModificationBlockLimit" => command_modification_block_limit = 32768,
+        "maxCommandChainLength" => max_command_chain_length = 65536,
+        "maxCommandForkCount" => max_command_fork_count = 65536,
+        "maxEntityCramming" => max_entity_cramming = 24,
+        "playersNetherPortalCreativeDelay" => players_nether_portal_creative_delay = 0,
+        "playersNetherPortalDefaultDelay" => players_nether_portal_default_delay = 80,
+        "playersSleepingPercentage" => players_sleeping_percentage = 100,
+        "randomTickSpeed" => random_tick_speed = 3,
+        "snowAccumulationHeight" => snow_accumulation_height = 1,
+        "spawnChunkRadius" => spawn_chunk_radius = 2,
+        "spawnRadius" => spawn_radius = 10,
     }
 }
 
@@ -155,82 +176,5 @@ impl GameRules {
         fs::create_dir_all(world_path)?;
         let bytes = serde_json::to_vec(self)?;
         pumpkin_world::data::write_bytes_atomic(&path, &bytes)
-    }
-
-    #[must_use]
-    pub fn get(&self, name: &str) -> Option<GameRuleValue> {
-        match name {
-            "announceAdvancements" => Some(GameRuleValue::Bool(self.announce_advancements)),
-            "doDaylightCycle" => Some(GameRuleValue::Bool(self.do_daylight_cycle)),
-            "doFireTick" => Some(GameRuleValue::Bool(self.do_fire_tick)),
-            "doImmediateRespawn" => Some(GameRuleValue::Bool(self.do_immediate_respawn)),
-            "doLimitedCrafting" => Some(GameRuleValue::Bool(self.do_limited_crafting)),
-            "doMobLoot" => Some(GameRuleValue::Bool(self.do_mob_loot)),
-            "doMobSpawning" => Some(GameRuleValue::Bool(self.do_mob_spawning)),
-            "doTileDrops" => Some(GameRuleValue::Bool(self.do_tile_drops)),
-            "doWeatherCycle" => Some(GameRuleValue::Bool(self.do_weather_cycle)),
-            "drowningDamage" => Some(GameRuleValue::Bool(self.drowning_damage)),
-            "fallDamage" => Some(GameRuleValue::Bool(self.fall_damage)),
-            "fireDamage" => Some(GameRuleValue::Bool(self.fire_damage)),
-            "freezeDamage" => Some(GameRuleValue::Bool(self.freeze_damage)),
-            "keepInventory" => Some(GameRuleValue::Bool(self.keep_inventory)),
-            "mobExplosionDropDecay" => Some(GameRuleValue::Bool(self.mob_explosion_drop_decay)),
-            "tntExplosionDropDecay" => Some(GameRuleValue::Bool(self.tnt_explosion_drop_decay)),
-            "mobGriefing" => Some(GameRuleValue::Bool(self.mob_griefing)),
-            "naturalRegeneration" => Some(GameRuleValue::Bool(self.natural_regeneration)),
-            "pvp" => Some(GameRuleValue::Bool(self.pvp)),
-            "reducedDebugInfo" => Some(GameRuleValue::Bool(self.reduced_debug_info)),
-            "sendCommandFeedback" => Some(GameRuleValue::Bool(self.send_command_feedback)),
-            "showDeathMessages" => Some(GameRuleValue::Bool(self.show_death_messages)),
-            "maxCommandChainLength" => Some(GameRuleValue::Int(self.max_command_chain_length)),
-            "maxEntityCramming" => Some(GameRuleValue::Int(self.max_entity_cramming)),
-            "playersSleepingPercentage" => {
-                Some(GameRuleValue::Int(self.players_sleeping_percentage))
-            }
-            "randomTickSpeed" => Some(GameRuleValue::Int(self.random_tick_speed)),
-            "spawnRadius" => Some(GameRuleValue::Int(self.spawn_radius)),
-            _ => None,
-        }
-    }
-
-    pub fn set_bool(&mut self, name: &str, value: bool) -> bool {
-        match name {
-            "announceAdvancements" => self.announce_advancements = value,
-            "doDaylightCycle" => self.do_daylight_cycle = value,
-            "doFireTick" => self.do_fire_tick = value,
-            "doImmediateRespawn" => self.do_immediate_respawn = value,
-            "doLimitedCrafting" => self.do_limited_crafting = value,
-            "doMobLoot" => self.do_mob_loot = value,
-            "doMobSpawning" => self.do_mob_spawning = value,
-            "doTileDrops" => self.do_tile_drops = value,
-            "doWeatherCycle" => self.do_weather_cycle = value,
-            "drowningDamage" => self.drowning_damage = value,
-            "fallDamage" => self.fall_damage = value,
-            "fireDamage" => self.fire_damage = value,
-            "freezeDamage" => self.freeze_damage = value,
-            "keepInventory" => self.keep_inventory = value,
-            "mobExplosionDropDecay" => self.mob_explosion_drop_decay = value,
-            "tntExplosionDropDecay" => self.tnt_explosion_drop_decay = value,
-            "mobGriefing" => self.mob_griefing = value,
-            "naturalRegeneration" => self.natural_regeneration = value,
-            "pvp" => self.pvp = value,
-            "reducedDebugInfo" => self.reduced_debug_info = value,
-            "sendCommandFeedback" => self.send_command_feedback = value,
-            "showDeathMessages" => self.show_death_messages = value,
-            _ => return false,
-        }
-        true
-    }
-
-    pub fn set_int(&mut self, name: &str, value: i32) -> bool {
-        match name {
-            "maxCommandChainLength" => self.max_command_chain_length = value.clamp(0, 1_000_000),
-            "maxEntityCramming" => self.max_entity_cramming = value.clamp(0, 1_000),
-            "playersSleepingPercentage" => self.players_sleeping_percentage = value.clamp(0, 1_000),
-            "randomTickSpeed" => self.random_tick_speed = value.clamp(0, 4_096),
-            "spawnRadius" => self.spawn_radius = value.clamp(0, 1_000),
-            _ => return false,
-        }
-        true
     }
 }

@@ -1072,7 +1072,7 @@ impl Player {
         if amount == 0 || self.gamemode.load() == GameMode::Creative {
             return;
         }
-        let mut broke = false;
+        let mut broke = None;
         let sync_packet = {
             let mut inv = self.inventory.lock().await;
             let Ok(cell) = inv.get_slot(slot) else {
@@ -1131,8 +1131,8 @@ impl Player {
                 }
                 set_item_damage(stack, clamped);
             } else if next >= max {
+                broke = Some(i32::from(stack.item.id));
                 *cell = None;
-                broke = true;
             } else {
                 set_item_damage(stack, next);
             }
@@ -1146,7 +1146,9 @@ impl Player {
                 .enqueue_packet(&CSetContainerSlot::new(0, state_id, slot as i16, &data))
                 .await;
         }
-        if broke {
+        if let Some(id) = broke {
+            self.increment_stat(crate::net::progression::STAT_BROKEN, id, 1)
+                .await;
             self.world()
                 .await
                 .play_sound(

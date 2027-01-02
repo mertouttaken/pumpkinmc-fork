@@ -172,6 +172,7 @@ impl Server {
             first
                 .container_id
                 .fetch_max(restored.len() as u32, std::sync::atomic::Ordering::Relaxed);
+            other.gamerules = first.gamerules.clone();
             other.container_id = first.container_id.clone();
             other.open_containers = Arc::new(RwLock::new(
                 crate::world::ContainerRegistry::from_map(restored),

@@ -169,7 +169,7 @@ pub struct World {
     pub(crate) custom_spawn: crossbeam::atomic::AtomicCell<Option<(BlockPos, f32)>>,
     pub difficulty_locked: std::sync::atomic::AtomicBool,
     /// Per-world game rules persisted to `pumpkin-gamerules-v1.json`.
-    pub gamerules: std::sync::RwLock<gamerules::GameRules>,
+    pub gamerules: Arc<std::sync::RwLock<gamerules::GameRules>>,
     /// Analog output strength (`0..=15`) cached per redstone comparator position.
     pub comparator_outputs: std::sync::RwLock<HashMap<BlockPos, u8>>,
     /// Active configured beacons persisted to `pumpkin-beacons-v1.json`.
@@ -289,7 +289,7 @@ impl World {
             difficulty: std::sync::atomic::AtomicU8::new(saved_difficulty),
             custom_spawn: crossbeam::atomic::AtomicCell::new(custom_spawn),
             difficulty_locked: std::sync::atomic::AtomicBool::new(saved_difficulty_locked),
-            gamerules: std::sync::RwLock::new(rules),
+            gamerules: Arc::new(std::sync::RwLock::new(rules)),
             comparator_outputs: std::sync::RwLock::new(HashMap::new()),
             beacons: std::sync::RwLock::new(beacons),
             villager_trades: Mutex::new(villager_trades),
@@ -1682,6 +1682,14 @@ impl World {
 
         // Send the login packet for our new player
         let resuming = player.client.play_paused();
+        let (reduced_debug, respawn_screen, limited_recipes) = {
+            let rules = self.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            (
+                rules.reduced_debug_info,
+                !rules.do_immediate_respawn,
+                rules.do_limited_crafting,
+            )
+        };
         let login = CLogin::new(
             entity_id,
             base_config.hardcore,
@@ -1689,9 +1697,9 @@ impl World {
             base_config.max_players.into(),
             base_config.view_distance.get().into(), //  TODO: view distance
             base_config.simulation_distance.get().into(), // TODO: sim view dinstance
-            false,
-            true,
-            false,
+            reduced_debug,
+            respawn_screen,
+            limited_recipes,
             (self.dimension_type as u8).into(),
             self.dimension_type.name(),
             biome::hash_seed(self.level.seed.0 as i64), // seed
@@ -2043,6 +2051,29 @@ impl World {
                     entity.head_yaw.load(),
                     0.into(),
                     entity.velocity.load(),
+                ))
+                .await;
+            // Late viewers need the existing player's skin layers and dominant arm too.
+            let (skin, hand) = {
+                let config = existing_player.config.lock().await;
+                (config.skin_parts, config.main_hand as u8)
+            };
+            player
+                .client
+                .enqueue_packet(&pumpkin_protocol::client::play::CSetEntityMetadata::new(
+                    entity.entity_id.into(),
+                    vec![
+                        0,
+                        0,
+                        entity.visual_flags() as u8,
+                        17,
+                        0,
+                        skin,
+                        18,
+                        0,
+                        hand,
+                        255,
+                    ],
                 ))
                 .await;
         }

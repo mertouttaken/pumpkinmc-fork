@@ -98,30 +98,50 @@ impl CommandExecutor for SetBoolRuleExecutor {
             )));
         }
 
-        match self.0 {
-            "doDaylightCycle" => {
-                world.level_time.lock().await.send_time(&world).await;
+        for world in server.worlds.read().await.clone() {
+            match self.0 {
+                "reducedDebugInfo" => {
+                    let players = world
+                        .players
+                        .read()
+                        .await
+                        .values()
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    for player in players {
+                        player
+                            .client
+                            .enqueue_packet(&pumpkin_protocol::client::play::CEntityStatus::new(
+                                player.living_entity.entity.entity_id,
+                                if value { 22 } else { 23 },
+                            ))
+                            .await;
+                    }
+                }
+                "doDaylightCycle" => {
+                    world.level_time.lock().await.send_time(&world).await;
+                }
+                "doWeatherCycle" => {
+                    world.weather.lock().await.weather_cycle_enabled = value;
+                }
+                "doImmediateRespawn" => {
+                    world
+                        .broadcast_packet_all(&CGameEvent::new(
+                            GameEvent::EnabledRespawnScreen,
+                            if value { 1.0 } else { 0.0 },
+                        ))
+                        .await;
+                }
+                "doLimitedCrafting" => {
+                    world
+                        .broadcast_packet_all(&CGameEvent::new(
+                            GameEvent::LimitedCrafting,
+                            if value { 1.0 } else { 0.0 },
+                        ))
+                        .await;
+                }
+                _ => {}
             }
-            "doWeatherCycle" => {
-                world.weather.lock().await.weather_cycle_enabled = value;
-            }
-            "doImmediateRespawn" => {
-                world
-                    .broadcast_packet_all(&CGameEvent::new(
-                        GameEvent::EnabledRespawnScreen,
-                        if value { 1.0 } else { 0.0 },
-                    ))
-                    .await;
-            }
-            "doLimitedCrafting" => {
-                world
-                    .broadcast_packet_all(&CGameEvent::new(
-                        GameEvent::LimitedCrafting,
-                        if value { 1.0 } else { 0.0 },
-                    ))
-                    .await;
-            }
-            _ => {}
         }
 
         sender
@@ -171,8 +191,11 @@ impl CommandExecutor for SetIntRuleExecutor {
     }
 }
 
-fn int_value_consumer() -> BoundedNumArgumentConsumer<i32> {
-    BoundedNumArgumentConsumer::new().min(0).name(ARG_VALUE)
+fn int_value_consumer(rule: &str) -> BoundedNumArgumentConsumer<i32> {
+    BoundedNumArgumentConsumer::new()
+        .min(0)
+        .max(crate::world::gamerules::max_value(rule))
+        .name(ARG_VALUE)
 }
 
 pub fn init_command_tree() -> CommandTree {
@@ -185,11 +208,10 @@ pub fn init_command_tree() -> CommandTree {
         );
     }
     for &rule in INT_RULES {
-        tree = tree.then(
-            literal(rule)
-                .execute(QueryRuleExecutor(rule))
-                .then(argument(ARG_VALUE, int_value_consumer()).execute(SetIntRuleExecutor(rule))),
-        );
+        tree =
+            tree.then(literal(rule).execute(QueryRuleExecutor(rule)).then(
+                argument(ARG_VALUE, int_value_consumer(rule)).execute(SetIntRuleExecutor(rule)),
+            ));
     }
     tree
 }

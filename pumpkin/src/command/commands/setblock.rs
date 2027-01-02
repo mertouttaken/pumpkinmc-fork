@@ -35,46 +35,57 @@ impl CommandExecutor for Executor {
     async fn execute<'a>(
         &self,
         sender: &mut CommandSender,
-        _server: &crate::server::Server,
+        server: &crate::server::Server,
         args: &ConsumedArgs<'a>,
     ) -> Result<(), CommandError> {
         let block = BlockArgumentConsumer::find_arg(args, ARG_BLOCK)?;
         let block_state_id = block.default_state_id;
         let pos = BlockPosArgumentConsumer::find_arg(args, ARG_BLOCK_POS)?;
         let mode = self.0;
-        // TODO: allow console to use the command (seed sender.world)
-        let world = sender
-            .world()
+        let world = match sender.world().await {
+            Some(world) => world,
+            None => server
+                .worlds
+                .read()
+                .await
+                .first()
+                .cloned()
+                .ok_or(CommandError::InvalidRequirement)?,
+        };
+        if !world.valid_height(pos.0.y)
+            || !(-30_000_000..30_000_000).contains(&pos.0.x)
+            || !(-30_000_000..30_000_000).contains(&pos.0.z)
+        {
+            sender
+                .send_message(TextComponent::translate("argument.pos.outofworld", []))
+                .await;
+            return Ok(());
+        }
+        let old = world
+            .get_block_state(&pos)
             .await
-            .ok_or(CommandError::InvalidRequirement)?;
-
+            .map_err(|e| CommandError::OtherPumpkin(e.into()))?;
         let success = match mode {
-            Mode::Destroy => {
-                world
-                    .clone()
-                    .break_block(&pos, None, BlockFlags::SKIP_DROPS | BlockFlags::FORCE_STATE)
-                    .await;
-                world
-                    .set_block_state(&pos, block_state_id, BlockFlags::FORCE_STATE)
-                    .await;
-                true
-            }
-            Mode::Replace => {
-                world
-                    .set_block_state(&pos, block_state_id, BlockFlags::FORCE_STATE)
-                    .await;
-                true
-            }
-            Mode::Keep => match world.get_block_state(&pos).await {
-                Ok(old_state) if old_state.air => {
+            Mode::Keep if !old.air => false,
+            Mode::Destroy if !old.air => {
+                if world
+                    .break_if_unchanged(&pos, None, BlockFlags::NOTIFY_ALL, Some(old.id))
+                    .await
+                {
                     world
-                        .set_block_state(&pos, block_state_id, BlockFlags::FORCE_STATE)
+                        .set_block_state(&pos, block_state_id, BlockFlags::NOTIFY_ALL)
                         .await;
                     true
+                } else {
+                    false
                 }
-                Ok(_) => false,
-                Err(e) => return Err(CommandError::OtherPumpkin(e.into())),
-            },
+            }
+            _ => {
+                old.id != block_state_id
+                    && world
+                        .replace_block_state(&pos, old.id, block_state_id, BlockFlags::NOTIFY_ALL)
+                        .await
+            }
         };
 
         sender

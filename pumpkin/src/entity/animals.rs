@@ -532,7 +532,11 @@ impl Player {
             {
                 animal.gear[0] = Some(ItemStack { item_count: 1, ..s });
                 frame_item(e, &animal).await;
+            } else {
+                return;
             }
+            drop(animal);
+            world.update_comparators(&e.block_pos.load()).await;
             return;
         }
         if name == "wolf"
@@ -1043,7 +1047,11 @@ impl Player {
             return;
         }
         let w = self.world().await;
-        let creative = self.gamemode.load() == GameMode::Creative;
+        let drops = self.gamemode.load() != GameMode::Creative
+            && w.gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .do_entity_drops;
         if let Some(s) = a.gear[0].take() {
             a.rotation = 0;
             frame_item(e, &a).await;
@@ -1053,14 +1061,16 @@ impl Player {
                 pumpkin_protocol::codec::var_int::VarInt(0),
             )])
             .await;
-            if !creative {
+            drop(a);
+            w.update_comparators(&e.block_pos.load()).await;
+            if drops {
                 crate::block::drop_stack(&w, &e.block_pos.load(), s).await;
             }
             return;
         }
         m.living_entity.health.store(0.);
         e.remove().await;
-        if !creative && let Some(item) = Item::from_registry_key(e.entity_type.resource_name) {
+        if drops && let Some(item) = Item::from_registry_key(e.entity_type.resource_name) {
             crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, item)).await;
         }
     }

@@ -312,11 +312,42 @@ async fn get_input_strength(facing: HorizontalFacing, world: &World, pos: &Block
     } else if power < 15 && back_state.is_solid {
         // Vanilla rule: comparators read container/analog signal through a single solid block.
         let far_pos = back_pos.offset(back_dir.to_offset());
-        if let Ok((far_block, far_state)) = world.get_block_and_block_state(&far_pos).await
-            && let Some(analog) =
+        let mut signal =
+            if let Ok((far_block, far_state)) = world.get_block_and_block_state(&far_pos).await {
                 read_analog_signal(world, &far_pos, &far_block, far_state.id).await
+            } else {
+                None
+            };
+        // The frame faces away from the supporting block. Release the entity
+        // registry before reading the frame contents.
+        let frame = {
+            use pumpkin_data::entity::EntityType;
+            let entities = world.entities.read().await;
+            let mut frames = entities
+                .of_type(EntityType::ITEM_FRAME)
+                .chain(entities.of_type(EntityType::GLOW_ITEM_FRAME))
+                .filter(|entity| {
+                    let e = entity.get_entity();
+                    e.block_pos.load() == far_pos
+                        && e.spawn_data.load(std::sync::atomic::Ordering::Relaxed)
+                            == back_dir as i32
+                });
+            let first = frames.next().cloned();
+            if frames.next().is_none() { first } else { None }
+        };
+        if let Some(entity) = frame
+            && let Some(mob) = entity.mob()
         {
-            power = power.max(analog);
+            let data = mob.animal.lock().await;
+            let value = if data.gear[0].is_some() {
+                data.rotation.rem_euclid(8) as u8 + 1
+            } else {
+                0
+            };
+            signal = Some(value.max(signal.unwrap_or(0)));
+        }
+        if let Some(value) = signal {
+            power = value;
         }
     }
 

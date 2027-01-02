@@ -587,7 +587,50 @@ impl World {
                     let has_golem = golem_positions
                         .iter()
                         .any(|gp| gp.squared_distance_to_vec(vp) <= 576.0);
-                    if cluster >= 3 && !has_golem {
+                    if cluster < 3 || has_golem {
+                        continue;
+                    }
+                    // Small groups need a nearby threat. Calm groups need five villagers.
+                    let alarm = if cluster < 5 {
+                        let threats: Vec<_> = self
+                            .entities
+                            .read()
+                            .await
+                            .values()
+                            .filter_map(|entity| {
+                                let e = entity.get_entity();
+                                let range = match e.entity_type.resource_name {
+                                    "zombie" | "zombie_villager" | "drowned" | "husk" | "vex" => 8.,
+                                    "pillager" | "vindicator" | "evoker" | "ravager"
+                                    | "illusioner" => 12.,
+                                    _ => return None,
+                                };
+                                let pos = e.pos.load();
+                                (pos.squared_distance_to_vec(vp) <= range * range
+                                    && entity
+                                        .get_living_entity()
+                                        .is_some_and(|l| l.health.load() > 0.))
+                                .then_some(pos.add_raw(0., f64::from(e.standing_eye_height), 0.))
+                            })
+                            .collect();
+                        let mut seen = false;
+                        for target in threats {
+                            if crate::entity::ai::goal::target_goal::visible(
+                                self,
+                                vp.add_raw(0., 1.62, 0.),
+                                target,
+                            )
+                            .await
+                            {
+                                seen = true;
+                                break;
+                            }
+                        }
+                        seen
+                    } else {
+                        false
+                    };
+                    if cluster >= 5 || alarm {
                         // Vanilla 10-attempt scan inside a 17x13x17 box around the villager,
                         // supporting roofed and water-stream Skyblock iron farms without loading chunks.
                         let vy = vp.y.floor() as i32;

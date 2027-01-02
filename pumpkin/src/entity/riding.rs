@@ -767,12 +767,18 @@ impl MobEntity {
         }
         self.has_riders.store(false, Relaxed);
         r.sync(e).await;
-        if vehicle(n)
+        let drops = w
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .do_entity_drops;
+        if drops
+            && vehicle(n)
             && let Some(item) = Item::from_registry_key(n)
         {
             crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, item)).await;
         }
-        if drop_saddle {
+        if drops && drop_saddle {
             crate::block::drop_stack(&w, &e.block_pos.load(), ItemStack::new(1, Item::SADDLE))
                 .await;
         }

@@ -538,6 +538,8 @@ impl Player {
             && matches!(click.slot,container_click::Slot::Normal(i) if i==result)
         {
             let mut remainders = Vec::new();
+            let mut crafted = None;
+            let mut batches = 0;
             if matches!(
                 click.click_type,
                 ClickType::MouseClick(_) | ClickType::ShiftClick
@@ -548,6 +550,7 @@ impl Player {
                     OptionallyCombinedContainer::new(&mut inv, opened_container.as_deref_mut());
                 combined.craft();
                 if let Some(stack) = combined.crafted_item_slot().cloned() {
+                    crafted = Some((i32::from(stack.item.id), i32::from(stack.item_count)));
                     let map_extend = pumpkin_inventory::crafting::is_map_extending(&stack);
                     if shift {
                         // Each batch must fit in full before consuming its ingredients.
@@ -574,6 +577,7 @@ impl Player {
                                 &mut inv,
                                 opened_container.as_deref_mut(),
                             );
+                            batches += 1;
                             combined.recipe_used(&mut remainders);
                             combined.craft();
                             items = next;
@@ -619,6 +623,7 @@ impl Player {
                             }
                         };
                         if taken {
+                            batches += 1;
                             combined.recipe_used(&mut remainders);
                             combined.craft();
                         }
@@ -626,6 +631,12 @@ impl Player {
                 }
             }
             // The shift-click snapshot is committed and the inventory lock released.
+            if let Some((id, count)) = crafted
+                && batches > 0
+            {
+                self.increment_stat(super::progression::STAT_CRAFTED, id, count * batches)
+                    .await;
+            }
             for stack in remainders {
                 self.return_stack(stack).await;
             }

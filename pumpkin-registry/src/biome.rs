@@ -13,6 +13,11 @@ pub struct Biome {
 
 impl Biome {
     #[must_use]
+    pub fn snows(&self) -> bool {
+        self.has_precipitation && self.temperature < 0.15
+    }
+
+    #[must_use]
     pub fn rains(&self) -> bool {
         self.has_precipitation && self.temperature >= 0.15
     }

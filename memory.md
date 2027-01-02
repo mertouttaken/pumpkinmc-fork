@@ -4,7 +4,7 @@ Historical phase logs and earlier isolated test measurements are archived in [ph
 
 ## Active baseline & constraints
 
-- **Java 1.21.4 parity** — Follow the [40-phase acceptance plan](docs/vanilla-parity-1.21.4.md) and [V01–V20 source progress](docs/vanilla-progress-1.21.4.md). Record owner verification separately from source coverage. No overall percentage is established.
+- **Java 1.21.4 parity** — Follow the [40-phase acceptance plan](docs/vanilla-parity-1.21.4.md) and [V01–V40 source progress](docs/vanilla-progress-1.21.4.md). Record owner verification separately from source coverage. No overall percentage is established. Run the [static release report](tools/parity_report.py) with the [documented inputs](docs/vanilla-progress-1.21.4.md#release-review). Shared game rules use the Overworld values on startup.
 
 - **Initial spawn and generated rooms:** On first creation, select and checkpoint a safe surface before preloading the spawn area. Preserve operator anchors. Choose a flat 3×3 landing and send the first terrain chunk before initial teleport. Village lots use five regional material sets, guaranteed weaponsmith, library, temple, farm and animal pen plus seeded trade buildings. Generated loot uses chests and continues to recognize saved barrel markers.
 - **Use interactions:** Commit both door halves together and send the clicking player the final states before acknowledging use. Match food effects and probabilities against `assets/items.json` only after consumption succeeds.

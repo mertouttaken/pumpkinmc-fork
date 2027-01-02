@@ -144,6 +144,7 @@ pub struct Entity {
     pub fall_flying: AtomicBool,
     /// Indicates whether the entity is currently visually on fire
     pub on_fire: AtomicBool,
+    effect_flags: std::sync::atomic::AtomicI8,
     /// The entity's current velocity vector, aka knockback
     pub velocity: AtomicCell<Vector3<f64>>,
     /// Indicates whether the entity is on the ground (may not always be accurate).
@@ -209,6 +210,7 @@ impl Entity {
             sprinting: AtomicBool::new(false),
             fall_flying: AtomicBool::new(false),
             on_fire: AtomicBool::new(false),
+            effect_flags: std::sync::atomic::AtomicI8::new(0),
             yaw: AtomicCell::new(0.0),
             head_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
@@ -438,13 +440,22 @@ impl Entity {
         self.set_flag(Flag::OnFire, on_fire).await;
     }
 
-    async fn set_flag(&self, flag: Flag, value: bool) {
-        let index = flag as u8;
-        let mut b = i8::from(self.on_fire.load(Ordering::Relaxed))
+    pub(crate) fn visual_flags(&self) -> i8 {
+        self.effect_flags.load(Ordering::Relaxed)
+            | i8::from(self.on_fire.load(Ordering::Relaxed))
             | i8::from(self.sneaking.load(Ordering::Relaxed)) << 1
             | i8::from(self.sprinting.load(Ordering::Relaxed)) << 3
             | i8::from(self.item_traits.get().is_some_and(|d| d.glowing)) << 6
-            | i8::from(self.fall_flying.load(Ordering::Relaxed)) << 7;
+            | i8::from(self.fall_flying.load(Ordering::Relaxed)) << 7
+    }
+
+    pub(crate) fn invisible(&self) -> bool {
+        self.effect_flags.load(Ordering::Relaxed) & 0x20 != 0
+    }
+
+    async fn set_flag(&self, flag: Flag, value: bool) {
+        let index = flag as u8;
+        let mut b = self.visual_flags();
         if value {
             b |= 1 << index;
         } else {

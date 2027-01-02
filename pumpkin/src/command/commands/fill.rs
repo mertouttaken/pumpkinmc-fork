@@ -7,8 +7,8 @@ use crate::command::{CommandError, CommandExecutor, CommandSender};
 use crate::world::BlockFlags;
 
 use async_trait::async_trait;
+use pumpkin_data::block::Block;
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
 const NAMES: [&str; 1] = ["fill"];
@@ -36,13 +36,13 @@ enum Mode {
 
 struct Executor(Mode);
 
-#[expect(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 #[async_trait]
 impl CommandExecutor for Executor {
     async fn execute<'a>(
         &self,
         sender: &mut CommandSender,
-        _server: &crate::server::Server,
+        server: &crate::server::Server,
         args: &ConsumedArgs<'a>,
     ) -> Result<(), CommandError> {
         let block = BlockArgumentConsumer::find_arg(args, ARG_BLOCK)?;
@@ -59,131 +59,103 @@ impl CommandExecutor for Executor {
         let end_y = from.0.y.max(to.0.y);
         let end_z = from.0.z.max(to.0.z);
 
-        let world = sender
-            .world()
-            .await
-            .ok_or(CommandError::InvalidRequirement)?;
-        let mut placed_blocks = 0;
-
-        match mode {
-            Mode::Destroy => {
-                for x in start_x..=end_x {
-                    for y in start_y..=end_y {
-                        for z in start_z..=end_z {
-                            let block_position = BlockPos(Vector3 { x, y, z });
-                            world
-                                .break_block(
-                                    &block_position,
-                                    None,
-                                    BlockFlags::SKIP_DROPS | BlockFlags::FORCE_STATE,
-                                )
-                                .await;
-                            world
-                                .set_block_state(
-                                    &block_position,
-                                    block_state_id,
-                                    BlockFlags::FORCE_STATE,
-                                )
-                                .await;
-                            placed_blocks += 1;
-                        }
-                    }
-                }
-            }
-            Mode::Replace => {
-                for x in start_x..=end_x {
-                    for y in start_y..=end_y {
-                        for z in start_z..=end_z {
-                            let block_position = BlockPos(Vector3 { x, y, z });
-                            world
-                                .set_block_state(
-                                    &block_position,
-                                    block_state_id,
-                                    BlockFlags::FORCE_STATE,
-                                )
-                                .await;
-                            placed_blocks += 1;
-                        }
-                    }
-                }
-            }
-            Mode::Keep => {
-                for x in start_x..=end_x {
-                    for y in start_y..=end_y {
-                        for z in start_z..=end_z {
-                            let block_position = BlockPos(Vector3 { x, y, z });
-                            match world.get_block_state(&block_position).await {
-                                Ok(old_state) if old_state.air => {
-                                    world
-                                        .set_block_state(
-                                            &block_position,
-                                            block_state_id,
-                                            BlockFlags::FORCE_STATE,
-                                        )
-                                        .await;
-                                    placed_blocks += 1;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-            Mode::Hollow => {
-                for x in start_x..=end_x {
-                    for y in start_y..=end_y {
-                        for z in start_z..=end_z {
-                            let block_position = BlockPos(Vector3::new(x, y, z));
-                            let is_edge = x == start_x
-                                || x == end_x
-                                || y == start_y
-                                || y == end_y
-                                || z == start_z
-                                || z == end_z;
-                            if is_edge {
-                                world
-                                    .set_block_state(
-                                        &block_position,
-                                        block_state_id,
-                                        BlockFlags::FORCE_STATE,
-                                    )
-                                    .await;
-                            } else {
-                                world
-                                    .set_block_state(&block_position, 0, BlockFlags::FORCE_STATE)
-                                    .await;
-                            }
-                            placed_blocks += 1;
-                        }
-                    }
-                }
-            }
-            Mode::Outline => {
-                for x in start_x..=end_x {
-                    for y in start_y..=end_y {
-                        for z in start_z..=end_z {
-                            let block_position = BlockPos(Vector3::new(x, y, z));
-                            let is_edge = x == start_x
-                                || x == end_x
-                                || y == start_y
-                                || y == end_y
-                                || z == start_z
-                                || z == end_z;
-                            if is_edge {
-                                world
-                                    .set_block_state(
-                                        &block_position,
-                                        block_state_id,
-                                        BlockFlags::FORCE_STATE,
-                                    )
-                                    .await;
-                                placed_blocks += 1;
-                            }
-                        }
-                    }
-                }
-            }
+        let world = match sender.world().await {
+            Some(world) => world,
+            None => server
+                .worlds
+                .read()
+                .await
+                .first()
+                .cloned()
+                .ok_or(CommandError::InvalidRequirement)?,
         };
+        let volume = [(start_x, end_x), (start_y, end_y), (start_z, end_z)]
+            .into_iter()
+            .map(|(a, b)| u128::from(a.abs_diff(b)) + 1)
+            .product::<u128>();
+        let limit = world
+            .gamerules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .command_modification_block_limit
+            .max(0);
+        if volume > limit as u128 {
+            sender
+                .send_message(TextComponent::translate(
+                    "commands.fill.toobig",
+                    [
+                        TextComponent::text(limit.to_string()),
+                        TextComponent::text(volume.to_string()),
+                    ],
+                ))
+                .await;
+            return Ok(());
+        }
+        if !world.valid_height(start_y)
+            || !world.valid_height(end_y)
+            || start_x < -30_000_000
+            || end_x >= 30_000_000
+            || start_z < -30_000_000
+            || end_z >= 30_000_000
+        {
+            sender
+                .send_message(TextComponent::translate("argument.pos.outofworld", []))
+                .await;
+            return Ok(());
+        }
+        let mut placed_blocks = 0;
+        for x in start_x..=end_x {
+            for y in start_y..=end_y {
+                for z in start_z..=end_z {
+                    let edge = x == start_x
+                        || x == end_x
+                        || y == start_y
+                        || y == end_y
+                        || z == start_z
+                        || z == end_z;
+                    if !edge && matches!(mode, Mode::Outline) {
+                        continue;
+                    }
+                    let pos = BlockPos::new(x, y, z);
+                    let Ok(old) = world.get_block_state(&pos).await else {
+                        continue;
+                    };
+                    if matches!(mode, Mode::Keep) && !old.air {
+                        continue;
+                    }
+                    let target = if !edge && matches!(mode, Mode::Hollow) {
+                        Block::AIR.default_state_id
+                    } else {
+                        block_state_id
+                    };
+                    let destroyed = matches!(mode, Mode::Destroy)
+                        && !old.air
+                        && world
+                            .break_if_unchanged(&pos, None, BlockFlags::NOTIFY_ALL, Some(old.id))
+                            .await;
+                    if destroyed {
+                        world
+                            .set_block_state(&pos, target, BlockFlags::NOTIFY_ALL)
+                            .await;
+                        placed_blocks += 1;
+                    } else if !matches!(mode, Mode::Destroy) || old.air {
+                        if old.id != target
+                            && world
+                                .replace_block_state(&pos, old.id, target, BlockFlags::NOTIFY_ALL)
+                                .await
+                        {
+                            placed_blocks += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if placed_blocks == 0 {
+            sender
+                .send_message(TextComponent::translate("commands.fill.failed", []))
+                .await;
+            return Ok(());
+        }
 
         sender
             .send_message(TextComponent::translate(

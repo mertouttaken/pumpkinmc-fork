@@ -419,7 +419,9 @@ impl World {
                 height: kind.dimension[1],
             },
         );
-        if bounds.min.y < -64. || bounds.max.y > 320. {
+        if !self.valid_height(bounds.min.y.floor() as i32)
+            || !self.valid_height(bounds.max.y.ceil() as i32 - 1)
+        {
             return None;
         }
         let min_x = bounds.min.x.floor() as i32;
@@ -592,10 +594,11 @@ impl World {
                         }
                     }
                     MobSource::Spawner(at) if e.entity_type == kind => {
-                        let center = at.0.to_f64().add_raw(0.5, 0.5, 0.5);
-                        let d = e.pos.load().sub(&center);
-                        let r = f64::from(cfg.spawn_range) + 0.5;
-                        if d.x.abs() <= r && d.y.abs() <= r && d.z.abs() <= r {
+                        let r = f64::from(cfg.spawn_range);
+                        if BoundingBox::from_block_raw(&at)
+                            .expand(r, r, r)
+                            .intersects(&e.bounding_box.load())
+                        {
                             count += 1;
                             if count >= cfg.max_nearby_entities as usize {
                                 return false;
@@ -730,13 +733,21 @@ impl World {
         }
         // Snapshot live mob positions only for the species present in ready spawners.
         // Cross-species collision checks still inspect all live mobs in spawn_checked_mob.
-        let mut live_mobs: Vec<(EntityType, pumpkin_util::math::vector3::Vector3<f64>)> = {
+        let mut live_mobs: Vec<(
+            EntityType,
+            pumpkin_util::math::vector3::Vector3<f64>,
+            BoundingBox,
+        )> = {
             let entities = self.entities.read().await;
             let mut mobs = Vec::new();
             for &kind in &kinds {
                 for e in entities.of_type(kind) {
                     if live_mob(e.as_ref()) {
-                        mobs.push((kind, e.get_entity().pos.load()));
+                        mobs.push((
+                            kind,
+                            e.get_entity().pos.load(),
+                            e.get_entity().bounding_box.load(),
+                        ));
                     }
                 }
             }
@@ -753,17 +764,12 @@ impl World {
             {
                 continue;
             }
-            let center = pos.0.to_f64().add_raw(0.5, 0.5, 0.5);
-            let extent = f64::from(cfg.spawn_range) + 0.5;
+            let r = f64::from(cfg.spawn_range);
+            let area = BoundingBox::from_block_raw(&pos).expand(r, r, r);
             let near: Vec<_> = live_mobs
                 .iter()
-                .filter(|(t, v)| {
-                    *t == kind
-                        && (v.x - center.x).abs() <= extent
-                        && (v.z - center.z).abs() <= extent
-                        && (v.y - center.y).abs() <= extent
-                })
-                .map(|(_, v)| *v)
+                .filter(|(t, _, bounds)| *t == kind && area.intersects(bounds))
+                .map(|(_, v, _)| *v)
                 .collect();
             let mut count = near.len();
             let mut occupied = near;
@@ -834,7 +840,19 @@ impl World {
                     // A full chunk must not suppress attempts across the boundary.
                     continue;
                 }
-                live_mobs.push((kind, point));
+                live_mobs.push((
+                    kind,
+                    point,
+                    BoundingBox::new_from_pos(
+                        point.x,
+                        point.y,
+                        point.z,
+                        &EntityDimensions {
+                            width: kind.dimension[0],
+                            height: kind.dimension[1],
+                        },
+                    ),
+                ));
                 occupied.push(point);
                 count += 1;
                 spawned = true;

@@ -402,6 +402,7 @@ impl EntityBase for ItemEntity {
                                 }
                             }
                         } else if let Some(vid) = view_id {
+                            world.update_comparators(&p).await;
                             for id in players {
                                 if let Some(player) = world.get_player_by_id(id).await
                                     && player.open_container.load() == Some(vid)
@@ -539,6 +540,13 @@ impl EntityBase for ItemEntity {
             };
 
             if total_pick_up > 0 {
+                player
+                    .increment_stat(
+                        crate::net::progression::STAT_PICKED_UP,
+                        i32::from(self.item.id),
+                        total_pick_up as i32,
+                    )
+                    .await;
                 player
                     .client
                     .enqueue_packet(&CTakeItemEntity::new(

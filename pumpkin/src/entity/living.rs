@@ -292,10 +292,37 @@ impl LivingEntity {
             self.health_bonus
                 .store(4. * (1. + f32::from(effect.amplifier)));
         }
+        let visual = matches!(
+            effect.r#type,
+            EffectType::Invisibility | EffectType::Glowing
+        );
         effects.insert(effect.r#type, effect);
         self.has_effects
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        drop(effects);
+        if visual {
+            self.sync_effect_flags().await;
+        }
         true
+    }
+
+    pub(crate) async fn sync_effect_flags(&self) {
+        use pumpkin_protocol::client::play::{MetaDataType, Metadata};
+        use std::sync::atomic::Ordering::Relaxed;
+        let effects = self.active_effects.lock().await;
+        let flags = i8::from(effects.contains_key(&EffectType::Invisibility)) << 5
+            | i8::from(effects.contains_key(&EffectType::Glowing)) << 6;
+        let old = self.entity.effect_flags.swap(flags, Relaxed);
+        drop(effects);
+        if flags != old {
+            self.entity
+                .send_meta_data(&[Metadata::new(
+                    0,
+                    MetaDataType::Byte,
+                    self.entity.visual_flags(),
+                )])
+                .await;
+        }
     }
 
     pub async fn has_effect(&self, effect: EffectType) -> bool {

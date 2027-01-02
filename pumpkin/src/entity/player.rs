@@ -2036,7 +2036,15 @@ impl Player {
                 })
                 .await
             {
+                let item_id = i32::from(item_stack.item.id);
                 inv.decrease_current_stack(drop_amount);
+                drop(inv);
+                self.increment_stat(
+                    crate::net::progression::STAT_DROPPED,
+                    item_id,
+                    i32::from(drop_amount),
+                )
+                .await;
             } else {
                 drop(inv);
                 self.send_inventory().await;

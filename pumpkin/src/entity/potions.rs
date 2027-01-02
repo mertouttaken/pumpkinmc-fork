@@ -279,6 +279,9 @@ fn effects(stack: &ItemStack) -> Vec<(E, i32, u8)> {
 
 impl Player {
     pub(crate) async fn remove_visual(&self, kind: E) {
+        if matches!(kind, E::Invisibility | E::Glowing) {
+            self.living_entity.sync_effect_flags().await;
+        }
         if kind == E::HealthBoost {
             self.sync_player_attributes().await;
             let cap = self.max_health();

@@ -1,4 +1,4 @@
-# Java 1.21.4 compatibility work through V20
+# Java 1.21.4 compatibility work through V40
 
 Protocol 769, data version 4189. All acceptance gates remain open. Use the [scope](vanilla-parity-1.21.4.md) and [evidence ledger](vanilla-evidence-1.21.4.csv) for sign-off. The rows below describe source changes and the next unresolved checks. Keep independent gameplay evidence on the revision that produced it.
 
@@ -19,7 +19,7 @@ The [summary](vanilla-catalog-1.21.4.csv) counts 38,041 rows across base, option
 - All 65 local biome payloads match a subset of the corresponding definitions. Generation and spawning need independent coverage.
 - Unmapped means the tool lacks a direct comparison. Unverified identifiers come from fork data alone. Neither status establishes a behavior gap or a pass.
 
-## Changes and outstanding work
+## V01–V20 changes and outstanding work
 
 | Phase | Implemented in this pass | Still required for acceptance |
 | --- | --- | --- |
@@ -43,6 +43,73 @@ The [summary](vanilla-catalog-1.21.4.csv) counts 38,041 rows across base, option
 | V18 | Saved four-crystal ritual, interruption handling and first-egg guard | Full fight phases, tower rebuilding, gateway order, XP and resume comparisons |
 | V19 | Participant scaling, mid-round ominous conversion and participant rewards | All trial configurations, cooldowns, vaults, archaeology and reconnect cases |
 | V20 | Seeded local rolls and bounded weighted container table overrides | Resolve remaining 222 unmapped base tables, nested calls, contexts, components, random sequences and deferred opening |
+
+## V21–V40 changes and outstanding work
+
+These entries describe a partial implementation. All phase gates still require the comparisons in the [plan](vanilla-parity-1.21.4.md). The additional scenarios in the [ledger](vanilla-evidence-1.21.4.csv) have no gameplay results yet.
+
+| Phase | Changes | Open work |
+| --- | --- | --- |
+| V21 | Effect flags survive movement updates and are sent to late viewers | Per-species metadata, passenger and removal ordering, tracker churn |
+| V22 | Spawner counts use intersecting live entity bounds. Spawn checks use dimension limits | Natural pack distribution, local caps, special spawns and reinforcements |
+| V23 | New target acquisition accounts for sneaking and invisibility with armor. Retaliation and Warden detection take separate paths | Individual senses, memory, navigation and species exceptions |
+| V24 | Three or four villagers need a visible threat for a golem attempt. Calm clusters require five | Sleep history, per-villager eligibility, cooldowns, POI lifecycle, trades and raids |
+| V25 | Relative movement uses quantized endpoints. Oversized deltas use position sync | Vehicle, elytra, swimming, collision and correction traces |
+| V26 | Invisibility and glowing flags track effect changes and expiration separately from fire and posture | Full effect stacking, combat sequences, exhaustion and damage attribution |
+| V27 | Pearl owner death and decorated pot hits consult game rules. Frame and vehicle drops respect entity drops | Impact ordering, disconnected owners, all components and deferred use actions |
+| V28 | Successful recipe batches and normal craft outputs contribute to statistics | Recipe book, all special outputs, menu rollback and every enchantment provider |
+| V29 | Fill and setblock use dimension bounds, state comparisons and neighbor notifications. Destroy permits normal drops | Full property syntax, support and shape coverage, multi-block and block entity replacements |
+| V30 | Hopper item pickup now triggers comparator updates after releasing menu locks | All container types, lock contention, cart interactions and save/reload |
+| V31 | Comparators read oriented normal and glow frames through support blocks and refresh on rotation or removal | Analog edge cases, scheduled tick ordering, pistons, observers and quasi-connectivity |
+| V32 | Snow accumulation samples watched cold columns with light and layer checks. Water and lava conversion use game rules | Altitude and regional temperature, ice formation, support exceptions, fire and vine spread |
+| V33 | Client settings use checked view distance conversion. Login uses current debug, recipe and respawn preferences | Pack negotiation, reconnect, transfer and authentication comparisons |
+| V34 | Position synchronization fallback and packet source index | Validate fields, legal states, ordering and side effects for every packet |
+| V35 | Existing player appearance and handedness are sent to joining viewers. Debug state updates across dimensions | Team visibility, signed chat, filtering, scoreboard and TAB behavior |
+| V36 | Console edits, edit volume checks and localized no-change feedback | Execute chains, result storage, selectors, macros, scheduling and permission checks |
+| V37 | Counters for pickup, held drops, consumption, durability break, craft output and credited mob kills | Other interaction paths, triggers, criteria, rewards, maps, books and history |
+| V38 | One typed declaration covers all 52 catalog rule names and defaults plus the existing pvp extension. Dimensions share the Overworld rules | Connect remaining settings to behavior, compare startup and operator controls |
+| V39 | Twenty new comparison scenarios in the ledger, including shared inventory recovery | Run on separate fresh and imported copies with owner approval. Preserve original saves |
+| V40 | Report reconciles catalog rows, scenario IDs, evidence state, source revision and release hash | Independent review, reproducibility, verified gameplay evidence and resolution of every discrepancy |
+
+### Operator notes
+
+- The Overworld rule file is authoritative on startup. After saving, dimension rule files can reflect those shared values. Back up earlier per-dimension overrides before running this revision.
+- The game rule scan compares names and defaults against the fork catalog. It found no direct Rust field reference outside the rule module for the following keys. Treat each as unresolved. A reference alone also cannot establish correct behavior.
+
+- `announceAdvancements`
+- `blockExplosionDropDecay`
+- `commandBlockOutput`
+- `disableElytraMovementCheck`
+- `disablePlayerMovementCheck`
+- `disableRaids`
+- `doInsomnia`
+- `doPatrolSpawning`
+- `doTraderSpawning`
+- `doVinesSpread`
+- `doWardenSpawning`
+- `forgiveDeadPlayers`
+- `globalSoundEvents`
+- `logAdminCommands`
+- `maxCommandChainLength`
+- `maxCommandForkCount`
+- `maxEntityCramming`
+- `sendCommandFeedback`
+- `spawnChunkRadius`
+- `spawnRadius`
+- `spectatorsGenerateChunks`
+- `universalAnger`
+
+### Release review
+
+From the source root, regenerate the inventory above and supply a binary built from the intended revision. Keep the report outside the Git checkout.
+
+```powershell
+python tools/parity_report.py --inventory ../build/parity-1.21.4.csv --binary target/release/pumpkin.exe --jar "$env:APPDATA\.minecraft\versions\1.21.4\1.21.4.jar" > ../build/coverage-1.21.4.json
+```
+
+Use repeated `--evidence <file.csv>` arguments for additional inventory case evidence with the same columns as the ledger. Edit existing summary cases in the ledger directly. Duplicate case IDs are rejected. Only a clean matching revision with the required owner fields can retain an accepted state. The script cannot authenticate an observation or prove that the provided binary came from that checkout.
+
+The packet index lists source candidates for the 234 entries in the fork catalog. A candidate can be a direct packet ID, a constructor, an alias or a helper call. Confirm the call path manually. The scanner cannot verify semantics, compile-time paths, registry order or wire formats. No case receives a pass from a static scan.
 
 ## Review order
 

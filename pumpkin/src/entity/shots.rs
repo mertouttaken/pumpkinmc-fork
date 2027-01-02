@@ -713,7 +713,15 @@ impl EntityBase for Shot {
         } else {
             age > 160
         };
-        if expired {
+        let dead_owner = self.entity.entity_type == EntityType::ENDER_PEARL
+            && w.gamerules
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .ender_pearls_vanish_on_death
+            && w.get_player_by_id(self.owner)
+                .await
+                .is_some_and(|p| p.living_entity.health.load() <= 0.0);
+        if expired || dead_owner {
             self.despawn(&w).await;
             return;
         }
@@ -779,11 +787,10 @@ impl EntityBase for Shot {
             if !state.collision_shapes.is_empty() {
                 if pumpkin_data::block::Block::from_state_id(state.id)
                     .is_some_and(|b| b.name == "decorated_pot")
-                    && (player_owned
-                        || w.gamerules
-                            .read()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .mob_griefing)
+                    && {
+                        let rules = w.gamerules.read().unwrap_or_else(|e| e.into_inner());
+                        rules.projectiles_can_break_blocks && (player_owned || rules.mob_griefing)
+                    }
                 {
                     w.break_if_unchanged(
                         &BlockPos::floored(next.x, next.y, next.z),

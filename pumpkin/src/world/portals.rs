@@ -462,9 +462,20 @@ impl World {
         if ticks < 0 {
             return;
         }
-        if nether && player.gamemode.load() != GameMode::Creative && ticks < 79 {
-            player.portal_ticks.store(ticks + 1, Relaxed);
-            return;
+        if nether {
+            let rules = self.gamerules.read().unwrap_or_else(|e| e.into_inner());
+            let delay = if matches!(
+                player.gamemode.load(),
+                GameMode::Creative | GameMode::Spectator
+            ) {
+                rules.players_nether_portal_creative_delay
+            } else {
+                rules.players_nether_portal_default_delay
+            };
+            if ticks < delay.saturating_sub(1) {
+                player.portal_ticks.store(ticks + 1, Relaxed);
+                return;
+            }
         }
         player.portal_ticks.store(-20, Relaxed);
         let target = match (self.dimension_type, nether) {

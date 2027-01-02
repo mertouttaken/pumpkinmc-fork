@@ -244,6 +244,25 @@ impl EntityBase for MobEntity {
                         })
                         .collect()
                 };
+                if living.player_hit_ticks.load(Relaxed) > 0
+                    && let Some(id) = living.last_player_hit.load()
+                    && let Some(player) = living
+                        .entity
+                        .world
+                        .read()
+                        .await
+                        .clone()
+                        .get_player_by_id(id)
+                        .await
+                {
+                    player
+                        .increment_stat(
+                            crate::net::progression::STAT_KILLED,
+                            i32::from(living.entity.entity_type.id),
+                            1,
+                        )
+                        .await;
+                }
                 drops::spawn(
                     &living.entity,
                     living.player_hit_ticks.load(Relaxed) > 0,
@@ -259,6 +278,7 @@ impl EntityBase for MobEntity {
         }
         if living.has_effects.load(Relaxed) {
             let mut effects = living.active_effects.lock().await;
+            let previous_count = effects.len();
             let mut change = 0.;
             let tick = self.effect_ticks.fetch_add(1, Relaxed).wrapping_add(1);
             effects.retain(|kind, e| {
@@ -288,7 +308,11 @@ impl EntityBase for MobEntity {
                 living.health_bonus.store(0.);
             }
             living.has_effects.store(!effects.is_empty(), Relaxed);
+            let expired = previous_count != effects.len();
             drop(effects);
+            if expired {
+                living.sync_effect_flags().await;
+            }
             if lost_boost {
                 living.sync_max_health().await;
             }

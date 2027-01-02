@@ -48,13 +48,16 @@ impl Client {
                 .await;
             return;
         }
-        if client_information.view_distance <= 0 {
+        let Some(view_distance) = u8::try_from(client_information.view_distance)
+            .ok()
+            .and_then(NonZeroU8::new)
+        else {
             self.kick(TextComponent::text(
                 "Cannot have zero or negative view distance!",
             ))
             .await;
             return;
-        }
+        };
 
         if let (Ok(main_hand), Ok(chat_mode)) = (
             Hand::try_from(client_information.main_hand.0),
@@ -62,9 +65,7 @@ impl Client {
         ) {
             *self.config.lock().await = Some(PlayerConfig {
                 locale: client_information.locale,
-                view_distance: unsafe {
-                    NonZeroU8::new_unchecked(client_information.view_distance as u8)
-                },
+                view_distance,
                 chat_mode,
                 chat_colors: client_information.chat_colors,
                 skin_parts: client_information.skin_parts,

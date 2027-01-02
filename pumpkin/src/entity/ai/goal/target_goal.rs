@@ -516,14 +516,35 @@ impl Goal for TargetGoal {
                 .into_iter()
                 .collect()
         } else {
-            let mut list: Vec<_> = nearby_players
-                .into_iter()
-                .filter(|p| eligible(p))
-                .map(|p| {
-                    let at = p.position();
-                    (pos.squared_distance_to_vec(at), at, p)
-                })
-                .collect();
+            let mut list = Vec::new();
+            for p in nearby_players.into_iter().filter(|p| eligible(p)) {
+                let at = p.position();
+                let distance = pos.squared_distance_to_vec(at);
+                let retaliating = mob.living_entity.player_hit_ticks.load(Relaxed) > 0
+                    && mob.living_entity.last_player_hit.load() == Some(p.entity_id());
+                if name != "warden" && !retaliating {
+                    let entity = p.get_entity();
+                    let mut range = self.range;
+                    if entity.sneaking.load(Relaxed) {
+                        range *= 0.8;
+                    }
+                    if entity.invisible() {
+                        let armor = p
+                            .inventory
+                            .lock()
+                            .await
+                            .armor_slots()
+                            .iter()
+                            .filter(|item| item.is_some())
+                            .count();
+                        range *= 0.7 * (armor as f64 / 4.0).max(0.1);
+                    }
+                    if distance > range.max(2.).powi(2) {
+                        continue;
+                    }
+                }
+                list.push((distance, at, p));
+            }
             list.sort_by(|a, b| a.0.total_cmp(&b.0));
             list
         };
