@@ -97,7 +97,7 @@ fn active_player(p: &Player) -> bool {
         && p.living_entity.health.load() > 0.
 }
 
-fn hostile(name: &str) -> bool {
+pub(crate) fn hostile(name: &str) -> bool {
     TargetGoal::range_for(name).is_some()
         || matches!(
             name,
@@ -499,11 +499,22 @@ impl World {
         point: Vector3<f64>,
         source: MobSource,
     ) -> bool {
+        self.spawn_checked_member(kind, point, source)
+            .await
+            .is_some()
+    }
+
+    pub(crate) async fn spawn_checked_member(
+        self: &Arc<Self>,
+        kind: EntityType,
+        point: Vector3<f64>,
+        source: MobSource,
+    ) -> Option<(uuid::Uuid, f32)> {
         if hostile(kind.resource_name) && self.current_difficulty() == Difficulty::Peaceful {
-            return false;
+            return None;
         }
         if matches!(source, MobSource::Natural { limit: 0, .. }) {
-            return false;
+            return None;
         }
         let allow_water = (matches!(source, MobSource::Structure)
             && matches!(
@@ -520,12 +531,12 @@ impl World {
                     }
             );
         let Some(bounds) = self.spawn_space(kind, point, allow_water).await else {
-            return false;
+            return None;
         };
         let cfg = &pumpkin_config::advanced_config().spawner;
         let candidate = mob::from_type(kind, point, self).await;
         let Some(m) = candidate.mob() else {
-            return false;
+            return None;
         };
         let spawner = if let MobSource::Spawner(at) = source {
             if !crate::entity::ai::path::loaded_state(self, at)
@@ -533,7 +544,7 @@ impl World {
                 .and_then(pumpkin_data::block::Block::from_state_id)
                 .is_some_and(|b| b.name == "spawner")
             {
-                return false;
+                return None;
             }
             m.from_spawner
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -548,7 +559,7 @@ impl World {
                 .clone()
                 .any(|p| bounds.intersects(&p.get_entity().bounding_box.load()))
             {
-                return false;
+                return None;
             }
             if let Some(center) = spawner
                 && !active.clone().any(|p| {
@@ -556,7 +567,7 @@ impl World {
                         < f64::from(cfg.required_player_range).powi(2)
                 })
             {
-                return false;
+                return None;
             }
             if matches!(source, MobSource::Natural { .. })
                 && (active
@@ -564,7 +575,7 @@ impl World {
                     .any(|p| p.position().squared_distance_to_vec(point) < 576.)
                     || !active.any(|p| p.position().squared_distance_to_vec(point) <= 16384.))
             {
-                return false;
+                return None;
             }
         }
         {
@@ -573,14 +584,14 @@ impl World {
             if entities.contains_key(&candidate.get_entity().entity_uuid)
                 || !Self::can_admit(&entities, candidate.as_ref(), None)
             {
-                return false;
+                return None;
             }
             let mut count = 0usize;
             let mut villagers = 0usize;
             for other in entities.values().filter(|o| live_mob(o.as_ref())) {
                 let e = other.get_entity();
                 if bounds.intersects(&e.bounding_box.load()) {
-                    return false;
+                    return None;
                 }
                 match source {
                     MobSource::Natural { category, limit }
@@ -588,7 +599,7 @@ impl World {
                     {
                         count += 1;
                         if count >= limit {
-                            return false;
+                            return None;
                         }
                     }
                     MobSource::Spawner(at) if e.entity_type == kind => {
@@ -599,7 +610,7 @@ impl World {
                         {
                             count += 1;
                             if count >= cfg.max_nearby_entities as usize {
-                                return false;
+                                return None;
                             }
                         }
                     }
@@ -613,24 +624,24 @@ impl World {
                         if e.entity_type == EntityType::IRON_GOLEM
                             && e.pos.load().squared_distance_to_vec(center) <= 576. =>
                     {
-                        return false;
+                        return None;
                     }
                     _ => {}
                 }
             }
             if matches!(source, MobSource::Village(_)) && villagers < 3 {
-                return false;
+                return None;
             }
             if let MobSource::Spawner(at) = source {
                 let Ok(all) = self.spawners.try_lock() else {
-                    return false;
+                    return None;
                 };
                 if cfg.max_nearby_entities == 0
                     || !all
                         .get(&at)
                         .is_some_and(|s| s.kind == kind.resource_name && s.delay == 0)
                 {
-                    return false;
+                    return None;
                 }
                 entities.insert(candidate.get_entity().entity_uuid, candidate.clone());
             } else {
@@ -638,7 +649,12 @@ impl World {
             }
         }
         self.publish_spawn(candidate.as_ref()).await;
-        true
+        Some((
+            candidate.get_entity().entity_uuid,
+            candidate
+                .get_living_entity()
+                .map_or(0., |l| l.health.load()),
+        ))
     }
 
     pub async fn configure_spawner(&self, p: BlockPos, t: EntityType) {

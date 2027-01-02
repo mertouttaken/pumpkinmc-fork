@@ -896,6 +896,10 @@ impl Player {
             && self.has_active_shield().await
         {
             self.damage_held_shield(amount).await;
+            if damage_type == DamageType::ARROW {
+                self.grant_advancement("minecraft:story/deflect_arrow", "blocked")
+                    .await;
+            }
             let world = self.world().await;
             world
                 .play_sound(

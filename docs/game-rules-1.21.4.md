@@ -12,12 +12,12 @@ Command block execution is disabled by default. To opt in on a trusted world, se
 
 | Phase | Rule | Catalog default | Current behavior |
 | --- | --- | --- | --- |
-| V37 | `announceAdvancements` | `true` | Five story inventory milestones announce first grants to players in the same world. |
+| V37 | `announceAdvancements` | `true` | First grants for story and adventure tasks, goals and challenges can announce to players in the current world. Root unlocks are quiet. |
 | V20 | `blockExplosionDropDecay` | `true` | Block explosions use an independent drop decay choice. Beds outside the Overworld and charged anchors outside the Nether can now explode. |
 | V36 | `commandBlockOutput` | `true` | Command block feedback is routed to local operators when enabled. |
 | V25 | `disableElytraMovementCheck` | `false` | Gliding uses its own displacement allowance and check override. |
 | V25 | `disablePlayerMovementCheck` | `false` | The movement speed correction uses tick origin and velocity. |
-| V24 | `disableRaids` | `false` | A village encounter converts Bad Omen, waits for Raid Omen, then schedules difficulty-dependent waves. Disabling clears the pending encounter. |
+| V24 | `disableRaids` | `false` | A village encounter converts Bad Omen, waits for Raid Omen, then schedules difficulty-dependent waves. The raid bar tracks the admitted wave members. Disabling clears the encounter and removes its bar. |
 | V22 | `doInsomnia` | `true` | Rest time persists on the player. Night and storm attempts can create phantoms above exposed players. Sleep and death clear the counter. |
 | V22 | `doPatrolSpawning` | `true` | Overworld patrol attempts check day, nearby villagers and difficulty. |
 | V22 | `doTraderSpawning` | `true` | A separate Overworld timer and escalating chance gate trader attempts. |
@@ -37,8 +37,15 @@ Command block execution is disabled by default. To opt in on a trusted world, se
 
 ## Limits that affect existing worlds
 
-- Village detection currently uses nearby villagers. Waves, the trader schedule, patrol schedule and shrieker warnings are transient. Raid bars, rewards, patrol leaders, trader caravans and all vibration paths need further work.
+- Village detection currently uses nearby villagers. Waves, the trader schedule, patrol schedule and shrieker warnings are transient. Only one raid can run at a time. Raid captains, mounts, variable wave additions, village POIs, gifts, patrol leaders, trader caravans and indirect vibrations require further work. A wave requires observed deaths for all admitted members. Unloaded entities cannot trigger victory. A permanently removed member without a death event can stall a wave until the encounter times out.
 - A Nether anchor consumes a charge only after a supported landing is found. Invalid anchors fall back to the Overworld. Older player files without an anchor marker keep their existing bed or forced spawn. Compare landing safety and remaining charges on copies of both dimensions.
 - The spawn cache holds the inner square, with side length `2 * radius - 1` for positive values. Large radii increase startup work. Spectator filtering currently distinguishes loaded chunks from the rest. Loading previously saved terrain without generating new chunks still needs a separate path.
 - Movement checks use a per-tick displacement budget. Neither movement rule disables malformed-packet checks. Full movement physics, entity eligibility for crowding, neutral anger memory and cross-dimension feedback need reference comparisons.
 - The [V01–V40 roadmap](vanilla-parity-1.21.4.md) remains open. Review at least one enabled, disabled and boundary case before assigning any behavioral status.
+
+## Raid and advancement follow-up
+
+- A live wave counts admitted entity UUIDs only. The bar uses their remaining health and the countdown between groups. Unrelated witches do not delay completion. Raid activity is transient and is not reconstructed from disk.
+- An online participant with a credited raid kill can receive Hero of the Village on victory. Trade menus and server-side validation both recalculate the first ingredient discount. The first hero advancement awards 100 XP. The hero effect and the one-time advancement have separate lifetimes.
+- The story tree now has a root and fifteen tasks. The root checks for a crafting table. Existing saves keep their previously granted root. Inventory checks include armor and offhand and run periodically, so short-lived items may be missed. Dimension checks observe current location. The stronghold check uses the fork's generated site bounds and may differ from actual occupied pieces, especially in imported worlds.
+- The adventure tree currently has three entries. Kill credit supplies the root and the hostile kill task, and a raid victory supplies the hero challenge. The full advancement catalog, custom predicates, all death paths and cross-world announcements remain open.

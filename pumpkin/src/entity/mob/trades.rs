@@ -473,8 +473,12 @@ pub(crate) struct Trade {
 }
 
 impl Trade {
-    pub fn price_for(&mut self, reputation: i16) {
+    pub fn price_for(&mut self, reputation: i16, hero: Option<u8>) {
         self.special_price = -((f32::from(reputation) * self.multiplier).floor() as i32);
+        if let Some(level) = hero {
+            let discount = i32::from(self.base) * (30 + 5 * i32::from(level)) / 100;
+            self.special_price -= discount.max(1);
+        }
         let extra =
             (f32::from(self.base) * self.demand.max(0) as f32 * self.multiplier).floor() as i32;
         let price = i32::from(self.base)
@@ -587,7 +591,7 @@ fn make(row: &Row, seed: u64, demand: i32) -> Option<Trade> {
         demand,
         multiplier,
     };
-    trade.price_for(0);
+    trade.price_for(0, None);
     Some(trade)
 }
 

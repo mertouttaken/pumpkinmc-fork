@@ -30,7 +30,7 @@ pub const CUSTOM_STAT_PLAY_TIME: i32 = 1;
 pub const CUSTOM_STAT_DEATHS: i32 = 28;
 
 const ROOT_ADVANCEMENT_ID: &str = "minecraft:story/root";
-const ROOT_CRITERION: &str = "join";
+const ROOT_CRITERION: &str = "crafting_table";
 
 fn now_millis() -> i64 {
     SystemTime::now()
@@ -69,27 +69,102 @@ fn default_advancements() -> Vec<AdvancementHolder> {
                     [],
                 ),
                 icon_item_id: i32::from(icon.id),
-                frame_type: VarInt(0),
+                frame_type: VarInt(
+                    i32::from(matches!(key, "enter_the_end" | "cure_zombie_villager")) * 2,
+                ),
                 background_texture: None,
                 show_toast: true,
                 hidden: false,
                 x,
                 y,
             }),
-            requirements: vec![vec!["inventory".to_owned()]],
+            requirements: vec![vec![story_criterion(key).to_owned()]],
+            sends_telemetry_event: false,
+        });
+    }
+    for (key, icon, x, frame) in [
+        ("root", Item::MAP, 0., 0),
+        ("kill_a_mob", Item::IRON_SWORD, 1., 0),
+        ("hero_of_the_village", Item::WHITE_BANNER, 1., 1),
+    ] {
+        result.push(AdvancementHolder {
+            id: format!("minecraft:adventure/{key}"),
+            parent_id: (key != "root").then(|| "minecraft:adventure/root".to_owned()),
+            display: Some(AdvancementDisplay {
+                title: TextComponent::translate(format!("advancements.adventure.{key}.title"), []),
+                description: TextComponent::translate(
+                    format!("advancements.adventure.{key}.description"),
+                    [],
+                ),
+                icon_item_id: i32::from(icon.id),
+                frame_type: VarInt(frame),
+                background_texture: (key == "root").then(|| {
+                    "minecraft:textures/gui/advancements/backgrounds/adventure.png".to_owned()
+                }),
+                show_toast: key != "root",
+                hidden: key == "hero_of_the_village",
+                x,
+                y: if frame == 1 { 1. } else { 0. },
+            }),
+            requirements: vec![vec!["event".to_owned()]],
             sends_telemetry_event: false,
         });
     }
     result
 }
 
-fn story_tasks() -> [(&'static str, &'static str, Item, f32, f32); 5] {
+fn story_criterion(key: &str) -> &'static str {
+    match key {
+        "deflect_arrow" => "blocked",
+        "cure_zombie_villager" => "cured",
+        "enchant_item" => "enchanted",
+        "enter_the_nether" | "enter_the_end" => "dimension",
+        "follow_ender_eye" => "stronghold",
+        _ => "inventory",
+    }
+}
+
+fn story_tasks() -> [(&'static str, &'static str, Item, f32, f32); 15] {
     [
         ("mine_stone", "root", Item::COBBLESTONE, 1., 0.),
         ("upgrade_tools", "mine_stone", Item::STONE_PICKAXE, 2., 0.),
         ("smelt_iron", "upgrade_tools", Item::IRON_INGOT, 3., 0.),
         ("iron_tools", "smelt_iron", Item::IRON_PICKAXE, 4., 0.),
         ("mine_diamond", "iron_tools", Item::DIAMOND, 5., 0.),
+        (
+            "shiny_gear",
+            "mine_diamond",
+            Item::DIAMOND_CHESTPLATE,
+            6.,
+            0.,
+        ),
+        ("enchant_item", "mine_diamond", Item::ENCHANTED_BOOK, 6., 1.),
+        ("obtain_armor", "smelt_iron", Item::IRON_CHESTPLATE, 4., 2.),
+        ("deflect_arrow", "obtain_armor", Item::SHIELD, 5., 2.),
+        ("lava_bucket", "smelt_iron", Item::LAVA_BUCKET, 4., 4.),
+        ("form_obsidian", "lava_bucket", Item::OBSIDIAN, 5., 4.),
+        (
+            "enter_the_nether",
+            "form_obsidian",
+            Item::FLINT_AND_STEEL,
+            6.,
+            4.,
+        ),
+        (
+            "cure_zombie_villager",
+            "enter_the_nether",
+            Item::GOLDEN_APPLE,
+            7.,
+            3.,
+        ),
+        (
+            "follow_ender_eye",
+            "enter_the_nether",
+            Item::ENDER_EYE,
+            7.,
+            5.,
+        ),
+        ("enter_the_end", "follow_ender_eye", Item::END_STONE, 8., 5.),
     ]
 }
 
@@ -108,14 +183,6 @@ impl PlayerProgression {
         }
         let entry = self.stats.entry((category, stat_id)).or_insert(0);
         *entry = entry.saturating_add(delta);
-    }
-
-    pub fn ensure_root_granted(&mut self) {
-        self.progress
-            .entry(ROOT_ADVANCEMENT_ID.to_string())
-            .or_default()
-            .entry(ROOT_CRITERION.to_string())
-            .or_insert_with(now_millis);
     }
 
     pub fn save_nbt(&self, nbt: &mut NbtCompound) {
@@ -193,6 +260,11 @@ impl PlayerProgression {
                         }
                     }
                     if !map.is_empty() {
+                        if id == ROOT_ADVANCEMENT_ID
+                            && let Some(ts) = map.remove("join")
+                        {
+                            map.entry(ROOT_CRITERION.to_string()).or_insert(ts);
+                        }
                         self.progress.insert(id.to_string(), map);
                     }
                 }
@@ -251,8 +323,7 @@ impl Player {
 
     pub async fn send_advancements(&self, reset: bool) {
         let (added, progress, selected_tab) = {
-            let mut guard = self.progression.lock().await;
-            guard.ensure_root_granted();
+            let guard = self.progression.lock().await;
             let mut added = default_advancements();
             added.extend(guard.custom_advancements.iter().cloned());
             let progress: Vec<(String, Vec<(String, Option<i64>)>)> = guard
@@ -286,31 +357,75 @@ impl Player {
     }
 
     pub(crate) async fn inventory_advancements(&self) {
-        let tasks = story_tasks();
-        let present = {
+        let dimension = self.world().await.dimension_type.name().path.to_string();
+        let mut unlocked = Vec::new();
+        {
             let Ok(inv) = self.inventory.try_lock() else {
                 return;
             };
             let slots = inv.item_slots();
-            tasks.map(|(key, _, item, _, _)| {
-                (
-                    key,
-                    slots.iter().flatten().any(|s| {
-                        s.item.id == item.id
-                            || (key == "mine_stone"
-                                && matches!(
-                                    s.item.registry_key,
-                                    "blackstone" | "cobbled_deepslate"
-                                ))
-                    }),
-                )
-            })
-        };
-        for (key, has) in present {
-            if has {
-                self.grant_advancement(&format!("minecraft:story/{key}"), "inventory")
-                    .await;
+            let armor = inv.armor_slots();
+            let held = slots
+                .iter()
+                .chain(armor.iter())
+                .flatten()
+                .copied()
+                .chain(inv.offhand_slot());
+            if held.clone().any(|s| s.item.id == Item::CRAFTING_TABLE.id) {
+                unlocked.push(("root", ROOT_CRITERION));
             }
+            for (key, _, item, _, _) in story_tasks() {
+                let criterion = story_criterion(key);
+                let achieved = match criterion {
+                    "dimension" => matches!(
+                        (key, dimension.as_str()),
+                        ("enter_the_nether", "the_nether") | ("enter_the_end", "the_end")
+                    ),
+                    "inventory" => held.clone().any(|s| {
+                        s.item.id == item.id
+                            || matches!(
+                                (key, s.item.registry_key),
+                                ("mine_stone", "blackstone" | "cobbled_deepslate")
+                                    | (
+                                        "obtain_armor",
+                                        "iron_helmet" | "iron_leggings" | "iron_boots"
+                                    )
+                                    | (
+                                        "shiny_gear",
+                                        "diamond_helmet" | "diamond_leggings" | "diamond_boots"
+                                    )
+                            )
+                    }),
+                    _ => false,
+                };
+                if achieved {
+                    unlocked.push((key, criterion));
+                }
+            }
+        }
+        let pos = self.living_entity.entity.block_pos.load().0;
+        // The current generator stores stronghold floors at -38. Its ring index is cached.
+        if dimension == "overworld"
+            && (-38..=-28).contains(&pos.y)
+            && !self
+                .progression
+                .lock()
+                .await
+                .progress
+                .contains_key("minecraft:story/follow_ender_eye")
+            && let Some([x, y, z]) = self.world().await.level.locate(
+                "stronghold",
+                pumpkin_util::math::vector2::Vector2::new(pos.x, pos.z),
+            )
+            && (pos.x - x).abs() <= 23
+            && (pos.z - z).abs() <= 23
+            && (y..=y + 10).contains(&pos.y)
+        {
+            unlocked.push(("follow_ender_eye", "stronghold"));
+        }
+        for (key, criterion) in unlocked {
+            self.grant_advancement(&format!("minecraft:story/{key}"), criterion)
+                .await;
         }
     }
     pub async fn grant_advancement(&self, id: &str, criterion: &str) {
@@ -323,9 +438,15 @@ impl Player {
             }
             entry.insert(criterion.to_owned(), ts);
         }
-        if let Some(key) = id.strip_prefix("minecraft:story/")
-            && story_tasks().iter().any(|row| row.0 == key)
+        if let Some((tab, key)) = id
+            .strip_prefix("minecraft:")
+            .and_then(|path| path.split_once('/'))
+            && ((tab == "story" && story_tasks().iter().any(|row| row.0 == key))
+                || (tab == "adventure" && matches!(key, "kill_a_mob" | "hero_of_the_village")))
         {
+            if key == "hero_of_the_village" {
+                self.add_experience_points(100).await;
+            }
             let world = self.world().await;
             if world
                 .gamerules
@@ -334,10 +455,16 @@ impl Player {
                 .announce_advancements
             {
                 let msg = TextComponent::translate(
-                    "chat.type.advancement.task",
+                    if key == "hero_of_the_village" {
+                        "chat.type.advancement.challenge"
+                    } else if matches!(key, "enter_the_end" | "cure_zombie_villager") {
+                        "chat.type.advancement.goal"
+                    } else {
+                        "chat.type.advancement.task"
+                    },
                     [
                         TextComponent::text(self.gameprofile.name.clone()),
-                        TextComponent::translate(format!("advancements.story.{key}.title"), []),
+                        TextComponent::translate(format!("advancements.{tab}.{key}.title"), []),
                     ],
                 );
                 let online = world

@@ -10,6 +10,7 @@ use crate::SHOULD_STOP;
 use super::Server;
 
 const WINDOWS: [u64; 3] = [60, 300, 900];
+const SHORT_WINDOWS: [u64; 3] = [5, 10, 15];
 
 #[derive(Default)]
 pub(crate) struct TickMetrics {
@@ -27,6 +28,7 @@ struct TickSecond {
 
 pub(crate) struct TickReport {
     pub tps: [Option<f64>; 3],
+    pub short_tps: [Option<f64>; 4],
     pub mspt: Option<(f64, f64)>,
     pub recent_ticks: u64,
     pub measured_seconds: u64,
@@ -64,6 +66,7 @@ impl TickMetrics {
     pub fn report(&self, now: Instant) -> TickReport {
         let elapsed = self.started_at.map_or(0, |start| (now - start).as_secs());
         let mut totals = [0; WINDOWS.len()];
+        let mut short = [0; SHORT_WINDOWS.len()];
         let mut work = Duration::ZERO;
         let mut peak = Duration::ZERO;
 
@@ -76,15 +79,24 @@ impl TickMetrics {
                 }
             }
             if age <= WINDOWS[0] {
+                for (total, window) in short.iter_mut().zip(SHORT_WINDOWS) {
+                    if age <= window {
+                        *total += sample.ticks;
+                    }
+                }
                 work += sample.total_work;
                 peak = peak.max(sample.longest_tick);
             }
         }
 
+        let rate = |ticks: u64, window: u64| {
+            (elapsed > 0).then(|| ticks as f64 / elapsed.min(window) as f64)
+        };
+        let tps = std::array::from_fn(|i| rate(totals[i], WINDOWS[i]));
+        let [five, ten, fifteen] = std::array::from_fn(|i| rate(short[i], SHORT_WINDOWS[i]));
         TickReport {
-            tps: std::array::from_fn(|i| {
-                (elapsed > 0).then(|| totals[i] as f64 / elapsed.min(WINDOWS[i]) as f64)
-            }),
+            tps,
+            short_tps: [five, ten, fifteen, tps[0]],
             mspt: (totals[0] > 0).then(|| {
                 (
                     work.as_secs_f64() * 1000.0 / totals[0] as f64,
@@ -107,7 +119,7 @@ pub struct TickControl {
 impl Default for TickControl {
     fn default() -> Self {
         Self {
-            tick_rate: 20.0,
+            tick_rate: pumpkin_config::BASIC_CONFIG.tps,
             frozen: false,
             step_ticks: 0,
             sprint_ticks: 0,
@@ -195,12 +207,13 @@ impl Ticker {
             let total_ns = self.tick_interval.as_nanos().min(i64::MAX as u128) as i64;
             let work_ns = work.as_nanos().min(i64::MAX as u128) as i64;
             let idle_ns = total_ns.saturating_sub(work_ns);
-            server
-                .tick_metrics
-                .lock()
-                .unwrap()
-                .record(started_at, finished_at, work);
+            // A frozen loop still services the connection. Only simulation steps count as ticks.
             if run_simulation {
+                server
+                    .tick_metrics
+                    .lock()
+                    .unwrap()
+                    .record(started_at, finished_at, work);
                 server.timings.record_tick(work);
             }
             server

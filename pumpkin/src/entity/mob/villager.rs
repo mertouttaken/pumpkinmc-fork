@@ -318,7 +318,12 @@ impl VillagerManager {
         true
     }
 
-    fn snapshot(rec: &VillagerRecord, uuid: Uuid, player: Uuid) -> (Vec<Trade>, u8, u32, Vec<i32>) {
+    fn snapshot(
+        rec: &VillagerRecord,
+        uuid: Uuid,
+        player: Uuid,
+        hero: Option<u8>,
+    ) -> (Vec<Trade>, u8, u32, Vec<i32>) {
         let config = pumpkin_config::advanced_config();
         let full = config.mob_ai.villager_professions_and_leveling;
         let (profession, xp, mut uses) = if full {
@@ -354,12 +359,17 @@ impl VillagerManager {
             {
                 offer.cost = pumpkin_world::item::ItemStack::new(offer.base, item);
             }
-            offer.price_for(reputation);
+            offer.price_for(reputation, hero);
         }
         (offers, level, xp, uses)
     }
 
-    pub(crate) fn view(&self, uuid: Uuid, player: Uuid) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
+    pub(crate) fn view(
+        &self,
+        uuid: Uuid,
+        player: Uuid,
+        hero: Option<u8>,
+    ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
         let rec = self.villagers.get(&uuid)?;
         if rec.unassigned
             && pumpkin_config::advanced_config()
@@ -368,7 +378,7 @@ impl VillagerManager {
         {
             return None;
         }
-        Some(Self::snapshot(rec, uuid, player))
+        Some(Self::snapshot(rec, uuid, player, hero))
     }
 
     pub(crate) fn get_or_init_villager(
@@ -377,6 +387,7 @@ impl VillagerManager {
         workstation: Option<Profession>,
         biome: VillagerBiome,
         player: Uuid,
+        hero: Option<u8>,
     ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
         let detected_profession =
             workstation.unwrap_or_else(|| Profession::from_entity_id(uuid.as_u128() as i32));
@@ -410,17 +421,18 @@ impl VillagerManager {
             rec.uses.clear();
             rec.demand.clear();
         }
-        Some(Self::snapshot(rec, uuid, player))
+        Some(Self::snapshot(rec, uuid, player, hero))
     }
 
     pub(crate) fn record_trade(
         &mut self,
         uuid: Uuid,
         player: Uuid,
+        hero: Option<u8>,
         index: usize,
         quoted: &Trade,
     ) -> Option<(Vec<Trade>, u8, u32, Vec<i32>)> {
-        let (offers, _, _, mut uses) = self.view(uuid, player)?;
+        let (offers, _, _, mut uses) = self.view(uuid, player, hero)?;
         let rec = self.villagers.get_mut(&uuid)?;
         let actual = offers.get(index)?;
         let used = uses.get_mut(index)?;
@@ -440,7 +452,7 @@ impl VillagerManager {
         }
         let score = rec.trading.entry(player).or_default();
         *score = score.saturating_add(2).min(25);
-        let out = Self::snapshot(rec, uuid, player);
+        let out = Self::snapshot(rec, uuid, player, hero);
         if let Err(err) = self.save(&self.root) {
             self.villagers.insert(uuid, before);
             log::error!("Failed to save villager state: {err}");

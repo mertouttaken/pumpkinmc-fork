@@ -1,7 +1,6 @@
 use std::time::Instant;
 
 use async_trait::async_trait;
-use pumpkin_config::BASIC_CONFIG;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 
 use crate::{
@@ -23,22 +22,22 @@ impl CommandExecutor for Executor {
     ) -> Result<(), CommandError> {
         let report = server.tick_metrics.lock().unwrap().report(Instant::now());
         let rates = report
-            .tps
+            .short_tps
             .map(|rate| rate.map_or("-".to_owned(), |tps| format!("{tps:.2}")));
-        let target = BASIC_CONFIG.tps;
+        let target = server.current_tick_rate();
 
         sender
             .send_message(TextComponent::text("Sunucu performansı").color_named(NamedColor::Gold))
             .await;
         sender
             .send_message(TextComponent::text(format!(
-                "TPS (1 / 5 / 15 dk) {} / {} / {}  |  Hedef {:.2}",
-                rates[0], rates[1], rates[2], target
+                "TPS (5 / 10 / 15 / 60 sn) {} / {} / {} / {}",
+                rates[0], rates[1], rates[2], rates[3]
             )))
             .await;
 
         let mspt = report.mspt.map_or_else(
-            || "MSPT (son 1 dk) Henüz tamamlanmış örnek yok".to_owned(),
+            || "MSPT (son 1 dk) Tamamlanmış tick yok".to_owned(),
             |(average, peak)| {
                 format!(
                     "MSPT (son 1 dk) Ort. {average:.2} ms  |  En uzun {peak:.2} ms  |  {} tick",
@@ -50,9 +49,9 @@ impl CommandExecutor for Executor {
         if target.is_finite() && target > 0.0 {
             sender
                 .send_message(TextComponent::text(format!(
-                    "Tick bütçesi {:.2} ms  |  Ölçüm {} sn",
+                    "Hedef {target:.2}  |  Tick bütçesi {:.2} ms  |  Ölçüm {} sn",
                     1000.0 / target,
-                    report.measured_seconds
+                    report.measured_seconds.min(60)
                 )))
                 .await;
         }

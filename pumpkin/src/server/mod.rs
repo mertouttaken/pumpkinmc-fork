@@ -775,6 +775,13 @@ impl Server {
         }
     }
 
+    pub(crate) fn current_tick_rate(&self) -> f32 {
+        self.tick_control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tick_rate
+    }
+
     pub async fn set_tick_rate(&self, rate: f32) {
         let clamped = rate.clamp(1.0, 10_000.0);
         let is_frozen = {

@@ -462,6 +462,11 @@ impl Player {
             Some(crate::entity::mob::villager::Profession::Farmer)
         };
         let biome = world.villager_origin(target.get_entity()).await;
+        let hero = self
+            .living_entity
+            .get_effect(pumpkin_data::entity::EffectType::HeroOfTheVillage)
+            .await
+            .map(|e| e.amplifier);
         let (offers, level, xp, uses) = {
             let mut trades = world.villager_trades.lock().await;
             if !trades.available()
@@ -472,7 +477,7 @@ impl Player {
                 return;
             }
             let Some(snapshot) =
-                trades.get_or_init_villager(uid, detected, biome, self.gameprofile.id)
+                trades.get_or_init_villager(uid, detected, biome, self.gameprofile.id, hero)
             else {
                 drop(trades);
                 world.sync_villager_appearance(target.get_entity()).await;
@@ -647,11 +652,16 @@ impl Player {
                 let mut changed = false;
                 if let Some(uid) = state.trader_uuid {
                     let world = self.world().await;
+                    let hero = self
+                        .living_entity
+                        .get_effect(pumpkin_data::entity::EffectType::HeroOfTheVillage)
+                        .await
+                        .map(|e| e.amplifier);
                     if let Some((offers, level, xp, uses)) = world
                         .villager_trades
                         .lock()
                         .await
-                        .view(uid, self.gameprofile.id)
+                        .view(uid, self.gameprofile.id, hero)
                         && (state.uses != uses
                             || state.xp != xp
                             || state.offers.len() != offers.len()
@@ -1148,9 +1158,14 @@ impl Player {
                 return true;
             };
             let world = self.world().await;
+            let hero = self
+                .living_entity
+                .get_effect(pumpkin_data::entity::EffectType::HeroOfTheVillage)
+                .await
+                .map(|e| e.amplifier);
             let mut shared = world.villager_trades.lock().await;
             let Some((offers, level, xp, uses)) =
-                shared.record_trade(uid, self.gameprofile.id, i, &trade)
+                shared.record_trade(uid, self.gameprofile.id, hero, i, &trade)
             else {
                 drop(shared);
                 drop(state);

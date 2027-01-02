@@ -5,7 +5,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use pumpkin_config::BASIC_CONFIG;
 use pumpkin_util::{
     math::vector2::Vector2,
     text::{TextComponent, color::NamedColor},
@@ -173,7 +172,7 @@ fn format_full_text_report(
     snap: &crate::server::timings::TimingsSnapshot,
     tick_report: &crate::server::ticker::TickReport,
 ) -> String {
-    let target = BASIC_CONFIG.tps;
+    let target = server.current_tick_rate();
     let budget = if target.is_finite() && target > 0.0 {
         1000.0 / f64::from(target)
     } else {
@@ -183,7 +182,6 @@ fn format_full_text_report(
         .tps
         .map(|rate| rate.map_or("-".to_owned(), |v| format!("{v:.2}")));
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let _ = server;
 
     let mut out = String::with_capacity(2048);
     out.push_str("=== Pumpkin Timings / Spark Raporu ===\n");
@@ -478,7 +476,7 @@ impl CommandExecutor for Executor {
         let tick_report = server.tick_metrics.lock().unwrap().report(Instant::now());
         let snap = server.timings.snapshot();
         let summary = collect_world_summary(server).await;
-        let target = BASIC_CONFIG.tps;
+        let target = server.current_tick_rate();
         let budget = if target.is_finite() && target > 0.0 {
             1000.0 / f64::from(target)
         } else {

@@ -297,6 +297,8 @@ impl Player {
             e.release_leash(None).await;
             e.forget_all().await;
             world.publish_spawn(cured.as_ref()).await;
+            self.grant_advancement("minecraft:story/cure_zombie_villager", "cured")
+                .await;
             world
                 .play_sound(
                     Sound::EntityZombieVillagerCure,

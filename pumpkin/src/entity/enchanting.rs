@@ -220,6 +220,7 @@ impl Player {
         let mut rng = StdRng::seed_from_u64(seed as u64);
         let mut props = [0, 0, 0, (seed & !15) as i16, -1, -1, -1, -1, -1, -1];
         let mut spend = 0;
+        let mut enchanted = false;
         if let Some(stack) = slots[0].as_ref()
             && stack.item_count == 1
             && !stack
@@ -272,6 +273,7 @@ impl Player {
                 out.patch.removed.retain(|k| *k != kind);
                 out.patch.added.push((kind, bytes));
                 *slots[0] = Some(out);
+                enchanted = true;
                 if !creative {
                     spend = i as i32 + 1;
                     if let Some(lapis) = slots[1].as_mut() {
@@ -292,6 +294,10 @@ impl Player {
             self.set_container_content(Some(&mut *menu)).await;
         }
         drop(menu);
+        if enchanted {
+            self.grant_advancement("minecraft:story/enchant_item", "enchanted")
+                .await;
+        }
         if spend > 0 {
             self.add_experience_levels(-spend).await;
         }

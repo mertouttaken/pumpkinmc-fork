@@ -28,6 +28,7 @@ pub(super) struct RuleState {
     powered: Mutex<HashSet<BlockPos>>,
     spawn_update: Mutex<()>,
     next: Mutex<Schedule>,
+    kills: std::sync::Mutex<HashMap<uuid::Uuid, RaidMember>>,
 }
 #[derive(Default)]
 struct Schedule {
@@ -35,7 +36,7 @@ struct Schedule {
     patrol: i64,
     phantom: i64,
     trader_chance: u8,
-    raid: Option<(BlockPos, i64, u8)>,
+    raid: Option<Raid>,
     omen_owner: Option<uuid::Uuid>,
 }
 pub(super) fn rand_vine_candidate(id: u16) -> bool {
@@ -281,7 +282,7 @@ impl World {
         kind: EntityType,
         center: BlockPos,
         distance: i32,
-    ) -> bool {
+    ) -> Option<(uuid::Uuid, f32)> {
         for _ in 0..10 {
             let r = distance.max(1);
             let off = || i32::from(rand::random::<u16>()) % (2 * r + 1) - r;
@@ -298,18 +299,18 @@ impl World {
             if !self.safe_spawn_at(feet).await {
                 continue;
             }
-            if self
-                .spawn_checked_mob(
+            if let Some(member) = self
+                .spawn_checked_member(
                     kind,
                     feet.to_f64().add_raw(0.5, 0., 0.5),
                     MobSource::Structure,
                 )
                 .await
             {
-                return true;
+                return Some(member);
             }
         }
-        false
+        None
     }
 
     async fn warnings(self: &Arc<Self>, player: &Player, tick: i64) {
@@ -389,7 +390,7 @@ impl World {
         players: &[Arc<Player>],
     ) {
         self.command_blocks(server).await;
-        if self.dimension_type.name().path != "overworld" || players.is_empty() {
+        if self.dimension_type.name().path != "overworld" {
             return;
         }
         let rules = self
@@ -407,6 +408,19 @@ impl World {
             })
             .collect();
         if eligible.is_empty() {
+            let mut schedule = self.rule_state.next.lock().await;
+            if let Some(raid) = schedule.raid.as_mut() {
+                raid.close().await;
+                if raid.wave == 0 || rules.disable_raids || peaceful {
+                    schedule.raid = None;
+                    schedule.omen_owner = None;
+                    self.rule_state
+                        .kills
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                }
+            }
             return;
         }
         let center = eligible[rand::random::<usize>() % eligible.len()]
@@ -417,87 +431,64 @@ impl World {
         let day = self.level_time.lock().await.time_of_day;
         let night = (13000..23000).contains(&day.rem_euclid(24000));
         let mut schedule = self.rule_state.next.lock().await;
-        if rules.disable_raids || peaceful {
-            schedule.raid = None;
-            schedule.omen_owner = None;
-        }
-        if let (Some(owner), Some((_, when, 1))) = (schedule.omen_owner, schedule.raid) {
-            if tick < when {
-                let active = match eligible.iter().find(|p| p.gameprofile.id == owner) {
-                    Some(p) => p.living_entity.has_effect(EffectType::RaidOmen).await,
-                    None => false,
-                };
-                if !active {
-                    schedule.raid = None;
-                    schedule.omen_owner = None;
-                }
-            } else {
-                schedule.omen_owner = None;
-            }
-        }
-        if tick % 20 == 0 && !rules.disable_raids && !peaceful {
-            if let Some((at, when, wave)) = schedule.raid {
-                let waiting = if wave > 1 && tick >= when {
-                    self.entities.read().await.values().any(|e| {
-                        let base = e.get_entity();
-                        matches!(
-                            base.entity_type.resource_name,
-                            "pillager" | "vindicator" | "evoker" | "ravager" | "witch"
-                        ) && base.pos.load().squared_distance_to_vec(at.to_f64()) < 96. * 96.
-                            && e.get_living_entity().is_some_and(|l| l.health.load() > 0.)
-                    })
+        if let Some(mut raid) = schedule.raid.take() {
+            let cancelled = rules.disable_raids
+                || peaceful
+                || if tick < raid.when && raid.wave == 0 {
+                    match eligible
+                        .iter()
+                        .find(|p| Some(p.gameprofile.id) == schedule.omen_owner)
+                    {
+                        Some(p) => !p.living_entity.has_effect(EffectType::RaidOmen).await,
+                        None => true,
+                    }
                 } else {
                     false
                 };
-                if waiting {
-                    schedule.raid = Some((at, tick + 300, wave));
-                } else if tick >= when {
-                    let total = match self.current_difficulty() {
-                        Difficulty::Hard => 7,
-                        Difficulty::Normal => 5,
-                        _ => 3,
-                    };
-                    for i in 0..(wave + 3) {
-                        let kind = match (wave, i) {
-                            (5.., 0) => EntityType::EVOKER,
-                            (3.., 1) => EntityType::RAVAGER,
-                            (2.., 2) => EntityType::VINDICATOR,
-                            _ => EntityType::PILLAGER,
-                        };
-                        self.surface_mob(kind, at, 48).await;
-                    }
-                    schedule.raid = (wave < total).then_some((at, tick + 300, wave + 1));
-                }
+            if cancelled || (tick % 20 == 0 && !self.advance_raid(&mut raid, tick, &eligible).await)
+            {
+                raid.close().await;
+                self.rule_state
+                    .kills
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                schedule.omen_owner = None;
             } else {
-                for p in &eligible {
-                    if !p.living_entity.has_effect(EffectType::BadOmen).await {
-                        continue;
-                    }
-                    let pos = p.position();
-                    if !self
-                        .entities
-                        .read()
-                        .await
-                        .of_type(EntityType::VILLAGER)
-                        .any(|e| e.get_entity().pos.load().squared_distance_to_vec(pos) < 32. * 32.)
-                    {
-                        continue;
-                    }
-                    let effect = p
-                        .living_entity
-                        .active_effects
-                        .lock()
-                        .await
-                        .remove(&EffectType::BadOmen);
-                    if let Some(effect) = effect {
-                        p.remove_visual(EffectType::BadOmen).await;
-                        p.receive_effect(EffectType::RaidOmen, 600, effect.amplifier, 1.)
-                            .await;
-                        schedule.omen_owner = Some(p.gameprofile.id);
-                        schedule.raid =
-                            Some((p.living_entity.entity.block_pos.load(), tick + 600, 1));
-                        break;
-                    }
+                schedule.raid = Some(raid);
+            }
+        } else if tick % 20 == 0 && !rules.disable_raids && !peaceful {
+            for p in &eligible {
+                if !p.living_entity.has_effect(EffectType::BadOmen).await {
+                    continue;
+                }
+                let pos = p.position();
+                if !self
+                    .entities
+                    .read()
+                    .await
+                    .of_type(EntityType::VILLAGER)
+                    .any(|e| e.get_entity().pos.load().squared_distance_to_vec(pos) < 32. * 32.)
+                {
+                    continue;
+                }
+                let effect = p
+                    .living_entity
+                    .active_effects
+                    .lock()
+                    .await
+                    .remove(&EffectType::BadOmen);
+                if let Some(effect) = effect {
+                    p.remove_visual(EffectType::BadOmen).await;
+                    p.receive_effect(EffectType::RaidOmen, 600, effect.amplifier, 1.)
+                        .await;
+                    schedule.omen_owner = Some(p.gameprofile.id);
+                    schedule.raid = Some(Raid::new(
+                        p.living_entity.entity.block_pos.load(),
+                        tick,
+                        effect.amplifier,
+                    ));
+                    break;
                 }
             }
         }
@@ -524,6 +515,7 @@ impl World {
                     && self
                         .surface_mob(EntityType::WANDERING_TRADER, center, 48)
                         .await
+                        .is_some()
                 {
                     schedule.trader_chance = 25;
                 }
@@ -594,5 +586,253 @@ impl World {
                 }
             }
         }
+    }
+}
+
+use super::bossbar::{Bossbar, BossbarColor};
+use pumpkin_util::text::TextComponent;
+use uuid::Uuid;
+
+enum RaidMember {
+    Alive,
+    Dead(Option<Uuid>),
+}
+
+struct Raid {
+    center: BlockPos,
+    when: i64,
+    wave: usize,
+    amplifier: u8,
+    deadline: i64,
+    finished: Option<i64>,
+    bar: Bossbar,
+    viewers: HashMap<Uuid, std::sync::Weak<Player>>,
+    members: HashSet<Uuid>,
+    total_health: f32,
+    heroes: HashSet<Uuid>,
+    retries: u8,
+}
+
+impl Raid {
+    fn new(center: BlockPos, tick: i64, amplifier: u8) -> Self {
+        let mut bar = Bossbar::new(TextComponent::translate("event.minecraft.raid", []));
+        bar.color = BossbarColor::Red;
+        Self {
+            center,
+            when: tick + 600,
+            wave: 0,
+            amplifier: amplifier.min(4),
+            deadline: tick + 48600,
+            finished: None,
+            bar,
+            viewers: HashMap::new(),
+            members: HashSet::new(),
+            total_health: 0.,
+            heroes: HashSet::new(),
+            retries: 0,
+        }
+    }
+
+    async fn close(&mut self) {
+        for (_, old) in self.viewers.drain() {
+            if let Some(p) = old.upgrade() {
+                p.remove_bossbar(self.bar.uuid).await;
+            }
+        }
+    }
+
+    async fn sync(&mut self, players: &[&Arc<Player>], progress: f32, title: Option<&'static str>) {
+        let mut old = std::mem::take(&mut self.viewers);
+        self.bar.health = progress.clamp(0., 1.);
+        if let Some(key) = title {
+            self.bar.title = TextComponent::translate(key, []);
+        }
+        for &p in players {
+            if p.position().squared_distance_to_vec(self.center.to_f64()) >= 96. * 96. {
+                continue;
+            }
+            let id = p.gameprofile.id;
+            let weak = Arc::downgrade(p);
+            if old.remove(&id).is_some_and(|w| w.ptr_eq(&weak)) {
+                p.update_bossbar_health(&self.bar.uuid, self.bar.health)
+                    .await;
+                if title.is_some() {
+                    p.update_bossbar_title(&self.bar.uuid, self.bar.title.clone())
+                        .await;
+                }
+            } else {
+                p.send_bossbar(&self.bar).await;
+            }
+            self.viewers.insert(id, weak);
+        }
+        for (_, w) in old {
+            if let Some(p) = w.upgrade() {
+                p.remove_bossbar(self.bar.uuid).await;
+            }
+        }
+    }
+}
+
+impl World {
+    pub(crate) fn record_raider_death(&self, member: Uuid, killer: Option<Uuid>) {
+        if let Some(entry) = self
+            .rule_state
+            .kills
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&member)
+        {
+            *entry = RaidMember::Dead(killer);
+        }
+    }
+
+    async fn advance_raid(
+        self: &Arc<Self>,
+        raid: &mut Raid,
+        tick: i64,
+        players: &[&Arc<Player>],
+    ) -> bool {
+        let at = raid.center;
+        if let Some(end) = raid.finished {
+            if tick >= end {
+                return false;
+            }
+            raid.sync(players, 0., None).await;
+            return true;
+        }
+        if tick >= raid.deadline {
+            return false;
+        }
+        if !players
+            .iter()
+            .any(|p| p.position().squared_distance_to_vec(at.to_f64()) < 96. * 96.)
+        {
+            raid.close().await;
+            return true;
+        }
+        if tick < raid.when && raid.wave == 0 {
+            return true;
+        }
+        let mut hp = 0.;
+        let mut dying = false;
+        let village = {
+            let entities = self.entities.read().await;
+            for id in &raid.members {
+                if let Some(l) = entities.get(id).and_then(|e| e.get_living_entity()) {
+                    let health = l.health.load();
+                    dying |= health <= 0. && l.death_time.load(Relaxed) == 0;
+                    hp += health.max(0.);
+                }
+            }
+            entities.of_type(EntityType::VILLAGER).any(|e| {
+                e.get_entity()
+                    .pos
+                    .load()
+                    .squared_distance_to_vec(at.to_f64())
+                    < 64. * 64.
+                    && e.get_living_entity().is_some_and(|l| l.health.load() > 0.)
+            })
+        };
+        if !village {
+            if raid.wave == 0 {
+                return false;
+            }
+            raid.finished = Some(tick + 600);
+            raid.sync(players, 0., Some("event.minecraft.raid.defeat.full"))
+                .await;
+            return true;
+        }
+        if hp > 0. || dying {
+            raid.sync(players, hp / raid.total_health.max(1.), None)
+                .await;
+            return true;
+        }
+        let waves = match self.current_difficulty() {
+            Difficulty::Hard => 7,
+            Difficulty::Normal => 5,
+            _ => 3,
+        };
+        if !raid.members.is_empty() {
+            let credited: Vec<_> = {
+                let mut kills = self
+                    .rule_state
+                    .kills
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                // A missing entity can be in an unloaded chunk. Never grant victory for unloading.
+                if raid
+                    .members
+                    .iter()
+                    .any(|id| !matches!(kills.get(id), Some(RaidMember::Dead(_))))
+                {
+                    return true;
+                }
+                raid.members
+                    .drain()
+                    .filter_map(|id| match kills.remove(&id) {
+                        Some(RaidMember::Dead(killer)) => killer,
+                        _ => None,
+                    })
+                    .collect()
+            };
+            raid.heroes.extend(credited);
+            if raid.wave >= waves + usize::from(raid.amplifier > 0) {
+                raid.finished = Some(tick + 600);
+                for p in players {
+                    if raid.heroes.contains(&p.gameprofile.id) {
+                        p.grant_advancement("minecraft:adventure/hero_of_the_village", "event")
+                            .await;
+                        p.receive_effect(EffectType::HeroOfTheVillage, 48000, raid.amplifier, 1.)
+                            .await;
+                    }
+                }
+                raid.sync(players, 0., Some("event.minecraft.raid.victory.full"))
+                    .await;
+                return true;
+            }
+            raid.when = tick + 300;
+        }
+        if tick < raid.when {
+            raid.sync(players, 1. - (raid.when - tick) as f32 / 300., None)
+                .await;
+            return true;
+        }
+        let index = (raid.wave + 1).min(waves);
+        raid.total_health = 0.;
+        let groups = [
+            (EntityType::PILLAGER, [0, 4, 3, 3, 4, 4, 4, 2]),
+            (EntityType::VINDICATOR, [0, 0, 2, 0, 1, 4, 2, 5]),
+            (EntityType::WITCH, [0, 0, 0, 0, 3, 0, 0, 1]),
+            (EntityType::EVOKER, [0, 0, 0, 0, 0, 1, 1, 2]),
+            (EntityType::RAVAGER, [0, 0, 0, 1, 0, 1, 0, 2]),
+        ];
+        for (kind, counts) in groups {
+            for _ in 0..counts[index] {
+                if let Some((id, health)) = self.surface_mob(kind, at, 48).await {
+                    raid.members.insert(id);
+                    raid.total_health += health;
+                    self.rule_state
+                        .kills
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id, RaidMember::Alive);
+                }
+            }
+        }
+        if raid.members.is_empty() {
+            raid.retries += 1;
+            raid.when = tick + 40;
+            return raid.retries < 5;
+        }
+        raid.retries = 0;
+        raid.wave += 1;
+        raid.sync(players, 1., None).await;
+        self.play_sound(
+            pumpkin_data::sound::Sound::EventRaidHorn,
+            pumpkin_data::sound::SoundCategory::Hostile,
+            &at.to_f64(),
+        )
+        .await;
+        true
     }
 }
